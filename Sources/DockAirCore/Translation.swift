@@ -1,0 +1,280 @@
+import Darwin
+import Foundation
+
+func validateCreate(_ q: JSON) throws {
+    try checkFields(
+        q,
+        allowed: [
+            "Image", "Cmd", "Entrypoint", "Env", "Labels", "WorkingDir", "User", "Hostname", "Domainname", "Tty",
+            "OpenStdin", "StdinOnce", "AttachStdin", "AttachStdout", "AttachStderr", "ExposedPorts", "Volumes",
+            "HostConfig", "NetworkingConfig", "ConsoleSize",
+        ])
+    try validateTypes(
+        q, strings: ["Image", "WorkingDir", "User", "Hostname", "Domainname"],
+        bools: ["Tty", "OpenStdin", "StdinOnce", "AttachStdin", "AttachStdout", "AttachStderr"],
+        arrays: ["ConsoleSize"], maps: ["ExposedPorts", "Volumes", "HostConfig", "NetworkingConfig"],
+        stringArrays: ["Cmd", "Entrypoint", "Env"], stringMaps: ["Labels"])
+    try checkReference(q["Image"].string)
+    for key in ["Tty", "OpenStdin", "StdinOnce", "AttachStdin"] where q[key].bool {
+        throw unsupported("interactive containers or TTY allocation")
+    }
+    if !q["Hostname"].isEmpty || !q["Domainname"].isEmpty { throw unsupported("custom container hostnames") }
+    let h = q["HostConfig"]
+    try checkFields(
+        h,
+        allowed: [
+            "Binds", "Mounts", "PortBindings", "NetworkMode", "Memory", "MemorySwappiness", "NanoCpus",
+            "ReadonlyRootfs", "AutoRemove", "Privileged", "CapAdd", "CapDrop", "Dns", "DnsSearch", "DnsOptions",
+            "Tmpfs", "ShmSize", "Init", "RestartPolicy", "LogConfig", "ConsoleSize",
+        ])
+    try validateTypes(
+        h, strings: ["NetworkMode"], bools: ["ReadonlyRootfs", "AutoRemove", "Privileged", "Init"],
+        ints: ["Memory", "MemorySwappiness", "NanoCpus", "ShmSize"], arrays: ["Mounts", "ConsoleSize"],
+        maps: ["PortBindings", "RestartPolicy", "LogConfig"],
+        stringArrays: ["Binds", "CapAdd", "CapDrop", "Dns", "DnsSearch", "DnsOptions"], stringMaps: ["Tmpfs"])
+    try checkFields(h["LogConfig"], allowed: [])
+    for console in [q["ConsoleSize"], h["ConsoleSize"]] where console != .null {
+        // Docker includes its host terminal dimensions even for non-TTY detached runs.
+        guard console.array.count == 2,
+            console.array.allSatisfy({
+                if case .integer(let size) = $0 { return (0...65535).contains(size) }
+                return false
+            })
+        else {
+            throw invalid("ConsoleSize must contain two nonnegative terminal dimensions (0–65535)")
+        }
+    }
+    if h["AutoRemove"].bool { throw unsupported("automatic container removal (--rm); use docker rm after stopping") }
+    if h["Privileged"].bool { throw unsupported("privileged containers") }
+    let policy = h["RestartPolicy"]
+    try checkFields(policy, allowed: ["Name", "MaximumRetryCount"])
+    try validateTypes(policy, strings: ["Name"], ints: ["MaximumRetryCount"])
+    if !["", "no"].contains(policy["Name"].string) || policy["MaximumRetryCount"].int != 0 {
+        throw unsupported("restart policies")
+    }
+    if h["Memory"].int < 0 || h["NanoCpus"].int < 0 || h["ShmSize"].int < 0 {
+        throw invalid("resource limits cannot be negative")
+    }
+    if h["MemorySwappiness"] != .null && h["MemorySwappiness"] != .integer(-1) {
+        throw unsupported("memory swappiness controls")
+    }
+    if h["NanoCpus"].int % 1_000_000_000 != 0 { throw unsupported("fractional vCPU limits") }
+    try validateEnvironment(q["Env"].strings, workingDirectory: q["WorkingDir"].string)
+    if q["Labels"].object.keys.contains(where: { $0.hasPrefix("io.dockair.") }) {
+        throw invalid("labels prefixed io.dockair. are reserved")
+    }
+    for ip in h["Dns"].strings {
+        var v4 = in_addr()
+        var v6 = in6_addr()
+        guard inet_pton(AF_INET, ip, &v4) == 1 || inet_pton(AF_INET6, ip, &v6) == 1 else {
+            throw invalid("invalid DNS address")
+        }
+    }
+    for destination in h["Tmpfs"].object.keys {
+        guard destination.hasPrefix("/"), !destination.contains(where: { ":,\0".contains($0) }) else {
+            throw invalid("invalid tmpfs destination")
+        }
+    }
+    _ = try publishedPorts(h)
+    for mount in h["Mounts"].array {
+        try checkFields(
+            mount, allowed: ["Type", "Source", "Target", "ReadOnly", "BindOptions", "VolumeOptions", "TmpfsOptions"])
+        try validateTypes(
+            mount, strings: ["Type", "Source", "Target"], bools: ["ReadOnly"],
+            maps: ["BindOptions", "VolumeOptions", "TmpfsOptions"])
+    }
+    let networking = q["NetworkingConfig"]
+    try checkFields(networking, allowed: ["EndpointsConfig"])
+    try validateTypes(networking, maps: ["EndpointsConfig"])
+    if networking["EndpointsConfig"].object.count > 1 { throw unsupported("multiple container networks") }
+    for endpoint in networking["EndpointsConfig"].object.values {
+        try checkFields(endpoint, allowed: ["Aliases", "NetworkID", "IPAMConfig"])
+        try validateTypes(endpoint, strings: ["NetworkID"], maps: ["IPAMConfig"], stringArrays: ["Aliases"])
+        if !endpoint["Aliases"].isEmpty { throw unsupported("network aliases and Compose service DNS") }
+        if !endpoint["IPAMConfig"].isEmpty { throw unsupported("static container IP addresses") }
+    }
+}
+
+/// Docker distinguishes an omitted entrypoint, an empty array, and the explicit [""] reset.
+func mergeProcessDefaults(_ config: inout JSON, image: JSON) throws {
+    var entrypoint = config["Entrypoint"].strings
+    var command = config["Cmd"].strings
+    if entrypoint.isEmpty {
+        if command.isEmpty { command = image["Cmd"].strings }
+        if config["Entrypoint"] == .null { entrypoint = image["Entrypoint"].strings }
+    }
+    if entrypoint == [""] { entrypoint = [] }
+    let executable = (entrypoint + command).first
+    guard let executable, !executable.isEmpty else { throw invalid("no command specified") }
+    guard (entrypoint + command).allSatisfy({ !$0.contains("\0") }) else {
+        throw invalid("command arguments cannot contain NUL")
+    }
+    config["Entrypoint"] = .strings(entrypoint)
+    config["Cmd"] = .strings(command)
+}
+
+func validateEnvironment(_ environment: [String], workingDirectory: String) throws {
+    if !workingDirectory.isEmpty && (!workingDirectory.hasPrefix("/") || workingDirectory.contains("\0")) {
+        throw invalid("working directory must be absolute")
+    }
+    for entry in environment {
+        guard entry.contains("="), !entry.hasPrefix("="), !entry.contains("\0") else {
+            throw invalid("environment entries must use NAME=value; host environment inheritance is not supported")
+        }
+    }
+}
+
+func publishedPorts(_ h: JSON) throws -> [String] {
+    var result: [String] = []
+    for (key, values) in h["PortBindings"].object.sorted(by: { $0.key < $1.key }) {
+        let parts = key.split(separator: "/")
+        guard parts.count == 2, let port = Int(parts[0]), (1...65535).contains(port), ["tcp", "udp"].contains(parts[1])
+        else { throw invalid("port must be NUMBER/tcp or NUMBER/udp") }
+        if values != .null { guard case .array = values else { throw invalid("port bindings must be an array") } }
+        for binding in values.array {
+            try checkFields(binding, allowed: ["HostIp", "HostPort"])
+            try validateTypes(binding, strings: ["HostIp", "HostPort"])
+            guard let host = Int(binding["HostPort"].string), (1...65535).contains(host) else {
+                throw unsupported("automatic or ranged host port allocation; specify an explicit host port")
+            }
+            let ip = binding["HostIp"].optionalString ?? "0.0.0.0"
+            var address = in_addr()
+            guard inet_pton(AF_INET, ip, &address) == 1 else { throw unsupported("IPv6 host port bindings") }
+            result.append("\(ip):\(host):\(key)")
+        }
+    }
+    return result
+}
+
+func nativeNetwork(_ name: String) throws -> String {
+    if ["", "default", "bridge"].contains(name) { return "default" }
+    if name == "none" { return name }
+    if name == "host" || name.contains(":") { throw unsupported("host networking or container network sharing") }
+    try checkName(name)
+    return name
+}
+
+func containerState(_ native: JSON) -> String {
+    switch native["status"]["state"].string {
+    case "running", "stopping": "running"
+    case "stopped": native["status"]["startedDate"].isEmpty ? "created" : "exited"
+    default: "created"
+    }
+}
+func dockerPorts(_ record: ContainerRecord) -> (JSON, JSON) {
+    var bindings: [String: JSON] = record.config["ExposedPorts"].object.mapValues { _ in .null }
+    bindings.merge(record.config["HostConfig"]["PortBindings"].object, uniquingKeysWith: { _, new in new })
+    var ports: [JSON] = []
+    for (key, values) in bindings.sorted(by: { $0.key < $1.key }) {
+        let parts = key.split(separator: "/")
+        guard parts.count == 2, let port = Int64(parts[0]) else { continue }
+        if values.array.isEmpty { ports.append(["PrivatePort": .integer(port), "Type": .string(String(parts[1]))]) }
+        for value in values.array {
+            ports.append([
+                "IP": .string(value["HostIp"].optionalString ?? "0.0.0.0"), "PrivatePort": .integer(port),
+                "PublicPort": .integer(Int64(value["HostPort"].string) ?? 0), "Type": .string(String(parts[1])),
+            ])
+        }
+    }
+    return (.array(ports), .object(bindings))
+}
+
+func networkSettings(_ record: ContainerRecord, _ native: JSON, networks: [String: JSON]) -> JSON {
+    var connections: [String: JSON] = [:]
+    var address = ""
+    var gateway = ""
+    for attachment in native["status"]["networks"].array {
+        var name = attachment["network"].string
+        var id = name
+        if name == "default" {
+            name = "bridge"
+            id = "dockair-default"
+        } else if let network = networks.values.first(where: { $0["Name"].string == name }) {
+            id = network["ID"].string
+        }
+        let parts = attachment["ipv4Address"].string.split(separator: "/")
+        address = parts.first.map(String.init) ?? ""
+        gateway = attachment["ipv4Gateway"].string
+        connections[name] = [
+            "NetworkID": .string(id), "EndpointID": .string(record.id), "Gateway": .string(gateway),
+            "IPAddress": .string(address), "IPPrefixLen": .integer(parts.count > 1 ? Int64(parts[1]) ?? 0 : 0),
+            "MacAddress": attachment["macAddress"],
+        ]
+    }
+    return [
+        "Networks": .object(connections), "Ports": dockerPorts(record).1, "IPAddress": .string(address),
+        "Gateway": .string(gateway),
+    ]
+}
+
+func containerSummary(_ record: ContainerRecord, _ native: JSON, networks: [String: JSON]) -> JSON {
+    let state = containerState(native)
+    let process = native["configuration"]["initProcess"]
+    let status = state == "running" ? "Up" : state == "exited" ? "Exited" : "Created"
+    return [
+        "Id": .string(record.id), "Names": [.string("/" + record.name)], "Image": record.config["Image"],
+        "ImageID": native["configuration"]["image"]["descriptor"]["digest"],
+        "Command": .string(([process["executable"].string] + process["arguments"].strings).joined(separator: " ")),
+        "Created": .integer(unixDate(record.created)), "State": .string(state), "Status": .string(status),
+        "Labels": record.config["Labels"].isEmpty ? [:] : record.config["Labels"], "Ports": dockerPorts(record).0,
+        "Mounts": .array(record.mounts.map(\.docker)),
+        "HostConfig": ["NetworkMode": record.config["HostConfig"]["NetworkMode"]],
+        "NetworkSettings": networkSettings(record, native, networks: networks),
+    ]
+}
+
+func containerInspect(_ record: ContainerRecord, _ native: JSON, networks: [String: JSON]) -> JSON {
+    let state = containerState(native)
+    let process = native["configuration"]["initProcess"]
+    var config = record.config
+    config["Env"] = process["environment"]
+    let observed = record.observedStart == native["status"]["startedDate"].optionalString
+    let exit = observed ? record.exitCode : nil
+    let code: Int64 = state == "running" || state == "created" ? 0 : Int64(exit ?? -1)
+    let error = state == "exited" && exit == nil ? "Exit status was not observed by this DockAir daemon." : ""
+    return [
+        "Id": .string(record.id), "Name": .string("/" + record.name), "Created": .string(record.created),
+        "Path": process["executable"], "Args": process["arguments"],
+        "Image": native["configuration"]["image"]["descriptor"]["digest"],
+        "Platform": "linux", "Driver": "apple-container", "RestartCount": 0,
+        "Mounts": .array(record.mounts.map(\.docker)),
+        "Config": config, "HostConfig": config["HostConfig"],
+        "NetworkSettings": networkSettings(record, native, networks: networks),
+        "State": [
+            "Status": .string(state), "Running": .bool(state == "running"), "Paused": false, "Restarting": false,
+            "OOMKilled": false, "Dead": false, "Pid": 0, "ExitCode": .integer(code), "Error": .string(error),
+            "StartedAt": .string(native["status"]["startedDate"].optionalString ?? "0001-01-01T00:00:00Z"),
+            "FinishedAt": .string(observed ? record.finishedAt ?? "0001-01-01T00:00:00Z" : "0001-01-01T00:00:00Z"),
+        ],
+    ]
+}
+
+func imageVariant(_ image: JSON, platform: String = "") -> JSON? {
+    let platform = platform.isEmpty ? "linux/arm64" : platform
+    return image["variants"].array.first {
+        $0["platform"]["os"].string + "/" + $0["platform"]["architecture"].string == platform
+    }
+}
+func imageSummary(_ image: JSON) -> JSON {
+    let variant = imageVariant(image) ?? .null
+    return [
+        "Id": image["configuration"]["descriptor"]["digest"], "ParentId": "",
+        "RepoTags": [image["configuration"]["name"]],
+        "RepoDigests": [], "Created": .integer(unixDate(image["configuration"]["creationDate"].string)),
+        "Size": variant["size"], "SharedSize": -1, "VirtualSize": variant["size"],
+        "Labels": variant["config"]["config"]["Labels"].isEmpty ? [:] : variant["config"]["config"]["Labels"],
+        "Containers": -1,
+    ]
+}
+func imageInspect(_ image: JSON, platform: String) throws -> JSON {
+    guard let variant = imageVariant(image, platform: platform) else { throw missing("image platform", platform) }
+    return [
+        "Id": image["configuration"]["descriptor"]["digest"], "RepoTags": [image["configuration"]["name"]],
+        "RepoDigests": [],
+        "Created": variant["config"]["created"], "Size": variant["size"], "VirtualSize": variant["size"],
+        "Architecture": variant["platform"]["architecture"], "Os": variant["platform"]["os"],
+        "Variant": variant["platform"]["variant"],
+        "Config": variant["config"]["config"], "RootFS": variant["config"]["rootfs"],
+        "GraphDriver": ["Name": "apple-container", "Data": [:]],
+    ]
+}

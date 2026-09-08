@@ -1,0 +1,154 @@
+import Foundation
+
+extension Gateway {
+    func createVolume(_ request: Request) throws -> Response {
+        let q = try request.json()
+        try checkFields(q, allowed: ["Name", "Driver", "DriverOpts", "Labels"])
+        try validateTypes(q, strings: ["Name", "Driver"], stringMaps: ["DriverOpts", "Labels"])
+        let (volume, created) = try store.createVolume(
+            name: q["Name"].string, labels: q["Labels"], options: q["DriverOpts"], driver: q["Driver"].string)
+        if created { emit("volume", "create", volume["Name"].string, labels: volume["Labels"]) }
+        return try Response(201, json: volume)
+    }
+    func listVolumes(_ request: Request) throws -> Response {
+        let filters = try request.filters(["name", "label", "driver", "dangling"])
+        let snapshot = store.snapshot()
+        let used = Set(snapshot.containers.values.flatMap { $0.mounts.map(\.name) })
+        let volumes = snapshot.volumes.values.sorted { $0["Name"].string < $1["Name"].string }.filter { volume in
+            matches(filters["name"], { volume["Name"].string.contains($0) })
+                && matches(filters["driver"], { $0 == "local" }) && matchesLabels(volume["Labels"], filters["label"])
+                && matches(
+                    filters["dangling"], { ["1", "true"].contains($0) == !used.contains(volume["Name"].string) })
+        }
+        return try Response(json: ["Volumes": .array(volumes), "Warnings": []])
+    }
+    func listNetworks(_ request: Request) async throws -> Response {
+        let filters = try request.filters(["id", "name", "label", "driver", "type"])
+        let snapshot = store.snapshot()
+        let native = try await runtime.networks()
+        let result: [JSON] = native.compactMap { native in
+            let record = snapshot.networks.values.first { $0["Name"].string == native["id"].string }
+            guard record != nil || native["id"].string == "default" else { return nil }
+            let result = networkObject(native, record: record)
+            guard matches(filters["name"], { result["Name"].string.contains($0) }),
+                matches(filters["id"], { result["Id"].string.hasPrefix($0) }),
+                matchesLabels(result["Labels"], filters["label"]), matches(filters["driver"], { $0 == "bridge" }),
+                matches(filters["type"], { record == nil ? $0 == "builtin" : $0 == "custom" })
+            else { return nil }
+            return result
+        }
+        return try Response(json: .array(result))
+    }
+    func createNetwork(_ request: Request) async throws -> Response {
+        let q = try request.json()
+        try checkFields(
+            q,
+            allowed: [
+                "Name", "Driver", "CheckDuplicate", "Internal", "EnableIPv6", "Attachable", "Ingress", "Options",
+                "Labels", "IPAM",
+            ])
+        try validateTypes(
+            q, strings: ["Name", "Driver"],
+            bools: ["CheckDuplicate", "Internal", "EnableIPv6", "Attachable", "Ingress"],
+            maps: ["IPAM"], stringMaps: ["Options", "Labels"])
+        let name = q["Name"].string
+        try checkName(name)
+        if ["bridge", "default", "none", "host"].contains(name) { throw conflict("reserved network name") }
+        if !["", "bridge"].contains(q["Driver"].string) || q["EnableIPv6"].bool || q["Attachable"].bool
+            || q["Ingress"].bool || !q["Options"].isEmpty
+        {
+            throw unsupported("network driver options, IPv6, overlay or attachable networks")
+        }
+        if q["Labels"].object.keys.contains(where: { $0.hasPrefix("io.dockair.") }) {
+            throw invalid("labels prefixed io.dockair. are reserved")
+        }
+        let ipam = q["IPAM"]
+        try checkFields(ipam, allowed: ["Driver", "Options", "Config"])
+        try validateTypes(ipam, strings: ["Driver"], arrays: ["Config"], maps: ["Options"])
+        if !["", "default"].contains(ipam["Driver"].string) || !ipam["Options"].isEmpty
+            || ipam["Config"].array.count > 1
+        {
+            throw unsupported("custom IPAM")
+        }
+        var subnet = ""
+        for entry in ipam["Config"].array {
+            try checkFields(entry, allowed: ["Subnet"])
+            try validateTypes(entry, strings: ["Subnet"])
+            subnet = entry["Subnet"].string
+        }
+        if store.snapshot().networks.values.contains(where: { $0["Name"].string.lowercased() == name.lowercased() }) {
+            throw conflict("network already exists: \(name)")
+        }
+        let id = newID()
+        var labels = q["Labels"].stringMap
+        labels["io.dockair.id"] = id
+        try await runtime.createNetwork(name: name, internalOnly: q["Internal"].bool, subnet: subnet, labels: labels)
+        let record: JSON = [
+            "ID": .string(id), "Name": .string(name), "Created": .string(nowString()),
+            "Labels": q["Labels"].isEmpty ? [:] : q["Labels"], "Internal": .bool(q["Internal"].bool),
+        ]
+        do { try store.update { $0.networks[id] = record } } catch {
+            do { try await runtime.deleteNetwork(name) } catch {
+                throw APIError(500, "State save failed and network \(name) needs manual cleanup: \(error)")
+            }
+            throw error
+        }
+        emit("network", "create", id, labels: q["Labels"])
+        return try Response(
+            201,
+            json: ["Id": .string(id), "Warning": "Network aliases and Docker Compose service DNS are not supported."])
+    }
+    func networkRoute(_ request: Request, ref: String) async throws -> Response {
+        var name = "default"
+        var record: JSON?
+        if !["bridge", "default", "dockair-default"].contains(ref) {
+            let records = store.snapshot().networks.values.filter {
+                $0["ID"].string == ref || $0["Name"].string == ref || (ref.count >= 4 && $0["ID"].string.hasPrefix(ref))
+            }
+            guard !records.isEmpty else { throw missing("network", ref) }
+            guard records.count == 1 else { throw conflict("ambiguous network ID") }
+            record = records[0]
+            name = records[0]["Name"].string
+        }
+        if request.method == "DELETE" {
+            guard name != "default", let record else { throw conflict("the default bridge cannot be removed") }
+            do { try await runtime.deleteNetwork(name) } catch { if runtimeError(error).status != 404 { throw error } }
+            try store.update { $0.networks.removeValue(forKey: record["ID"].string) }
+            emit("network", "destroy", record["ID"].string, labels: record["Labels"])
+            return Response()
+        }
+        if request.method == "GET" {
+            guard let native = try await runtime.networks().first(where: { $0["id"].string == name }) else {
+                throw missing("network", ref)
+            }
+            var result = networkObject(native, record: record)
+            var members: [String: JSON] = [:]
+            let owned = store.snapshot().containers.values
+            for native in try await runtime.containers() {
+                guard let container = owned.first(where: { $0.runtimeName == native["id"].string }) else { continue }
+                for attachment in native["status"]["networks"].array where attachment["network"].string == name {
+                    members[container.id] = [
+                        "Name": .string(container.name), "EndpointID": .string(container.id),
+                        "IPv4Address": attachment["ipv4Address"], "MacAddress": attachment["macAddress"],
+                    ]
+                }
+            }
+            result["Containers"] = .object(members)
+            return try Response(json: result)
+        }
+        throw unsupported("network operation \(request.method)")
+    }
+}
+
+func networkObject(_ native: JSON, record: JSON?) -> JSON {
+    [
+        "Id": record?["ID"] ?? "dockair-default", "Name": record?["Name"] ?? "bridge",
+        "Created": record?["Created"] ?? native["configuration"]["creationDate"], "Scope": "local", "Driver": "bridge",
+        "EnableIPv6": false, "Internal": record?["Internal"] ?? false, "Attachable": false, "Ingress": false,
+        "IPAM": [
+            "Driver": "default", "Options": [:],
+            "Config": [["Subnet": native["status"]["ipv4Subnet"], "Gateway": native["status"]["ipv4Gateway"]]],
+        ],
+        "Containers": [:], "Options": [:], "Labels": record?["Labels"] ?? [:],
+    ]
+}

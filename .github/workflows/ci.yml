@@ -1,0 +1,20 @@
+name: Verify DockAir
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: macos-26
+    steps:
+      - uses: actions/checkout@v4
+      - name: Swift toolchain
+        run: xcrun swift --version
+      - name: Formatting and Swift tests
+        run: make check
+      - name: Build macOS Apple Silicon binary
+        run: make build

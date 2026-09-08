@@ -1,0 +1,173 @@
+import Darwin
+import Foundation
+import Testing
+
+@testable import DockAirCore
+
+/// Opt-in: creates real microVMs in the active Apple Container service.
+@Test(.enabled(if: ProcessInfo.processInfo.environment["DOCKAIR_TEST_RUNTIME"] != nil))
+func nativeDockerCLI() async throws {
+    let directory = try temporaryDirectory()
+    defer { try? FileManager.default.removeItem(atPath: directory) }
+    let runtime = try await NativeRuntime()
+    let store = try Store(directory: directory + "/state")
+    let binary = ProcessInfo.processInfo.environment["DOCKAIR_TEST_RUNTIME"]!
+    let gateway = Gateway(store: store, runtime: runtime, containerBinary: binary)
+    let server = try await GatewayServer.start(gateway: gateway, socket: directory + "/docker.sock")
+    var environment = ProcessInfo.processInfo.environment.filter { !$0.key.hasPrefix("DOCKER_") }
+    environment["DOCKER_HOST"] = "unix://" + server.socket
+    environment["DOCKER_CONFIG"] = directory + "/docker-config"
+    environment["DOCKER_BUILDKIT"] = "0"
+    try privateDirectory(environment["DOCKER_CONFIG"]!)
+    let docker = ProcessRunner(binary: try executablePath("docker"), environment: environment)
+    let suffix = String(newID().prefix(10))
+    let name = "dockair-swift-" + suffix
+    let volume = "dockair-volume-" + suffix
+    let network = "dockair-net-" + suffix
+    let tag = "dockair-swift-build:" + suffix
+    @Sendable func call(_ args: [String], code: Int32 = 0) async throws -> CommandResult {
+        try FileHandle.standardError.write(contentsOf: Data("Checking docker \(args.joined(separator: " "))\n".utf8))
+        let result = try await docker.run(args, timeout: .seconds(300))
+        #expect(
+            !String(decoding: result.stderr, as: UTF8.self).contains("error waiting for container"),
+            "Docker registered a wait request that the gateway could not handle")
+        guard result.code == code else {
+            throw APIError(
+                500,
+                "docker \(args.joined(separator: " ")) exited \(result.code), expected \(code):\n\(String(decoding: result.stdout + result.stderr, as: UTF8.self))"
+            )
+        }
+        return result
+    }
+    @Sendable func text(_ args: [String], code: Int32 = 0) async throws -> String {
+        let result = try await call(args, code: code)
+        return String(decoding: result.stdout, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+    @Sendable func cleanup() async {
+        for record in store.snapshot().containers.values { try? await runtime.delete(record.runtimeName, force: true) }
+        for record in store.snapshot().networks.values { try? await runtime.deleteNetwork(record["Name"].string) }
+        try? await runtime.deleteImage(tag + "-copy")
+        try? await runtime.deleteImage(tag)
+        await server.stop()
+    }
+    do {
+        #expect(try await text(["version", "--format", "{{.Server.APIVersion}}"]) == dockerAPIVersion)
+        #expect(try await text(["info", "--format", "{{.Driver}}"]) == "apple-container")
+        _ = try await call(["pull", "alpine:3.22"])
+        _ = try await call(["image", "ls"])
+        #expect(try await text(["image", "inspect", "alpine:3.22", "--format", "{{.Architecture}}"]) == "arm64")
+        _ = try await call(["volume", "create", "--label", "purpose=dockair-test", volume])
+        #expect(
+            try await text(["volume", "ls", "--filter", "label=purpose=dockair-test", "--format", "{{.Name}}"])
+                .contains(volume))
+        _ = try await call([
+            "run", "-d", "--name", name, "--memory", "256m", "--cpus", "1", "--network", "none",
+            "--mount", "type=volume,source=\(volume),target=/data", "alpine:3.22", "sh", "-c",
+            "echo dockair-ready; sleep 300",
+        ])
+        #expect(try await text(["inspect", name, "--format", "{{.State.Running}}"]) == "true")
+        #expect(try await text(["ps", "--filter", "name=" + name, "--format", "{{.Names}}"]) == name)
+        #expect(try await text(["logs", name]).contains("dockair-ready"))
+        let execution = try await call(
+            ["exec", name, "sh", "-c", "printf 'exec-ok\\n'; printf 'exec-err\\n' >&2; exit 7"], code: 7)
+        #expect(String(decoding: execution.stdout, as: UTF8.self) == "exec-ok\n")
+        #expect(String(decoding: execution.stderr, as: UTF8.self) == "exec-err\n")
+        _ = try await call(["exec", name, "sh", "-c", "printf shared-data > /data/proof.txt"])
+        let reader = name + "-reader"
+        _ = try await call([
+            "run", "-d", "--name", reader, "--memory", "256m", "--cpus", "1", "--network", "none",
+            "--mount", "type=volume,source=\(volume),target=/data,readonly", "alpine:3.22", "sleep", "300",
+        ])
+        #expect(try await text(["exec", reader, "cat", "/data/proof.txt"]) == "shared-data")
+        _ = try await call(["exec", reader, "sh", "-c", "echo forbidden > /data/proof.txt"], code: 1)
+        _ = try await call(["rm", "--force", reader])
+        _ = try await call(["volume", "rm", volume], code: 1)
+        _ = try await call(["stop", "--time", "1", name])
+        _ = try await call(["start", name])
+        _ = try await call(["rm", "--force", name])
+        _ = try await call(["volume", "rm", volume])
+        _ = try await call(["network", "create", network])
+        _ = try await call(["network", "inspect", network])
+        _ = try await call(["network", "rm", network])
+
+        let exitName = name + "-exit"
+        _ = try await call([
+            "run", "-d", "--name", exitName, "--memory", "256m", "--cpus", "1", "--network", "none",
+            "alpine:3.22", "sh", "-c", "sleep 1; exit 23",
+        ])
+        #expect(try await text(["wait", exitName]) == "23")
+        #expect(try await text(["inspect", exitName, "--format", "{{.State.ExitCode}}"]) == "23")
+        _ = try await call(["rm", exitName])
+
+        let port = try availablePort()
+        let httpName = name + "-http"
+        _ = try await call([
+            "run", "-d", "--name", httpName, "--memory", "256m", "--cpus", "1", "-p", "127.0.0.1:\(port):80",
+            "python:3.12-alpine", "sh", "-c",
+            "mkdir -p /www; printf dockair-http-ok > /www/index.html; python3 -m http.server 80 --directory /www",
+        ])
+        let curl = ProcessRunner(binary: "/usr/bin/curl")
+        var ready = false
+        for _ in 0..<40 {
+            let result = try await curl.run(
+                ["--noproxy", "*", "--silent", "--max-time", "1", "http://127.0.0.1:\(port)"], timeout: .seconds(2))
+            if result.code == 0 && String(decoding: result.stdout, as: UTF8.self) == "dockair-http-ok" {
+                ready = true
+                break
+            }
+            try await Task.sleep(for: .milliseconds(100))
+        }
+        #expect(ready, "published port did not become ready")
+        _ = try await call(["rm", "--force", httpName])
+
+        if ProcessInfo.processInfo.environment["DOCKAIR_TEST_BUILD"] == "1" {
+            let context = directory + "/build"
+            try privateDirectory(context)
+            try Data(
+                "FROM alpine:3.22\nRUN printf built > /proof.txt\nENTRYPOINT [\"cat\"]\nCMD [\"/proof.txt\"]\n".utf8
+            ).write(
+                to: URL(fileURLWithPath: context + "/Dockerfile"))
+            _ = try await call(["build", "--tag", tag, context])
+            _ = try await call(["image", "inspect", tag])
+            let builtName = name + "-built"
+            _ = try await call(["run", "-d", "--name", builtName, "--network", "none", tag])
+            #expect(try await text(["wait", builtName]) == "0")
+            #expect(try await text(["logs", builtName]) == "built")
+            _ = try await call(["rm", builtName])
+            _ = try await call([
+                "run", "-d", "--name", builtName, "--network", "none",
+                "--entrypoint", "", tag, "printf", "cleared",
+            ])
+            #expect(try await text(["wait", builtName]) == "0")
+            #expect(try await text(["logs", builtName]) == "cleared")
+            _ = try await call(["rm", builtName])
+            _ = try await call(["tag", tag, tag + "-copy"])
+            _ = try await call(["rmi", tag + "-copy"])
+            _ = try await call(["rmi", tag])
+        }
+        await cleanup()
+    } catch {
+        await cleanup()
+        throw error
+    }
+}
+
+func availablePort() throws -> UInt16 {
+    let fd = socket(AF_INET, SOCK_STREAM, 0)
+    guard fd >= 0 else { throw POSIXError(.EIO) }
+    defer { close(fd) }
+    var address = sockaddr_in()
+    address.sin_family = sa_family_t(AF_INET)
+    address.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
+    address.sin_addr.s_addr = inet_addr("127.0.0.1")
+    let result = withUnsafePointer(to: &address) {
+        $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { bind(fd, $0, socklen_t(MemoryLayout<sockaddr_in>.size)) }
+    }
+    guard result == 0 else { throw POSIXError(.EADDRINUSE) }
+    var length = socklen_t(MemoryLayout<sockaddr_in>.size)
+    let named = withUnsafeMutablePointer(to: &address) {
+        $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { getsockname(fd, $0, &length) }
+    }
+    guard named == 0 else { throw POSIXError(.EIO) }
+    return UInt16(bigEndian: address.sin_port)
+}

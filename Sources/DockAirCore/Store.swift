@@ -1,0 +1,190 @@
+import Darwin
+import Foundation
+import Security
+import Synchronization
+
+public struct ContainerRecord: Codable, Sendable {
+    public var id: String
+    public var name: String
+    public var runtimeName: String
+    public var created: String
+    public var config: JSON
+    public var platform: String
+    public var mounts: [ResolvedMount]
+    public var exitCode: Int32?
+    public var finishedAt: String?
+    public var runID: String?
+    public var observedStart: String?
+    enum CodingKeys: String, CodingKey {
+        case id = "ID"
+        case name = "Name"
+        case runtimeName = "RuntimeName"
+        case created = "Created"
+        case config = "Config"
+        case platform = "Platform"
+        case mounts = "Mounts"
+        case exitCode = "ExitCode"
+        case finishedAt = "FinishedAt"
+        case runID = "RunID"
+        case observedStart = "ObservedStart"
+    }
+}
+public struct ResolvedMount: Codable, Sendable {
+    var type: String, name: String, source: String, destination: String
+    var rw: Bool, anonymous: Bool
+    enum CodingKeys: String, CodingKey {
+        case type = "Type"
+        case name = "Name"
+        case source = "Source"
+        case destination = "Destination"
+        case rw = "RW"
+        case anonymous = "Anonymous"
+    }
+    var docker: JSON {
+        var result: JSON = [
+            "Type": .string(type), "Source": .string(source), "Destination": .string(destination),
+            "Mode": .string(rw ? "rw" : "ro"), "RW": .bool(rw), "Propagation": "rprivate",
+        ]
+        if type == "volume" {
+            result["Name"] = .string(name)
+            result["Driver"] = "local"
+        }
+        return result
+    }
+}
+extension ContainerRecord {
+    public init(from decoder: any Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(String.self, forKey: .id)
+        name = try c.decode(String.self, forKey: .name)
+        runtimeName = try c.decode(String.self, forKey: .runtimeName)
+        created = try c.decode(String.self, forKey: .created)
+        config = try c.decode(JSON.self, forKey: .config)
+        platform = try c.decodeIfPresent(String.self, forKey: .platform) ?? ""
+        mounts = try c.decodeIfPresent([ResolvedMount].self, forKey: .mounts) ?? []
+        exitCode = try c.decodeIfPresent(Int32.self, forKey: .exitCode)
+        finishedAt = try c.decodeIfPresent(String.self, forKey: .finishedAt)
+        runID = try c.decodeIfPresent(String.self, forKey: .runID)
+        observedStart = try c.decodeIfPresent(String.self, forKey: .observedStart)
+    }
+}
+public struct Snapshot: Codable, Sendable {
+    public var schema = 1
+    public var containers: [String: ContainerRecord] = [:]
+    public var volumes: [String: JSON] = [:]
+    public var networks: [String: JSON] = [:]
+    enum CodingKeys: String, CodingKey {
+        case schema = "Schema"
+        case containers = "Containers"
+        case volumes = "Volumes"
+        case networks = "Networks"
+    }
+}
+
+public func newID() -> String {
+    var bytes = [UInt8](repeating: 0, count: 32)
+    precondition(SecRandomCopyBytes(kSecRandomDefault, bytes.count, &bytes) == errSecSuccess)
+    return bytes.map { String(format: "%02x", $0) }.joined()
+}
+
+/// Verifies ownership before changing permissions; refuses a symlink at the leaf.
+public func privateDirectory(_ path: String) throws {
+    try FileManager.default.createDirectory(
+        atPath: path, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+    var info = stat()
+    guard lstat(path, &info) == 0, info.st_mode & S_IFMT == S_IFDIR, info.st_uid == getuid() else {
+        throw invalid("private directory must be a real directory owned by the current user: \(path)")
+    }
+    guard chmod(path, 0o700) == 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
+}
+
+/// Transactions publish in memory only after a synced atomic replacement on disk.
+public final class Store: Sendable {
+    public let directory: String
+    private let state: Mutex<Snapshot>
+    private let lockFD: Int32
+
+    public init(directory: String) throws {
+        self.directory = URL(fileURLWithPath: directory).standardizedFileURL.path
+        try privateDirectory(self.directory)
+        let fd = open(self.directory + "/daemon.lock", O_CREAT | O_RDWR | O_NOFOLLOW, 0o600)
+        guard fd >= 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
+        guard flock(fd, LOCK_EX | LOCK_NB) == 0 else {
+            close(fd)
+            throw conflict("another DockAir daemon owns \(directory)")
+        }
+        do {
+            let path = self.directory + "/state.json"
+            var snapshot = Snapshot()
+            if FileManager.default.fileExists(atPath: path) {
+                snapshot = try JSONDecoder().decode(Snapshot.self, from: Data(contentsOf: URL(fileURLWithPath: path)))
+                guard snapshot.schema == 1 else {
+                    throw invalid("unsupported DockAir state schema; state file preserved")
+                }
+            }
+            try privateDirectory(self.directory + "/volumes")
+            try privateDirectory(self.directory + "/builds")
+            self.state = Mutex(snapshot)
+            self.lockFD = fd
+        } catch {
+            close(fd)
+            throw error
+        }
+    }
+    deinit { close(lockFD) }
+    public func snapshot() -> Snapshot { state.withLock { $0 } }
+    public func update(_ change: (inout Snapshot) throws -> Void) throws {
+        try state.withLock { current in
+            var next = current
+            try change(&next)
+            let encoder = JSONEncoder()
+            encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+            let data = try encoder.encode(next)
+            let temporary = directory + "/.state-" + newID()
+            let fd = open(temporary, O_CREAT | O_EXCL | O_WRONLY | O_NOFOLLOW, 0o600)
+            guard fd >= 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
+            defer {
+                close(fd)
+                unlink(temporary)
+            }
+            try data.withUnsafeBytes { bytes in
+                var offset = 0
+                while offset < bytes.count {
+                    let n = Darwin.write(fd, bytes.baseAddress!.advanced(by: offset), bytes.count - offset)
+                    if n < 0 && errno == EINTR { continue }
+                    guard n > 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
+                    offset += n
+                }
+            }
+            guard fsync(fd) == 0, rename(temporary, directory + "/state.json") == 0 else {
+                throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+            }
+            current = next
+        }
+    }
+    public func container(_ reference: String) throws -> ContainerRecord {
+        let ref = reference.hasPrefix("/") ? String(reference.dropFirst()) : reference
+        let records = snapshot().containers
+        if let exact = records[ref] ?? records.values.first(where: { $0.name == ref }) { return exact }
+        let matches = ref.count >= 4 ? records.values.filter { $0.id.hasPrefix(ref) } : []
+        if matches.count == 1 { return matches[0] }
+        if matches.count > 1 { throw conflict("ambiguous container ID: \(ref)") }
+        throw missing("container", ref)
+    }
+}
+
+/// Unlike actor isolation alone, this gate serializes a transaction across awaits.
+actor MutationGate {
+    private var held = false
+    private var waiters: [CheckedContinuation<Void, Never>] = []
+    func acquire() async {
+        if !held {
+            held = true
+            return
+        }
+        await withCheckedContinuation { waiters.append($0) }
+    }
+    func release() {
+        if waiters.isEmpty { held = false } else { waiters.removeFirst().resume() }
+    }
+}

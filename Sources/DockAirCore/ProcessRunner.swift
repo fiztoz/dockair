@@ -1,0 +1,129 @@
+import Darwin
+import Foundation
+import Synchronization
+
+public struct CommandResult: Sendable {
+    public let code: Int32
+    public let stdout: Data, stderr: Data
+}
+public struct CommandError: Error, Sendable, CustomStringConvertible {
+    public let code: Int32
+    public let description: String
+}
+
+/// Used for Apple's BuildKit command, not for container lifecycle or image operations.
+public struct ProcessRunner: Sendable {
+    public let binary: String
+    public let environment: [String: String]?
+    public init(binary: String, environment: [String: String]? = nil) {
+        self.binary = binary
+        self.environment = environment
+    }
+    public func run(_ arguments: [String], timeout: Duration = .seconds(30)) async throws -> CommandResult {
+        let captured = Mutex((stdout: Data(), stderr: Data()))
+        let code = try await stream(arguments, timeout: timeout) { stream, data in
+            try captured.withLock { buffers in
+                guard buffers.stdout.count + buffers.stderr.count <= (8 << 20) - data.count else {
+                    throw APIError(502, "command output exceeds 8 MiB")
+                }
+                if stream == 1 { buffers.stdout.append(data) } else { buffers.stderr.append(data) }
+            }
+        }
+        return captured.withLock { CommandResult(code: code, stdout: $0.stdout, stderr: $0.stderr) }
+    }
+    public func checked(_ arguments: [String], timeout: Duration = .seconds(30)) async throws -> Data {
+        let result = try await run(arguments, timeout: timeout)
+        guard result.code == 0 else {
+            throw CommandError(code: result.code, description: String(decoding: result.stderr, as: UTF8.self))
+        }
+        return result.stdout
+    }
+    public func stream(
+        _ arguments: [String], timeout: Duration = .seconds(1800),
+        output: @escaping @Sendable (UInt8, Data) async throws -> Void
+    ) async throws -> Int32 {
+        try await withTimeout(timeout) {
+            let process = Process()
+            process.executableURL = URL(fileURLWithPath: try executablePath(binary))
+            process.arguments = arguments
+            process.environment = environment
+            process.standardInput = FileHandle.nullDevice
+            let stdout = Pipe()
+            let stderr = Pipe()
+            process.standardOutput = stdout
+            process.standardError = stderr
+            let (termination, continuation) = AsyncStream.makeStream(
+                of: Int32.self, bufferingPolicy: .bufferingOldest(1))
+            process.terminationHandler = { child in
+                continuation.yield(
+                    child.terminationReason == .exit ? child.terminationStatus : 128 + child.terminationStatus)
+                continuation.finish()
+            }
+            defer {
+                try? stdout.fileHandleForReading.close()
+                try? stderr.fileHandleForReading.close()
+                try? stdout.fileHandleForWriting.close()
+                try? stderr.fileHandleForWriting.close()
+                continuation.finish()
+            }
+            return try await withTaskCancellationHandler {
+                try Task.checkCancellation()
+                try process.run()
+                try stdout.fileHandleForWriting.close()
+                try stderr.fileHandleForWriting.close()
+                if Task.isCancelled, process.isRunning { kill(process.processIdentifier, SIGKILL) }
+                return try await withThrowingTaskGroup(of: Int32?.self) { group in
+                    group.addTask {
+                        try await pump(stdout.fileHandleForReading) { try await output(1, $0) }
+                        return nil
+                    }
+                    group.addTask {
+                        try await pump(stderr.fileHandleForReading) { try await output(2, $0) }
+                        return nil
+                    }
+                    group.addTask { await termination.first(where: { _ in true }) }
+                    var code: Int32 = -1
+                    do { for try await result in group { if let result { code = result } } } catch {
+                        if process.isRunning { kill(process.processIdentifier, SIGKILL) }
+                        group.cancelAll()
+                        throw error
+                    }
+                    try Task.checkCancellation()
+                    return code
+                }
+            } onCancel: {
+                if process.isRunning { kill(process.processIdentifier, SIGKILL) }
+            }
+        }
+    }
+}
+
+public func executablePath(_ executable: String) throws -> String {
+    if executable.contains("/") {
+        let path = URL(fileURLWithPath: executable).standardizedFileURL.path
+        guard FileManager.default.isExecutableFile(atPath: path) else { throw invalid("executable not found: \(path)") }
+        return path
+    }
+    for directory in (ProcessInfo.processInfo.environment["PATH"] ?? "/usr/bin:/bin:/usr/local/bin:/opt/homebrew/bin")
+        .split(separator: ":")
+    {
+        let path = String(directory) + "/" + executable
+        if FileManager.default.isExecutableFile(atPath: path) { return path }
+    }
+    throw invalid("executable not found: \(executable)")
+}
+
+public struct DeadlineExceeded: Error, Sendable {}
+public func withTimeout<T: Sendable>(_ duration: Duration, operation: @escaping @Sendable () async throws -> T)
+    async throws -> T
+{
+    try await withThrowingTaskGroup(of: T.self) { group in
+        group.addTask(operation: operation)
+        group.addTask {
+            try await Task.sleep(for: duration)
+            throw DeadlineExceeded()
+        }
+        defer { group.cancelAll() }
+        return try await group.next()!
+    }
+}

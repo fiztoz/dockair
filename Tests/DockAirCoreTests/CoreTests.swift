@@ -1,0 +1,339 @@
+import Darwin
+import Foundation
+import Testing
+
+@testable import DockAirCore
+
+func temporaryDirectory() throws -> String {
+    let path = "/private/tmp/dockair-test-" + newID().prefix(12)
+    try privateDirectory(String(path))
+    return String(path)
+}
+
+@Test func jsonPreservesLargeIntegers() throws {
+    let value: JSON = ["NanoCpus": 9_007_199_254_740_993, "empty": nil, "boolean": true]
+    #expect(try JSON.decode(value.data()) == value)
+}
+
+@Test func verifiesActualRuntimeVersionFormat() {
+    #expect(compatibleRuntimeVersion("1.3.1"))
+    #expect(compatibleRuntimeVersion("container-apiserver version 1.3.1 (build: release, commit: a9a62e2)"))
+    #expect(!compatibleRuntimeVersion("1.30.1"))
+    #expect(!compatibleRuntimeVersion("1.4.0"))
+}
+
+@Test func rejectsUnimplementedResourceAndSecuritySemantics() throws {
+    var config: JSON = [
+        "Image": "alpine:3.22",
+        "HostConfig": ["ConsoleSize": [0, 0], "MemorySwappiness": -1, "NanoCpus": 1_000_000_000],
+    ]
+    try validateCreate(config)
+    let cases: [JSON] = [
+        ["Privileged": true], ["MemorySwappiness": 0], ["NanoCpus": 500_000_000], ["AutoRemove": true],
+        ["SecurityOpt": ["seccomp=unconfined"]], ["Memory": "256m"], ["NanoCPUs": 1_000_000_000],
+        ["Mounts": [["Type": "volume", "Target": "/data", "Consistency": "cached"]]],
+        ["RestartPolicy": ["Name": "always"]], ["PortBindings": ["80/tcp": [["HostPort": "0"]]]],
+    ]
+    for host in cases {
+        config["HostConfig"] = host
+        #expect(throws: (any Error).self) { try validateCreate(config) }
+    }
+    config = ["Image": "alpine:3.22", "NetworkingConfig": ["EndpointsConfig": ["bridge": ["Aliases": ["web"]]]]]
+    #expect(throws: (any Error).self) { try validateCreate(config) }
+    config = ["Image": "alpine:3.22", "Env": ["HOST_SECRET"]]
+    #expect(throws: (any Error).self) { try validateCreate(config) }
+}
+
+@Test func dockerCommandDefaultsAndEntrypointReset() throws {
+    let image: JSON = ["Entrypoint": ["echo", "inherited"], "Cmd": ["default"]]
+    let cases: [(JSON, [String])] = [
+        ([:], ["echo", "inherited", "default"]),
+        (["Cmd": ["argument"]], ["echo", "inherited", "argument"]),
+        (["Entrypoint": ["printf", "%s"]], ["printf", "%s"]),
+        (["Entrypoint": [], "Cmd": []], ["default"]),
+        (["Entrypoint": [""], "Cmd": ["date"]], ["date"]),
+    ]
+    for (input, expected) in cases {
+        var config = input
+        try mergeProcessDefaults(&config, image: image)
+        #expect(config["Entrypoint"].strings + config["Cmd"].strings == expected)
+    }
+    var empty: JSON = ["Entrypoint": [""]]
+    #expect(throws: (any Error).self) { try mergeProcessDefaults(&empty, image: image) }
+}
+
+@Test func detachedCreateAcceptsTerminalDimensions() async throws {
+    let directory = try temporaryDirectory()
+    defer { try? FileManager.default.removeItem(atPath: directory) }
+    let runtime = FixtureRuntime()
+    let gateway = Gateway(store: try Store(directory: directory), runtime: runtime)
+    let config: JSON = [
+        "Image": "alpine:3.22", "Tty": false, "ConsoleSize": [32, 120],
+        "HostConfig": ["ConsoleSize": [32, 120], "NetworkMode": "none"],
+    ]
+    let response = await gateway.handle(
+        try Request(
+            method: "POST", uri: "/containers/create?name=terminal-metadata", body: config.data()))
+    #expect(response.status == 201)
+    #expect(await runtime.createCount == 1)
+    var interactive = config
+    interactive["Tty"] = true
+    #expect(throws: (any Error).self) { try validateCreate(interactive) }
+    for size: JSON in [[1], [-1, 80], ["24", "80"], [true, false]] {
+        var malformed = config
+        malformed["HostConfig"]["ConsoleSize"] = size
+        #expect(throws: (any Error).self) { try validateCreate(malformed) }
+    }
+}
+
+@Test func translatesExplicitPublishedPorts() throws {
+    let host: JSON = ["PortBindings": ["80/tcp": [["HostIp": "127.0.0.1", "HostPort": "8080"]]]]
+    #expect(try publishedPorts(host) == ["127.0.0.1:8080:80/tcp"])
+}
+
+@Test func storeTransactionsAndLocking() throws {
+    let directory = try temporaryDirectory()
+    defer { try? FileManager.default.removeItem(atPath: directory) }
+    do {
+        let store = try Store(directory: directory)
+        #expect(throws: (any Error).self) { _ = try Store(directory: directory) }
+        try store.update { $0.volumes["test"] = ["Name": "test"] }
+        #expect(throws: (any Error).self) {
+            try store.update {
+                $0.volumes["discard"] = [:]
+                throw APIError(400, "abort")
+            }
+        }
+        #expect(store.snapshot().volumes["discard"] == nil)
+    }
+    let reopened = try Store(directory: directory)
+    #expect(reopened.snapshot().volumes["test"]?["Name"].string == "test")
+}
+
+@Test func corruptStateIsPreserved() throws {
+    let directory = try temporaryDirectory()
+    defer { try? FileManager.default.removeItem(atPath: directory) }
+    let path = URL(fileURLWithPath: directory + "/state.json")
+    let data = Data("{broken".utf8)
+    try data.write(to: path)
+    #expect(throws: (any Error).self) { _ = try Store(directory: directory) }
+    #expect(try Data(contentsOf: path) == data)
+}
+
+@Test func readsPrototypeStateWithNullMounts() throws {
+    let value: JSON = [
+        "Schema": 1, "Volumes": [:], "Networks": [:],
+        "Containers": [
+            "test": [
+                "ID": "test", "Name": "existing", "RuntimeName": "existing", "Created": "2026-09-08T00:00:00.123Z",
+                "Config": ["Image": "alpine:3.22"], "Mounts": nil, "Platform": "",
+            ]
+        ],
+    ]
+    let snapshot = try JSONDecoder().decode(Snapshot.self, from: value.data())
+    #expect(snapshot.containers["test"]?.mounts.isEmpty == true)
+    #expect(snapshot.containers["test"]?.exitCode == nil)
+}
+
+@Test func missingDaemonSocketReturnsAnError() async {
+    await #expect(throws: (any Error).self) {
+        _ = try await requestDaemon(socket: "/private/tmp/dockair-absent-" + newID().prefix(12))
+    }
+}
+
+@Test func volumesProtectSharedDataAndRollback() throws {
+    let directory = try temporaryDirectory()
+    defer { try? FileManager.default.removeItem(atPath: directory) }
+    let store = try Store(directory: directory)
+    let (volume, _) = try store.createVolume(name: "shared")
+    let config: JSON = ["HostConfig": ["Mounts": [["Type": "volume", "Source": "shared", "Target": "/data"]]]]
+    let (mounts, created) = try store.resolveMounts(config)
+    #expect(created.isEmpty)
+    #expect(mounts.first?.source == volume["Mountpoint"].string)
+    let record = ContainerRecord(
+        id: newID(), name: "writer", runtimeName: "writer", created: nowString(), config: config, platform: "",
+        mounts: mounts)
+    try store.update { $0.containers[record.id] = record }
+    #expect(throws: (any Error).self) { try store.removeVolume("shared") }
+    #expect(throws: (any Error).self) { _ = try store.createVolume(name: "SHARED") }
+    let invalid: JSON = [
+        "HostConfig": [
+            "Mounts": [
+                ["Type": "volume", "Source": "rollback", "Target": "/data"],
+                ["Type": "bind", "Source": "/does-not-exist-dockair", "Target": "/other"],
+            ]
+        ]
+    ]
+    #expect(throws: (any Error).self) { _ = try store.resolveMounts(invalid) }
+    #expect(store.snapshot().volumes["rollback"] == nil)
+    try store.update { $0.containers.removeValue(forKey: record.id) }
+    try store.removeVolume("shared")
+}
+
+@Test func socketRefusesFilesAndSymlinks() throws {
+    let directory = try temporaryDirectory()
+    defer { try? FileManager.default.removeItem(atPath: directory) }
+    let path = directory + "/docker.sock"
+    try Data("preserve".utf8).write(to: URL(fileURLWithPath: path))
+    #expect(throws: (any Error).self) { try prepareSocket(path) }
+    #expect(try String(contentsOfFile: path, encoding: .utf8) == "preserve")
+    try FileManager.default.removeItem(atPath: path)
+    try FileManager.default.createSymbolicLink(atPath: path, withDestinationPath: directory + "/missing")
+    #expect(throws: (any Error).self) { try prepareSocket(path) }
+}
+
+@Test func tarRejectsTraversalLinksDuplicatesAndOversize() throws {
+    let directory = try temporaryDirectory()
+    defer { try? FileManager.default.removeItem(atPath: directory) }
+    for name in ["../escape", "/escape", "dir/../../escape", "dir\\escape"] {
+        #expect(throws: (any Error).self) { try extractBuild(tarEntry(name: name, content: "x"), to: directory) }
+    }
+    #expect(throws: (any Error).self) { try extractBuild(tarEntry(name: "link", content: "", type: 50), to: directory) }
+    #expect(throws: (any Error).self) {
+        try extractBuild(
+            tarEntry(name: "large", content: String(repeating: "x", count: 1024)), to: directory, limit: 100)
+    }
+    let duplicate = tarEntry(name: "same", content: "first", end: false) + tarEntry(name: "same", content: "second")
+    #expect(throws: (any Error).self) { try extractBuild(duplicate, to: directory) }
+    #expect(try String(contentsOfFile: directory + "/same", encoding: .utf8) == "first")
+    try extractBuild(tarEntry(name: "nested/Dockerfile", content: "FROM scratch\n"), to: directory)
+    #expect(try String(contentsOfFile: directory + "/nested/Dockerfile", encoding: .utf8) == "FROM scratch\n")
+}
+
+@Test func logTailUsesLineBoundaries() throws {
+    let directory = try temporaryDirectory()
+    defer { try? FileManager.default.removeItem(atPath: directory) }
+    for contents in ["one\ntwo\nthree\n", "one\ntwo\nthree"] {
+        let path = directory + "/logs"
+        try Data(contents.utf8).write(to: URL(fileURLWithPath: path))
+        let handle = try FileHandle(forReadingFrom: URL(fileURLWithPath: path))
+        defer { try? handle.close() }
+        try seekTail(handle, lines: 2)
+        #expect(String(decoding: try handle.readToEnd() ?? Data(), as: UTF8.self) == contents.dropFirst(4))
+        try seekTail(handle, lines: 0)
+        #expect(try handle.readToEnd()?.isEmpty != false)
+    }
+}
+
+@Test func unixHTTPNegotiatesWithDocker() async throws {
+    let directory = try temporaryDirectory()
+    defer { try? FileManager.default.removeItem(atPath: directory) }
+    let gateway = Gateway(store: try Store(directory: directory + "/state"), runtime: FixtureRuntime())
+    let server = try await GatewayServer.start(gateway: gateway, socket: directory + "/docker.sock")
+    do {
+        let response = try await requestDaemon(socket: server.socket, path: "/_ping")
+        #expect(response.status == 200)
+        #expect(String(decoding: response.body, as: UTF8.self) == "OK")
+        #expect(throws: (any Error).self) { try prepareSocket(server.socket) }
+        var info = stat()
+        #expect(lstat(server.socket, &info) == 0)
+        #expect(info.st_mode & 0o777 == 0o600)
+        if let docker = try? executablePath("docker") {
+            let result = try await ProcessRunner(binary: docker).run([
+                "--host", "unix://" + server.socket, "version", "--format", "{{.Server.APIVersion}}",
+            ])
+            #expect(result.code == 0)
+            #expect(
+                String(decoding: result.stdout, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+                    == dockerAPIVersion)
+        }
+        await server.stop()
+    } catch {
+        await server.stop()
+        throw error
+    }
+}
+
+@Test func concurrentCreateIsSerializedAndUnknownFieldsFailBeforeRuntime() async throws {
+    let directory = try temporaryDirectory()
+    defer { try? FileManager.default.removeItem(atPath: directory) }
+    let runtime = FixtureRuntime()
+    let store = try Store(directory: directory)
+    let gateway = Gateway(store: store, runtime: runtime)
+    let invalidRequest = try Request(
+        method: "POST", uri: "/containers/create?name=unsafe",
+        body: JSON.object(["Image": "alpine:3.22", "HostConfig": ["Privileged": true]]).data())
+    #expect(await gateway.handle(invalidRequest).status == 501)
+    #expect(await runtime.createCount == 0)
+    let request = try Request(
+        method: "POST", uri: "/v1.45/containers/create?name=unique", body: JSON.object(["Image": "alpine:3.22"]).data())
+    async let first = gateway.handle(request)
+    async let second = gateway.handle(request)
+    let statuses = await [first.status, second.status].sorted()
+    #expect(statuses == [201, 409])
+    #expect(await runtime.createCount == 1)
+    #expect(store.snapshot().containers.count == 1)
+}
+
+@Test func subprocessTimeoutStopsTheChild() async throws {
+    let start = ContinuousClock.now
+    await #expect(throws: DeadlineExceeded.self) {
+        _ = try await ProcessRunner(binary: "/bin/sleep").run(["30"], timeout: .milliseconds(100))
+    }
+    #expect(ContinuousClock.now - start < .seconds(3))
+}
+
+private struct OutputArrived: Error {}
+
+@Test func subprocessOutputArrivesBeforeProcessExit() async throws {
+    await #expect(throws: OutputArrived.self) {
+        _ = try await ProcessRunner(binary: "/bin/sh")
+            .stream(["-c", "printf ready; exec /bin/sleep 30"], timeout: .seconds(1)) { _, data in
+                if String(decoding: data, as: UTF8.self) == "ready" { throw OutputArrived() }
+            }
+    }
+}
+
+@Test func nextExitWaitCanBeRegisteredBeforeStart() async throws {
+    let directory = try temporaryDirectory()
+    defer { try? FileManager.default.removeItem(atPath: directory) }
+    let gateway = Gateway(store: try Store(directory: directory), runtime: FixtureRuntime())
+    let created = await gateway.handle(
+        try Request(
+            method: "POST", uri: "/containers/create?name=wait-test",
+            body: JSON.object(["Image": "alpine:3.22"]).data()))
+    #expect(created.status == 201)
+    let waiting = await gateway.handle(
+        try Request(
+            method: "POST", uri: "/containers/wait-test/wait?condition=next-exit"))
+    #expect(waiting.status == 200)
+    #expect(waiting.stream != nil, "next-exit must wait for a future run, not return created status")
+    let current = await gateway.handle(
+        try Request(
+            method: "POST", uri: "/containers/wait-test/wait?condition=not-running"))
+    #expect(current.stream == nil)
+    #expect(try JSON.decode(current.body)["StatusCode"].int == 0)
+}
+
+@Test func shortSubprocessesCannotLoseTermination() async throws {
+    try await withThrowingTaskGroup(of: Void.self) { group in
+        for _ in 0..<4 {
+            group.addTask {
+                for _ in 0..<25 {
+                    let result = try await ProcessRunner(binary: "/usr/bin/true").run([], timeout: .seconds(3))
+                    #expect(result.code == 0)
+                }
+            }
+        }
+        try await group.waitForAll()
+    }
+}
+
+func tarEntry(name: String, content: String, type: UInt8 = 48, end: Bool = true) -> Data {
+    var header = Data(repeating: 0, count: 512)
+    func put(_ text: String, _ offset: Int) {
+        header.replaceSubrange(offset..<offset + text.utf8.count, with: text.utf8)
+    }
+    put(name, 0)
+    put("0000644", 100)
+    put(String(format: "%011o", content.utf8.count), 124)
+    header[156] = type
+    put("ustar", 257)
+    for i in 148..<156 { header[i] = 32 }
+    let checksum = header.reduce(0) { $0 + Int($1) }
+    put(String(format: "%06o", checksum) + "\0 ", 148)
+    var result = header + Data(content.utf8)
+    result.append(Data(repeating: 0, count: (512 - content.utf8.count % 512) % 512))
+    if end { result.append(Data(repeating: 0, count: 1024)) }
+    return result
+}

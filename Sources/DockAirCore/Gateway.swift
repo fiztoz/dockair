@@ -1,0 +1,170 @@
+import Foundation
+
+public actor Gateway {
+    let store: Store
+    let runtime: any ContainerRuntime
+    let buildRunner: ProcessRunner
+    private let mutations = MutationGate()
+    var execs: [String: ExecSession] = [:]
+    var monitors: [String: Task<Void, Never>] = [:]
+    var subscribers: [String: AsyncStream<JSON>.Continuation] = [:]
+    var shutdown: (@Sendable () async -> Void)?
+
+    public init(store: Store, runtime: any ContainerRuntime, containerBinary: String = "container") {
+        self.store = store
+        self.runtime = runtime
+        self.buildRunner = ProcessRunner(binary: containerBinary)
+    }
+    public func onShutdown(_ action: @escaping @Sendable () async -> Void) { shutdown = action }
+    public func handle(_ request: Request) async -> Response {
+        let mutation = request.method == "POST" || request.method == "DELETE"
+        if mutation { await mutations.acquire() }
+        let response: Response
+        do { response = try await route(request) } catch {
+            let error = runtimeError(error)
+            response = (try? Response(error.status, json: ["message": .string(error.message)])) ?? Response(500)
+        }
+        if mutation { await mutations.release() }
+        return response
+    }
+
+    private func route(_ request: Request) async throws -> Response {
+        var path = request.path
+        if let match = path.range(of: #"^/v[0-9]+\.[0-9]+/"#, options: .regularExpression) {
+            let prefix = String(path[match]).dropFirst(2).dropLast()
+            let version = prefix.split(separator: ".").compactMap { Int($0) }
+            guard version.count == 2, version[0] == 1, (41...45).contains(version[1]) else {
+                throw invalid("supported Docker API versions are 1.41–1.45")
+            }
+            path = "/" + path[match.upperBound...]
+        }
+        switch request.method + " " + path {
+        case "GET /_ping", "HEAD /_ping":
+            return Response(200, body: Data("OK".utf8), headers: ["Content-Type": "text/plain"])
+        case "GET /version":
+            return try Response(json: [
+                "Platform": ["Name": "DockAir"], "Version": .string(dockAirVersion),
+                "Components": [
+                    [
+                        "Name": "DockAir", "Version": .string(dockAirVersion),
+                        "Details": ["Runtime": "Apple Container Swift/XPC 1.3.1", "Language": "Swift"],
+                    ]
+                ],
+                "ApiVersion": .string(dockerAPIVersion), "MinAPIVersion": "1.41", "Os": "linux", "Arch": "arm64",
+                "Experimental": false,
+            ])
+        case "GET /info": return try await info()
+        case "GET /dockair/status":
+            do {
+                let health = try await runtime.health()
+                return try Response(json: [
+                    "version": .string(dockAirVersion), "apiVersion": .string(dockerAPIVersion),
+                    "language": "Swift", "integration": "XPC", "runtime": "ready", "health": health,
+                    "dataDir": .string(store.directory),
+                ])
+            } catch {
+                return try Response(json: [
+                    "version": .string(dockAirVersion), "runtime": "unavailable",
+                    "detail": .string(String(describing: error)), "dataDir": .string(store.directory),
+                ])
+            }
+        case "POST /dockair/stop":
+            guard let shutdown else { throw unsupported("daemon shutdown in this mode") }
+            Task {
+                try? await Task.sleep(for: .milliseconds(150))
+                await shutdown()
+            }
+            return try Response(json: ["message": "DockAir is stopping; containers continue running"])
+        case "GET /containers/json": return try await listContainers(request)
+        case "POST /containers/create": return try await createContainer(request)
+        case "GET /images/json": return try await listImages(request)
+        case "POST /images/create": return try pullImage(request)
+        case "POST /build": return try await build(request)
+        case "GET /volumes": return try listVolumes(request)
+        case "POST /volumes/create": return try createVolume(request)
+        case "GET /networks": return try await listNetworks(request)
+        case "POST /networks/create": return try await createNetwork(request)
+        case "GET /events": return try events(request)
+        case "POST /auth":
+            throw unsupported("Docker credential synchronization; authenticate with container registry login")
+        default: break
+        }
+        let parts = path.split(separator: "/").map(String.init)
+        if parts.count >= 2 && parts[0] == "containers" {
+            if parts.count == 2 && request.method == "DELETE" {
+                return try await deleteContainer(request, ref: parts[1])
+            }
+            if parts.count == 3 {
+                switch request.method + " " + parts[2] {
+                case "GET json":
+                    let (record, native) = try await lookup(parts[1])
+                    return try Response(json: containerInspect(record, native, networks: store.snapshot().networks))
+                case "POST start", "POST stop", "POST restart", "POST kill":
+                    return try await lifecycle(request, ref: parts[1], action: parts[2])
+                case "GET logs": return try await logs(request, ref: parts[1])
+                case "POST exec": return try await execCreate(request, ref: parts[1])
+                case "POST wait": return try await waitContainer(request, ref: parts[1])
+                case "POST attach", "GET attach":
+                    throw unsupported(
+                        "foreground docker run and attach; use docker run -d, docker logs and docker exec")
+                default: break
+                }
+            }
+        }
+        if parts.count == 3 && parts[0] == "exec" {
+            if request.method == "POST" && parts[2] == "start" { return try execStart(request, id: parts[1]) }
+            if request.method == "GET" && parts[2] == "json" { return try execInspect(parts[1]) }
+        }
+        if path.hasPrefix("/images/") { return try await imageRoute(request, tail: String(path.dropFirst(8))) }
+        if parts.count == 2 && parts[0] == "volumes" {
+            guard let volume = store.snapshot().volumes[parts[1]] else { throw missing("volume", parts[1]) }
+            if request.method == "GET" { return try Response(json: volume) }
+            if request.method == "DELETE" {
+                try store.removeVolume(parts[1])
+                emit("volume", "destroy", parts[1])
+                return Response()
+            }
+        }
+        if parts.count == 2 && parts[0] == "networks" { return try await networkRoute(request, ref: parts[1]) }
+        throw unsupported(request.method + " " + path)
+    }
+
+    func lookup(_ ref: String) async throws -> (ContainerRecord, JSON) {
+        let record = try store.container(ref)
+        return (record, try await runtime.container(record.runtimeName))
+    }
+    private func info() async throws -> Response {
+        let owned = Set(store.snapshot().containers.values.map(\.runtimeName))
+        let containers = try await runtime.containers().filter { owned.contains($0["id"].string) }
+        let running = containers.filter { $0["status"]["state"].string == "running" }.count
+        return try Response(json: [
+            "ID": "dockair", "Name": "dockair", "ServerVersion": .string(dockAirVersion),
+            "Containers": .integer(Int64(containers.count)), "ContainersRunning": .integer(Int64(running)),
+            "ContainersStopped": .integer(Int64(containers.count - running)), "ContainersPaused": 0, "Images": 0,
+            "Driver": "apple-container", "DockerRootDir": .string(store.directory), "LoggingDriver": "apple-container",
+            "OperatingSystem": "DockAir on macOS", "OSType": "linux", "Architecture": "aarch64",
+            "NCPU": .integer(Int64(ProcessInfo.processInfo.processorCount)),
+            "MemTotal": .integer(Int64(ProcessInfo.processInfo.physicalMemory)),
+            "Plugins": ["Volume": ["local"], "Network": ["bridge", "null"], "Log": ["apple-container"]],
+            "Warnings": [
+                "Docker API subset; health checks, restart policies, Compose service DNS and Buildx sessions are not implemented."
+            ],
+        ])
+    }
+}
+
+func checkRegistryAuth(_ request: Request) throws {
+    guard let header = request.headers["x-registry-auth"], !header.isEmpty else { return }
+    var text = header.replacingOccurrences(of: "-", with: "+").replacingOccurrences(of: "_", with: "/")
+    text += String(repeating: "=", count: (4 - text.count % 4) % 4)
+    guard let data = Data(base64Encoded: text), let auth = try? JSON.decode(data), case .object = auth else {
+        throw invalid("invalid registry authentication header")
+    }
+    for key in ["username", "password", "identitytoken", "registrytoken"] {
+        if auth.object.contains(where: { $0.key.lowercased() == key && !$0.value.isEmpty }) {
+            throw unsupported(
+                "forwarding Docker registry credentials; use container registry login and an empty Docker auth configuration"
+            )
+        }
+    }
+}

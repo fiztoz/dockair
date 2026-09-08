@@ -1,0 +1,228 @@
+import ArgumentParser
+import Darwin
+import DockAirCore
+import Foundation
+
+@main struct DockAir: AsyncParsableCommand {
+    static let configuration = CommandConfiguration(
+        commandName: "dockair", abstract: "Docker Engine gateway for Apple Container, written in Swift.",
+        version: dockAirVersion,
+        subcommands: [
+            Start.self, Serve.self, Stop.self, Status.self, Environment.self, Doctor.self, Build.self, Sandbox.self,
+            Version.self,
+        ]
+    )
+}
+
+struct CommonOptions: ParsableArguments {
+    @Option(name: .long, help: "State directory. Defaults to DOCKAIR_HOME or ~/.dockair.")
+    var dataDir: String?
+    @Option(name: .long, help: "Unix socket. Defaults to DOCKAIR_SOCKET or DATA_DIR/docker.sock.")
+    var socket: String?
+    @Option(name: .long, help: "Apple Container executable used for builds.")
+    var containerBin: String?
+    var directory: String {
+        URL(
+            fileURLWithPath: dataDir ?? ProcessInfo.processInfo.environment["DOCKAIR_HOME"] ?? FileManager.default
+                .homeDirectoryForCurrentUser.path + "/.dockair"
+        ).standardizedFileURL.path
+    }
+    var socketPath: String {
+        URL(
+            fileURLWithPath: socket ?? ProcessInfo.processInfo.environment["DOCKAIR_SOCKET"] ?? directory
+                + "/docker.sock"
+        ).standardizedFileURL.path
+    }
+    var binary: String { containerBin ?? ProcessInfo.processInfo.environment["DOCKAIR_CONTAINER"] ?? "container" }
+}
+
+struct Serve: AsyncParsableCommand {
+    static let configuration = CommandConfiguration(abstract: "Run the gateway in the foreground.")
+    @OptionGroup var options: CommonOptions
+    @Flag(help: .hidden) var daemonized = false
+    mutating func run() async throws {
+        if daemonized { _ = setsid() }
+        signal(SIGPIPE, SIG_IGN)
+        let runtime = try await NativeRuntime()
+        let store = try Store(directory: options.directory)
+        let gateway = Gateway(store: store, runtime: runtime, containerBinary: options.binary)
+        let server = try await GatewayServer.start(gateway: gateway, socket: options.socketPath)
+        await gateway.onShutdown { await server.stop() }
+        let signals = terminationSignals { Task { await server.stop() } }
+        defer { for source in signals { source.cancel() } }
+        print("DockAir \(dockAirVersion) ready: \(options.socketPath) (Swift/XPC, Docker API \(dockerAPIVersion))")
+        try await server.wait()
+        await server.stop()
+    }
+}
+struct Start: AsyncParsableCommand {
+    static let configuration = CommandConfiguration(abstract: "Start the gateway in the background.")
+    @OptionGroup var options: CommonOptions
+    mutating func run() async throws {
+        if (try? await requestDaemon(socket: options.socketPath, path: "/_ping").status) == 200 {
+            print("DockAir is already running.")
+            return
+        }
+        _ = try await NativeRuntime()
+        try privateDirectory(options.directory)
+        let logPath = options.directory + "/daemon.log"
+        let fd = open(logPath, O_CREAT | O_APPEND | O_WRONLY | O_NOFOLLOW, 0o600)
+        guard fd >= 0 else { throw ValidationError("cannot open daemon log: \(logPath)") }
+        let log = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
+        defer { try? log.close() }
+        let child = Process()
+        child.executableURL = URL(fileURLWithPath: try executablePath(CommandLine.arguments[0]))
+        child.arguments = [
+            "serve", "--daemonized", "--data-dir", options.directory, "--socket", options.socketPath, "--container-bin",
+            options.binary,
+        ]
+        child.standardInput = FileHandle.nullDevice
+        child.standardOutput = log
+        child.standardError = log
+        try child.run()
+        let deadline = ContinuousClock.now + .seconds(20)
+        while ContinuousClock.now < deadline {
+            if !child.isRunning { throw ValidationError("gateway exited; see \(logPath)") }
+            if (try? await requestDaemon(socket: options.socketPath, path: "/_ping").status) == 200 {
+                print("DockAir is running.\nexport DOCKER_HOST=\(shellQuote("unix://" + options.socketPath))")
+                return
+            }
+            try await Task.sleep(for: .milliseconds(100))
+        }
+        throw ValidationError("gateway did not become ready; see \(logPath)")
+    }
+}
+struct Stop: AsyncParsableCommand {
+    static let configuration = CommandConfiguration(abstract: "Stop DockAir; containers continue running.")
+    @OptionGroup var options: CommonOptions
+    mutating func run() async throws {
+        let response = try await requestDaemon(socket: options.socketPath, method: "POST", path: "/dockair/stop")
+        guard response.status == 200 else { throw ValidationError(String(decoding: response.body, as: UTF8.self)) }
+        let deadline = ContinuousClock.now + .seconds(10)
+        while ContinuousClock.now < deadline {
+            if !FileManager.default.fileExists(atPath: options.socketPath) {
+                print("DockAir stopped. Containers continue running.")
+                return
+            }
+            try await Task.sleep(for: .milliseconds(100))
+        }
+        throw ValidationError("shutdown is still in progress; see daemon.log")
+    }
+}
+struct Status: AsyncParsableCommand {
+    static let configuration = CommandConfiguration(abstract: "Show gateway and runtime status.")
+    @OptionGroup var options: CommonOptions
+    mutating func run() async throws {
+        let response = try await requestDaemon(socket: options.socketPath)
+        let value = try JSON.decode(response.body)
+        print(
+            "DockAir \(value["version"].string) · Swift/XPC · runtime \(value["runtime"].string)\nSocket: \(options.socketPath)\nData: \(options.directory)"
+        )
+        guard response.status == 200, value["runtime"].string == "ready" else {
+            throw ValidationError(value["detail"].string)
+        }
+    }
+}
+struct Environment: ParsableCommand {
+    static let configuration = CommandConfiguration(commandName: "env", abstract: "Print the DOCKER_HOST export.")
+    @OptionGroup var options: CommonOptions
+    mutating func run() { print("export DOCKER_HOST=\(shellQuote("unix://" + options.socketPath))") }
+}
+struct Doctor: AsyncParsableCommand {
+    static let configuration = CommandConfiguration(abstract: "Check macOS, runtime and client prerequisites.")
+    @OptionGroup var options: CommonOptions
+    mutating func run() async throws {
+        print(
+            "DockAir \(dockAirVersion) (Swift)\nHost: \(ProcessInfo.processInfo.operatingSystemVersionString)\nData: \(options.directory)\nSocket: \(options.socketPath)"
+        )
+        let runtime = try await NativeRuntime()
+        let health = try await runtime.health()
+        print("Runtime: ready (\(health["apiServerVersion"].string), direct XPC)")
+        print(
+            "Gateway: \((try? await requestDaemon(socket: options.socketPath, path: "/_ping").status) == 200 ? "running" : "stopped")"
+        )
+        print("Build command: \((try? executablePath(options.binary)) ?? "missing")")
+        print("Docker CLI: \((try? executablePath("docker")) ?? "missing (optional client)")")
+    }
+}
+struct Build: AsyncParsableCommand {
+    static let configuration = CommandConfiguration(abstract: "Forward arguments to Apple's BuildKit command.")
+    @Argument(parsing: .captureForPassthrough) var arguments: [String] = []
+    mutating func run() async throws {
+        let binary = ProcessInfo.processInfo.environment["DOCKAIR_CONTAINER"] ?? "container"
+        let arguments = arguments
+        let code = try await cancellable {
+            try await ProcessRunner(binary: binary).stream(["build"] + arguments) { stream, data in
+                try (stream == 1 ? FileHandle.standardOutput : FileHandle.standardError).write(contentsOf: data)
+            }
+        }
+        if code != 0 { throw ExitCode(code) }
+    }
+}
+struct Sandbox: AsyncParsableCommand {
+    static let configuration = CommandConfiguration(
+        abstract: "Run one Python file in a disposable microVM without networking.")
+    @OptionGroup var options: CommonOptions
+    @Option(help: "Execution timeout, including image preparation (e.g. 10s or 500ms).") var timeout = "10s"
+    @Option(help: "OCI image containing python3.") var image = "python:3.12-alpine"
+    @Option(help: "Memory limit (e.g. 512M).") var memory = "512M"
+    @Option(help: "Whole virtual CPU count.") var cpus = 2
+    @Argument(help: "Python source file.") var file: String
+    mutating func run() async throws {
+        let runtime = try await NativeRuntime()
+        let duration = try parseDuration(timeout)
+        let bytes = try parseBytes(memory)
+        let file = file
+        let image = image
+        let cpus = cpus
+        do {
+            let code = try await cancellable {
+                try await runtime.sandbox(file: file, image: image, memory: bytes, cpus: cpus, timeout: duration) {
+                    stream, data in
+                    try (stream == 1 ? FileHandle.standardOutput : FileHandle.standardError).write(contentsOf: data)
+                }
+            }
+            if code != 0 { throw ExitCode(code) }
+        } catch is DeadlineExceeded { throw ExitCode(124) } catch is CancellationError { throw ExitCode(130) }
+    }
+}
+struct Version: ParsableCommand {
+    mutating func run() { print("DockAir \(dockAirVersion) (Swift, Docker API \(dockerAPIVersion))") }
+}
+
+func shellQuote(_ value: String) -> String { "'" + value.replacingOccurrences(of: "'", with: "'\"'\"'") + "'" }
+func terminationSignals(_ action: @escaping @Sendable () -> Void) -> [any DispatchSourceSignal] {
+    [SIGINT, SIGTERM].map { number in
+        signal(number, SIG_IGN)
+        let source = DispatchSource.makeSignalSource(signal: number, queue: .global())
+        source.setEventHandler(handler: action)
+        source.resume()
+        return source
+    }
+}
+func cancellable<T: Sendable>(_ operation: @escaping @Sendable () async throws -> T) async throws -> T {
+    let task = Task { try await operation() }
+    let sources = terminationSignals { task.cancel() }
+    defer { for source in sources { source.cancel() } }
+    return try await task.value
+}
+func parseDuration(_ input: String) throws -> Duration {
+    let suffix = input.hasSuffix("ms") ? "ms" : input.hasSuffix("s") ? "s" : ""
+    let raw = suffix.isEmpty ? input : String(input.dropLast(suffix.count))
+    guard let value = Double(raw), value.isFinite, value > 0, value <= 86400 else {
+        throw ValidationError("timeout must be positive and at most one day")
+    }
+    return .seconds(value / (suffix == "ms" ? 1000 : 1))
+}
+func parseBytes(_ input: String) throws -> Int64 {
+    let lower = input.lowercased()
+    let digits = lower.prefix { $0.isNumber }
+    let suffix = String(lower.dropFirst(digits.count))
+    let powers = ["": 0, "b": 0, "k": 1, "kb": 1, "kib": 1, "m": 2, "mb": 2, "mib": 2, "g": 3, "gb": 3, "gib": 3]
+    guard let number = Int64(digits), let power = powers[suffix], number > 0 else {
+        throw ValidationError("memory must be a positive byte count or K/M/G value")
+    }
+    let (bytes, overflow) = number.multipliedReportingOverflow(by: Int64(pow(1024.0, Double(power))))
+    guard !overflow else { throw ValidationError("memory limit is too large") }
+    return bytes
+}

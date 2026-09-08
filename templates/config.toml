@@ -1,0 +1,90 @@
+# ==============================================================================
+# Apple Container Declarative Configuration Template (config.toml)
+# ==============================================================================
+# Location: ~/.config/container/config.toml
+# Version: Apple Container v1.0.0+ (macOS 26 Tahoe / macOS 15+)
+#
+# To apply this configuration:
+#   mkdir -p ~/.config/container
+#   cp templates/config.toml ~/.config/container/config.toml
+#   container system start
+# ==============================================================================
+
+# ------------------------------------------------------------------------------
+# 1. Container MicroVM Defaults
+# ------------------------------------------------------------------------------
+[container]
+# Default number of virtual CPUs assigned to each container microVM.
+# Recommended: 2 for lightweight microservices, 4 for compilers / heavy databases.
+cpus = 2
+
+# Default memory limit per container microVM (MB or GB format).
+# Note: Memory is fully reclaimed by macOS when the microVM exits.
+# To prevent excessive guest page cache growth, prefer explicit bounds (e.g. "1024M", "2048M").
+memory = "2048M"
+
+# Optional path to a custom guest Linux kernel (ELF / vmlinux binary).
+# Leave commented out to use Apple's officially signed and optimized kernel.
+# kernel = "/opt/container/kernel/vmlinux"
+
+# ------------------------------------------------------------------------------
+# 2. Dedicated BuildKit Builder Configuration
+# ------------------------------------------------------------------------------
+# The builder runs inside its own isolated microVM managed via 'container builder'.
+[build]
+# Number of vCPUs allocated to the BuildKit daemon.
+cpus = 4
+
+# Memory allocated to the BuildKit daemon for compilation and layer cache.
+memory = "4096M"
+
+# Enable Rosetta 2 binary translation inside the builder to allow compiling
+# multi-architecture images (e.g., linux/amd64 and linux/arm64) on Apple Silicon.
+rosetta = true
+
+# Upstream BuildKit container image used by the builder daemon.
+image = "docker.io/moby/buildkit:latest"
+
+# ------------------------------------------------------------------------------
+# 3. Local Domain Name Service (DNS) Resolution
+# ------------------------------------------------------------------------------
+[dns]
+# Default local domain suffix for host-to-container routing via /etc/resolver.
+# Once set, containers are accessible from macOS host at '<container-name>.<domain>'.
+# (e.g. with domain = "test", container 'web' resolves at 'http://web.test').
+# Requires one-time setup: 'sudo container system dns create <domain>'
+domain = "test"
+
+# ------------------------------------------------------------------------------
+# 4. Networking Subsystem Defaults (macOS 26 Tahoe vmnet)
+# ------------------------------------------------------------------------------
+[network]
+# Default subnet CIDR used for isolated container networks.
+default_subnet = "192.168.64.0/24"
+
+# Host gateway IP address on the default bridge.
+gateway = "192.168.64.1"
+
+# ------------------------------------------------------------------------------
+# 5. OCI Image Registry Settings
+# ------------------------------------------------------------------------------
+[registry]
+# Default OCI registry prefix when image path has no domain specified.
+domain = "docker.io"
+
+# Allow connecting to insecure (plain HTTP) registries. Keep false in production.
+insecure = false
+
+# Optional mirrors for caching Docker Hub layers locally:
+# mirrors = [
+#   "https://mirror.gcr.io",
+#   "https://my-local-registry.local:5000"
+# ]
+
+# ------------------------------------------------------------------------------
+# 6. Swift Guest PID 1 Agent (vminitd)
+# ------------------------------------------------------------------------------
+[vminit]
+# The minimal static Swift-based PID 1 guest init image provided by Apple.
+# Contains gRPC vsock listener, binfmt_misc Rosetta handler, and process launcher.
+image = "ghcr.io/apple/vminitd:latest"

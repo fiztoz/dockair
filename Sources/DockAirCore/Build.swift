@@ -1,0 +1,221 @@
+import Darwin
+import Foundation
+import zlib
+
+let maxBuildBytes = 512 << 20
+
+extension Gateway {
+    func build(_ request: Request) async throws -> Response {
+        try checkRegistryAuth(request)
+        let allowed: Set<String> = [
+            "dockerfile", "t", "q", "nocache", "rm", "forcerm", "pull", "buildargs", "labels", "target", "platform",
+            "version",
+        ]
+        for key in request.query.keys where !allowed.contains(key) { throw unsupported("build option \(key)") }
+        if request.value("version") == "2" {
+            throw unsupported("BuildKit sessions; use DOCKER_BUILDKIT=0 docker build or dockair build")
+        }
+        let dockerfile = request.value("dockerfile").isEmpty ? "Dockerfile" : request.value("dockerfile")
+        let clean = try archivePath(dockerfile)
+        var arguments = ["build", "--progress", "plain"]
+        let tags = request.query["t"] ?? []
+        for tag in tags {
+            try checkReference(tag)
+            arguments += ["--tag", tag]
+        }
+        for (key, flag) in [("buildargs", "--build-arg"), ("labels", "--label")] where !request.value(key).isEmpty {
+            let object = try JSON.decode(Data(request.value(key).utf8))
+            guard case .object = object else { throw invalid("\(key) must be an object of strings") }
+            for (key, value) in object.object.sorted(by: { $0.key < $1.key }) {
+                guard case .string(let value) = value else {
+                    throw unsupported("build values inherited from host environment")
+                }
+                arguments += [flag, key + "=" + value]
+            }
+        }
+        for (key, flag) in [("nocache", "--no-cache"), ("pull", "--pull"), ("q", "--quiet")] where request.flag(key) {
+            arguments.append(flag)
+        }
+        for key in ["target", "platform"] where !request.value(key).isEmpty {
+            arguments += ["--" + key, request.value(key)]
+        }
+        let directory = store.directory + "/builds/context-" + newID()
+        try privateDirectory(directory)
+        do {
+            try extractBuild(request.body, to: directory)
+            let file = directory + "/" + clean
+            var info = stat()
+            guard lstat(file, &info) == 0, info.st_mode & S_IFMT == S_IFREG else {
+                throw invalid("Dockerfile does not exist in the build context")
+            }
+            // Apple resolves --file against the CLI's cwd, so this must be absolute.
+            arguments += ["--file", file, "--", directory]
+        } catch {
+            try? FileManager.default.removeItem(atPath: directory)
+            throw error
+        }
+        let command = arguments
+        let runner = buildRunner
+        let runtime = runtime
+        return Response(contentType: "application/json") { output in
+            defer { try? FileManager.default.removeItem(atPath: directory) }
+            do {
+                let code = try await runner.stream(command) { _, data in
+                    try await output.json(["stream": .string(String(decoding: data, as: UTF8.self))])
+                }
+                guard code == 0 else {
+                    throw CommandError(code: code, description: "Apple Container build exited \(code)")
+                }
+                if let tag = tags.first {
+                    let image = try await runtime.image(tag)
+                    let digest = image["configuration"]["descriptor"]["digest"]
+                    try await output.json(["aux": ["ID": digest]])
+                    await self.emit("image", "build", digest.string)
+                }
+            } catch {
+                try? await output.json([
+                    "error": .string(String(describing: error)),
+                    "errorDetail": ["message": .string(String(describing: error))],
+                ])
+            }
+        }
+    }
+}
+
+func archivePath(_ name: String) throws -> String {
+    guard !name.hasPrefix("/"), !name.contains("\\"), !name.contains("\0") else {
+        throw invalid("archive paths must be relative")
+    }
+    let parts = name.split(separator: "/").filter { $0 != "." }
+    guard !parts.contains("..") else { throw invalid("archive path escapes the build context") }
+    return parts.joined(separator: "/")
+}
+
+/// A bounded tar reader. It never materializes links or special files.
+func extractBuild(_ input: Data, to directory: String, limit: Int = maxBuildBytes) throws {
+    guard input.count <= limit else { throw invalid("build context exceeds byte limit") }
+    let data = input.starts(with: [0x1f, 0x8b]) ? try gunzip(input, limit: limit) : input
+    var offset = 0
+    var total = 0
+    var entries = 0
+    var pax: [String: String] = [:]
+    while offset + 512 <= data.count {
+        let header = data.subdata(in: offset..<offset + 512)
+        offset += 512
+        if header.allSatisfy({ $0 == 0 }) { return }
+        entries += 1
+        guard entries <= 100_000 else { throw invalid("build context exceeds entry limit") }
+        func string(_ range: Range<Int>) throws -> String {
+            let bytes = header[range].prefix { $0 != 0 }
+            guard let value = String(data: Data(bytes), encoding: .utf8) else {
+                throw invalid("archive filename is not UTF-8")
+            }
+            return value
+        }
+        func octal(_ range: Range<Int>) throws -> Int {
+            let text = try string(range).trimmingCharacters(in: .whitespacesAndNewlines)
+            guard text.isEmpty || text.allSatisfy({ "01234567".contains($0) }),
+                let number = Int(text.isEmpty ? "0" : text, radix: 8)
+            else { throw invalid("invalid tar numeric field") }
+            return number
+        }
+        let checksum = header.enumerated().reduce(0) { $0 + ((148..<156).contains($1.offset) ? 32 : Int($1.element)) }
+        guard checksum == (try octal(148..<156)) else { throw invalid("invalid tar checksum") }
+        var size = try octal(124..<136)
+        let type = header[156]
+        if let declared = pax["size"], ![120, 103].contains(type) {
+            guard let value = Int(declared), value >= 0 else { throw invalid("invalid PAX size") }
+            size = value
+        }
+        guard size >= 0, size <= limit - total, size <= data.count - offset else {
+            throw invalid("truncated or oversized build context")
+        }
+        let blocks = (size + 511) / 512
+        guard blocks * 512 <= data.count - offset else { throw invalid("truncated tar padding") }
+        let content = data.subdata(in: offset..<offset + size)
+        offset += blocks * 512
+        total += size
+        if type == 120 {
+            guard size <= 1 << 20 else { throw invalid("PAX metadata too large") }
+            pax = try parsePAX(content)
+            continue
+        }
+        if type == 103 { throw unsupported("global PAX archive metadata") }
+        let prefix = try string(345..<500)
+        let filename = try string(0..<100)
+        let path = try archivePath(pax["path"] ?? (prefix.isEmpty ? filename : prefix + "/" + filename))
+        pax = [:]
+        if path.isEmpty {
+            guard type == 53 else { throw invalid("empty archive file path") }
+            continue
+        }
+        let target = directory + "/" + path
+        switch type {
+        case 53:
+            guard size == 0 else { throw invalid("tar directory has a body") }
+            try FileManager.default.createDirectory(
+                atPath: target, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o755])
+        case 0, 48:
+            try FileManager.default.createDirectory(
+                atPath: URL(fileURLWithPath: target).deletingLastPathComponent().path,
+                withIntermediateDirectories: true, attributes: [.posixPermissions: 0o755])
+            let fd = open(target, O_CREAT | O_EXCL | O_WRONLY | O_NOFOLLOW, mode_t(try octal(100..<108)) & 0o777)
+            guard fd >= 0 else { throw invalid("duplicate or invalid archive entry: \(path)") }
+            let handle = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
+            try handle.write(contentsOf: content)
+            try handle.close()
+        default: throw unsupported("archive links and special files (entry type \(type))")
+        }
+    }
+    throw invalid("truncated tar archive")
+}
+
+func parsePAX(_ data: Data) throws -> [String: String] {
+    var offset = 0
+    var values: [String: String] = [:]
+    while offset < data.count {
+        guard let space = data[offset...].firstIndex(of: 32),
+            let length = Int(String(decoding: data[offset..<space], as: UTF8.self)),
+            length > space - offset + 2, length <= data.count - offset,
+            data[offset + length - 1] == 10
+        else { throw invalid("invalid PAX record") }
+        let entry = String(decoding: data[(space + 1)..<(offset + length - 1)], as: UTF8.self)
+        let parts = entry.split(separator: "=", maxSplits: 1, omittingEmptySubsequences: false)
+        guard parts.count == 2 else { throw invalid("invalid PAX key") }
+        values[String(parts[0])] = String(parts[1])
+        offset += length
+    }
+    return values
+}
+
+func gunzip(_ input: Data, limit: Int) throws -> Data {
+    var stream = z_stream()
+    guard inflateInit2_(&stream, MAX_WBITS + 16, ZLIB_VERSION, Int32(MemoryLayout<z_stream>.size)) == Z_OK else {
+        throw invalid("cannot initialize gzip decoder")
+    }
+    defer { inflateEnd(&stream) }
+    var result = Data()
+    var buffer = [UInt8](repeating: 0, count: 65536)
+    try input.withUnsafeBytes { bytes in
+        stream.next_in = UnsafeMutablePointer(mutating: bytes.bindMemory(to: UInt8.self).baseAddress!)
+        stream.avail_in = uInt(bytes.count)
+        while true {
+            let status = buffer.withUnsafeMutableBytes { output in
+                stream.next_out = output.bindMemory(to: UInt8.self).baseAddress!
+                stream.avail_out = uInt(output.count)
+                return inflate(&stream, Z_NO_FLUSH)
+            }
+            let count = buffer.count - Int(stream.avail_out)
+            guard count <= limit - result.count else { throw invalid("expanded gzip exceeds build context limit") }
+            result.append(contentsOf: buffer.prefix(count))
+            if status == Z_STREAM_END {
+                guard stream.avail_in == 0 else { throw invalid("trailing data after gzip archive") }
+                break
+            }
+            guard status == Z_OK, count > 0 || stream.avail_in > 0 else {
+                throw invalid("invalid or truncated gzip archive")
+            }
+        }
+    }
+    return result
+}

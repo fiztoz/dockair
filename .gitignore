@@ -1,0 +1,8 @@
+/bin/
+/.dockair/
+/.cache/
+/coverage.out
+/.build/
+/.swiftpm/
+*.log
+.DS_Store

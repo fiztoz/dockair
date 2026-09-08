@@ -1,0 +1,170 @@
+import Foundation
+
+/// A value-semantic JSON tree that can safely cross Swift concurrency boundaries.
+public enum JSON: Sendable, Equatable, Codable {
+    case null
+    case bool(Bool)
+    case integer(Int64)
+    case number(Double)
+    case string(String)
+    case array([JSON])
+    case object([String: JSON])
+
+    public init(from decoder: any Decoder) throws {
+        let value = try decoder.singleValueContainer()
+        if value.decodeNil() {
+            self = .null
+        } else if let v = try? value.decode(Bool.self) {
+            self = .bool(v)
+        } else if let v = try? value.decode(Int64.self) {
+            self = .integer(v)
+        } else if let v = try? value.decode(Double.self) {
+            self = .number(v)
+        } else if let v = try? value.decode(String.self) {
+            self = .string(v)
+        } else if let v = try? value.decode([JSON].self) {
+            self = .array(v)
+        } else {
+            self = .object(try value.decode([String: JSON].self))
+        }
+    }
+
+    public func encode(to encoder: any Encoder) throws {
+        var value = encoder.singleValueContainer()
+        switch self {
+        case .null: try value.encodeNil()
+        case .bool(let v): try value.encode(v)
+        case .integer(let v): try value.encode(v)
+        case .number(let v): try value.encode(v)
+        case .string(let v): try value.encode(v)
+        case .array(let v): try value.encode(v)
+        case .object(let v): try value.encode(v)
+        }
+    }
+
+    public subscript(_ key: String) -> JSON {
+        get { object[key] ?? .null }
+        set {
+            var values = object
+            values[key] = newValue
+            self = .object(values)
+        }
+    }
+    public var object: [String: JSON] { if case .object(let v) = self { v } else { [:] } }
+    public var array: [JSON] { if case .array(let v) = self { v } else { [] } }
+    public var string: String { if case .string(let v) = self { v } else { "" } }
+    public var bool: Bool { if case .bool(let v) = self { v } else { false } }
+    public var int: Int64 { if case .integer(let v) = self { v } else { 0 } }
+    public var strings: [String] { array.map(\.string) }
+    public var stringMap: [String: String] { object.mapValues(\.string) }
+    public var isEmpty: Bool {
+        switch self {
+        case .null: true
+        case .bool(let v): !v
+        case .integer(let v): v == 0
+        case .number(let v): v == 0
+        case .string(let v): v.isEmpty
+        case .array(let v): v.isEmpty
+        case .object(let v): v.isEmpty
+        }
+    }
+    public func data() throws -> Data { try JSONEncoder().encode(self) }
+    public static func encode<T: Encodable>(_ value: T) throws -> JSON {
+        let encoder = JSONEncoder()
+        encoder.dateEncodingStrategy = .custom { date, encoder in
+            let formatter = ISO8601DateFormatter()
+            formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+            var value = encoder.singleValueContainer()
+            try value.encode(formatter.string(from: date))
+        }
+        return try JSONDecoder().decode(JSON.self, from: encoder.encode(value))
+    }
+    public static func decode(_ data: Data) throws -> JSON { try JSONDecoder().decode(JSON.self, from: data) }
+    public static func strings(_ values: [String]) -> JSON { .array(values.map(JSON.string)) }
+    public static func strings(_ values: [String: String]) -> JSON { .object(values.mapValues(JSON.string)) }
+}
+extension JSON: ExpressibleByNilLiteral { public init(nilLiteral: ()) { self = .null } }
+extension JSON: ExpressibleByBooleanLiteral { public init(booleanLiteral value: Bool) { self = .bool(value) } }
+extension JSON: ExpressibleByIntegerLiteral { public init(integerLiteral value: Int64) { self = .integer(value) } }
+extension JSON: ExpressibleByStringLiteral { public init(stringLiteral value: String) { self = .string(value) } }
+extension JSON: ExpressibleByArrayLiteral { public init(arrayLiteral elements: JSON...) { self = .array(elements) } }
+extension JSON: ExpressibleByDictionaryLiteral {
+    public init(dictionaryLiteral elements: (String, JSON)...) {
+        self = .object(Dictionary(uniqueKeysWithValues: elements))
+    }
+}
+
+public struct APIError: Error, Sendable, CustomStringConvertible, LocalizedError {
+    public let status: Int
+    public let message: String
+    public init(_ status: Int, _ message: String) {
+        self.status = status
+        self.message = message
+    }
+    public var description: String { message }
+    public var errorDescription: String? { message }
+}
+func invalid(_ message: String) -> APIError { APIError(400, message) }
+func missing(_ kind: String, _ name: String) -> APIError { APIError(404, "No such \(kind): \(name)") }
+func conflict(_ message: String) -> APIError { APIError(409, message) }
+func unsupported(_ feature: String) -> APIError {
+    APIError(501, "DockAir \(dockAirVersion) does not support \(feature); see docs/COMPATIBILITY.md")
+}
+func checkName(_ name: String) throws {
+    guard name.count <= 63, name.range(of: "^[A-Za-z0-9][A-Za-z0-9_.-]*$", options: .regularExpression) != nil else {
+        throw invalid(
+            "name must be 1–63 letters, digits, dots, underscores or hyphens, starting with a letter or digit")
+    }
+}
+func checkReference(_ ref: String) throws {
+    guard !ref.isEmpty, !ref.hasPrefix("-"), !ref.contains(where: { $0.isWhitespace || $0 == "\0" }) else {
+        throw invalid("invalid image reference")
+    }
+}
+func checkFields(_ json: JSON, allowed: Set<String>) throws {
+    guard case .object = json else {
+        if json == .null { return }
+        throw invalid("expected a JSON object")
+    }
+    for key in json.object.keys.sorted() where !allowed.contains(key) && !json[key].isEmpty {
+        throw unsupported("option \(key)")
+    }
+}
+func validateTypes(
+    _ json: JSON, strings: [String] = [], bools: [String] = [], ints: [String] = [], arrays: [String] = [],
+    maps: [String] = [], stringArrays: [String] = [], stringMaps: [String] = []
+) throws {
+    for key in strings where json[key] != .null {
+        guard case .string = json[key] else { throw invalid("\(key) must be a string") }
+    }
+    for key in bools where json[key] != .null {
+        guard case .bool = json[key] else { throw invalid("\(key) must be a boolean") }
+    }
+    for key in ints where json[key] != .null {
+        guard case .integer = json[key] else { throw invalid("\(key) must be an integer") }
+    }
+    for key in arrays + stringArrays where json[key] != .null {
+        guard case .array = json[key] else { throw invalid("\(key) must be an array") }
+    }
+    for key in maps + stringMaps where json[key] != .null {
+        guard case .object = json[key] else { throw invalid("\(key) must be an object") }
+    }
+    for key in stringArrays {
+        for value in json[key].array {
+            guard case .string = value else { throw invalid("\(key) must contain only strings") }
+        }
+    }
+    for key in stringMaps {
+        for value in json[key].object.values {
+            guard case .string = value else { throw invalid("\(key) must contain only strings") }
+        }
+    }
+}
+func nowString() -> String { Date().ISO8601Format() }
+func dateString(_ date: Date?) -> String { date?.ISO8601Format() ?? "0001-01-01T00:00:00Z" }
+func unixDate(_ value: String) -> Int64 {
+    let formatter = ISO8601DateFormatter()
+    formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+    let date = formatter.date(from: value) ?? ISO8601DateFormatter().date(from: value)
+    return Int64(date?.timeIntervalSince1970 ?? 0)
+}

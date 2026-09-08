@@ -1,0 +1,350 @@
+import ContainerAPIClient
+import ContainerPersistence
+import ContainerResource
+import ContainerXPC
+import ContainerizationError
+import ContainerizationExtras
+import ContainerizationOCI
+import Foundation
+import Logging
+import SystemPackage
+
+public protocol RuntimeProcess: Sendable {
+    func wait() async throws -> Int32
+    func kill() async throws
+}
+
+/// The Docker layer depends on this port; the production adapter uses Apple's XPC clients.
+public protocol ContainerRuntime: Sendable {
+    func health() async throws -> JSON
+    func containers() async throws -> [JSON]
+    func container(_ name: String) async throws -> JSON
+    func create(_ record: ContainerRecord, network: String) async throws
+    func start(_ name: String) async throws -> any RuntimeProcess
+    func stop(_ name: String, seconds: Int32, signal: String?) async throws
+    func kill(_ name: String, signal: String) async throws
+    func delete(_ name: String, force: Bool) async throws
+    func logs(_ name: String) async throws -> FileHandle
+    func execute(_ name: String, request: JSON, output: @escaping @Sendable (UInt8, Data) async throws -> Void)
+        async throws -> Int32
+    func images() async throws -> [JSON]
+    func image(_ reference: String) async throws -> JSON
+    func pull(
+        _ reference: String, platform: String,
+        progress: @escaping @Sendable (ImagePullProgress) async -> Void) async throws
+    func tag(_ reference: String, target: String) async throws
+    func push(_ reference: String) async throws
+    func deleteImage(_ reference: String) async throws
+    func networks() async throws -> [JSON]
+    func createNetwork(name: String, internalOnly: Bool, subnet: String, labels: [String: String]) async throws
+    func deleteNetwork(_ name: String) async throws
+}
+
+extension ContainerRuntime {
+    public func pull(_ reference: String, platform: String) async throws {
+        try await pull(reference, platform: platform, progress: { _ in })
+    }
+}
+
+public struct NativeRuntime: ContainerRuntime {
+    private let client = ContainerClient()
+    private let networkClient = NetworkClient()
+    private let config: ContainerSystemConfig
+    private let logger = Logger(label: "io.dockair.runtime")
+
+    public init() async throws {
+        let health = try await ClientHealthCheck.ping(timeout: .seconds(10))
+        guard compatibleRuntimeVersion(health.apiServerVersion) else {
+            throw APIError(502, "DockAir requires Apple Container 1.3.x; found \(health.apiServerVersion)")
+        }
+        let loaded = try await ConfigurationLoader.load(configurationFiles: [
+            ConfigurationLoader.configurationFile(in: FilePath(health.appRoot.path), of: .appRoot),
+            ConfigurationLoader.configurationFile(in: FilePath(health.installRoot.path), of: .installRoot),
+        ])
+        // Apple's release build injects its vminit version through C build flags.
+        // A Swift package consumer must provide the matching pinned release default.
+        let vminit =
+            loaded.vminit.image == "vminit:latest"
+            ? VminitConfig(image: "ghcr.io/apple/containerization/vminit:0.42.0") : loaded.vminit
+        config = ContainerSystemConfig(
+            build: loaded.build, container: loaded.container, dns: loaded.dns,
+            kernel: loaded.kernel, machine: loaded.machine, network: loaded.network,
+            registry: loaded.registry, vminit: vminit)
+    }
+
+    public func health() async throws -> JSON { try JSON.encode(await ClientHealthCheck.ping(timeout: .seconds(5))) }
+    public func containers() async throws -> [JSON] {
+        try await client.list().map { try JSON.encode(ManagedContainer($0)) }
+    }
+    public func container(_ name: String) async throws -> JSON {
+        try JSON.encode(ManagedContainer(await client.get(id: name)))
+    }
+
+    public func create(_ record: ContainerRecord, network: String) async throws {
+        let q = record.config
+        let h = q["HostConfig"]
+        let explicitCommand =
+            q["Entrypoint"] == .null
+            ? nil
+            : (q["Entrypoint"].strings == [""] ? [] : q["Entrypoint"].strings) + q["Cmd"].strings
+        if let explicitCommand, explicitCommand.isEmpty { throw invalid("no command specified") }
+        let process = Flags.Process(
+            cwd: q["WorkingDir"].optionalString, env: q["Env"].strings, envFile: [],
+            gid: nil, interactive: false, tty: false, uid: nil, ulimits: [], user: q["User"].optionalString)
+        var management = Flags.Management(
+            arch: "arm64", capAdd: h["CapAdd"].strings, capDrop: h["CapDrop"].strings, cidfile: "", detach: true,
+            dns: Flags.DNS(
+                domain: nil, nameservers: h["Dns"].strings, options: h["DnsOptions"].strings,
+                searchDomains: h["DnsSearch"].strings),
+            dnsDisabled: false, entrypoint: explicitCommand?.first, initImage: nil,
+            kernel: nil, kernelArgs: [],
+            labels: q["Labels"].stringMap.sorted { $0.key < $1.key }.map { "\($0.key)=\($0.value)" } + [
+                "io.dockair.id=\(record.id)"
+            ],
+            maskedPaths: [], mounts: [], name: record.runtimeName, networks: [network], os: "linux",
+            platform: record.platform.isEmpty ? nil : record.platform, publishPorts: try publishedPorts(h),
+            publishSockets: [], readOnly: h["ReadonlyRootfs"].bool, readonlyPaths: [], remove: false,
+            rosetta: false, runtime: nil, ssh: false, shmSize: h["ShmSize"].int > 0 ? String(h["ShmSize"].int) : nil,
+            tmpFs: h["Tmpfs"].stringMap.sorted { $0.key < $1.key }.map {
+                $0.key + ($0.value.isEmpty ? "" : ":" + $0.value)
+            },
+            useInit: h["Init"].bool, virtualization: false,
+            volumes: record.mounts.map { "\($0.source):\($0.destination)" + ($0.rw ? "" : ":ro") }
+        )
+        // The upstream full initializer does not assign useInit in 1.3.1.
+        management.useInit = h["Init"].bool
+        let resource = Flags.Resource(
+            cpus: h["NanoCpus"].int > 0 ? h["NanoCpus"].int / 1_000_000_000 : nil,
+            memory: h["Memory"].int > 0 ? String(h["Memory"].int) : nil)
+        let (native, kernel, initImage) = try await Utility.containerConfigFromFlags(
+            id: record.runtimeName, image: q["Image"].string,
+            arguments: explicitCommand.map { Array($0.dropFirst()) } ?? q["Cmd"].strings,
+            process: process, management: management, resource: resource, registry: .init(scheme: "https"),
+            imageFetch: .init(maxConcurrentDownloads: 3), containerSystemConfig: config, progressUpdate: { _ in },
+            log: logger
+        )
+        try Task.checkCancellation()
+        try await client.create(configuration: native, kernel: kernel, initImage: initImage)
+    }
+
+    public func start(_ name: String) async throws -> any RuntimeProcess {
+        let process = try await client.bootstrap(id: name, stdio: [nil, nil, nil])
+        try await process.start()
+        return NativeProcess(containerID: name, process: process)
+    }
+    public func stop(_ name: String, seconds: Int32, signal: String?) async throws {
+        try await client.stop(id: name, opts: .init(timeoutInSeconds: seconds, signal: signal))
+    }
+    public func kill(_ name: String, signal: String) async throws { try await client.kill(id: name, signal: signal) }
+    public func delete(_ name: String, force: Bool) async throws { try await client.delete(id: name, force: force) }
+    public func logs(_ name: String) async throws -> FileHandle {
+        let handles = try await client.logs(id: name)
+        guard let stdio = handles.first else { throw APIError(502, "runtime returned no log file") }
+        for handle in handles.dropFirst() { try? handle.close() }
+        return stdio
+    }
+
+    public func execute(_ name: String, request: JSON, output: @escaping @Sendable (UInt8, Data) async throws -> Void)
+        async throws -> Int32
+    {
+        let snapshot = try await client.get(id: name)
+        var env = snapshot.configuration.initProcess.environment
+        for item in request["Env"].strings {
+            let key = item.split(separator: "=", maxSplits: 1).first!
+            env.removeAll { $0.hasPrefix(key + "=") }
+            env.append(item)
+        }
+        let cmd = request["Cmd"].strings
+        let configuration = ProcessConfiguration(
+            executable: cmd[0], arguments: Array(cmd.dropFirst()), environment: env,
+            workingDirectory: request["WorkingDir"].optionalString
+                ?? snapshot.configuration.initProcess.workingDirectory,
+            user: request["User"].optionalString.map { .raw(userString: $0) } ?? snapshot.configuration.initProcess.user
+        )
+        let stdout = Pipe()
+        let stderr = Pipe()
+        defer {
+            try? stdout.fileHandleForReading.close()
+            try? stderr.fileHandleForReading.close()
+            try? stdout.fileHandleForWriting.close()
+            try? stderr.fileHandleForWriting.close()
+        }
+        let process = try await client.createProcess(
+            containerId: name, processId: newID(), configuration: configuration,
+            stdio: [nil, stdout.fileHandleForWriting, stderr.fileHandleForWriting])
+        try stdout.fileHandleForWriting.close()
+        try stderr.fileHandleForWriting.close()
+        return try await withTaskCancellationHandler {
+            try Task.checkCancellation()
+            try await process.start()
+            if Task.isCancelled {
+                try? await signalNativeProcess(container: name, process: process.id)
+                throw CancellationError()
+            }
+            return try await withThrowingTaskGroup(of: Int32?.self) { group in
+                group.addTask {
+                    try await pump(stdout.fileHandleForReading) { data in
+                        if request["AttachStdout"].bool { try await output(1, data) }
+                    }
+                    return nil
+                }
+                group.addTask {
+                    try await pump(stderr.fileHandleForReading) { data in
+                        if request["AttachStderr"].bool { try await output(2, data) }
+                    }
+                    return nil
+                }
+                group.addTask { try await process.wait() }
+                var code: Int32 = -1
+                do { for try await result in group { if let result { code = result } } } catch {
+                    try? await signalNativeProcess(container: name, process: process.id)
+                    group.cancelAll()
+                    throw error
+                }
+                return code
+            }
+        } onCancel: {
+            Task { try? await signalNativeProcess(container: name, process: process.id) }
+        }
+    }
+
+    public func images() async throws -> [JSON] {
+        var result: [JSON] = []
+        for image in try await ClientImage.list() {
+            result.append(try JSON.encode(await image.toImageResource(containerSystemConfig: config)))
+        }
+        return result
+    }
+    public func image(_ reference: String) async throws -> JSON {
+        let image = try await ClientImage.get(reference: reference, containerSystemConfig: config)
+        return try JSON.encode(await image.toImageResource(containerSystemConfig: config))
+    }
+    public func pull(
+        _ reference: String, platform: String,
+        progress: @escaping @Sendable (ImagePullProgress) async -> Void
+    ) async throws {
+        let tracker = PullProgressTracker()
+        let (updates, continuation) = AsyncStream.makeStream(
+            of: ImagePullProgress.self, bufferingPolicy: .bufferingNewest(1))
+        // One publisher coalesces frequent native callbacks while a slow Docker client catches up.
+        let publisher = Task {
+            for await update in updates {
+                await progress(update)
+                try? await Task.sleep(for: .milliseconds(100))
+            }
+        }
+        do {
+            _ = try await ClientImage.pull(
+                reference: reference, platform: try nativePlatform(platform), containerSystemConfig: config,
+                progressUpdate: { events in
+                    if let update = tracker.update(events) { continuation.yield(update) }
+                })
+        } catch {
+            continuation.finish()
+            await publisher.value
+            throw error
+        }
+        continuation.finish()
+        await publisher.value
+    }
+    public func tag(_ reference: String, target: String) async throws {
+        let image = try await ClientImage.get(reference: reference, containerSystemConfig: config)
+        _ = try await image.tag(new: ClientImage.normalizeReference(target, containerSystemConfig: config))
+    }
+    public func push(_ reference: String) async throws {
+        let image = try await ClientImage.get(reference: reference, containerSystemConfig: config)
+        try await image.push(scheme: .https, containerSystemConfig: config, progressUpdate: nil)
+    }
+    public func deleteImage(_ reference: String) async throws {
+        try await ClientImage.delete(
+            reference: ClientImage.normalizeReference(reference, containerSystemConfig: config))
+    }
+    public func networks() async throws -> [JSON] { try await networkClient.list().map { try JSON.encode($0) } }
+    public func createNetwork(name: String, internalOnly: Bool, subnet: String, labels: [String: String]) async throws {
+        let configuration = try NetworkConfiguration(
+            name: name, mode: internalOnly ? .hostOnly : .nat,
+            ipv4Subnet: subnet.isEmpty ? nil : CIDRv4(subnet),
+            labels: ResourceLabels(labels), plugin: "container-network-vmnet")
+        _ = try await networkClient.create(configuration: configuration)
+    }
+    public func deleteNetwork(_ name: String) async throws { try await networkClient.delete(id: name) }
+}
+
+struct NativeProcess: RuntimeProcess {
+    let containerID: String
+    let process: any ClientProcess
+    func wait() async throws -> Int32 { try await process.wait() }
+    func kill() async throws { try await signalNativeProcess(container: containerID, process: process.id) }
+}
+
+/// Apple's 1.3.1 ClientProcess.kill encodes an integer, but ContainersHarness expects a string.
+/// Keep this compatibility correction at the pinned XPC adapter boundary.
+func signalNativeProcess(container: String, process: String) async throws {
+    let request = XPCMessage(route: .containerKill)
+    request.set(key: .id, value: container)
+    request.set(key: .processIdentifier, value: process)
+    request.set(key: .signal, value: "KILL")
+    try await XPCClient(service: "com.apple.container.apiserver").send(request)
+}
+
+func nativePlatform(_ platform: String) throws -> Platform? {
+    if platform.isEmpty { return nil }
+    guard ["linux/arm64", "linux/amd64"].contains(platform) else { throw unsupported("platform \(platform)") }
+    return Platform(arch: String(platform.split(separator: "/")[1]), os: "linux")
+}
+func compatibleRuntimeVersion(_ version: String) -> Bool {
+    version.range(
+        of: #"^(container-apiserver version )?1\.3\.[0-9]+( \(build: [^)]+\))?$"#, options: .regularExpression) != nil
+}
+
+extension JSON { var optionalString: String? { string.isEmpty ? nil : string } }
+
+func runtimeError(_ error: any Error) -> APIError {
+    if let error = error as? APIError { return error }
+    if let error = error as? ContainerizationError {
+        if error.isCode(.notFound) { return APIError(404, error.description) }
+        if error.isCode(.invalidArgument) { return APIError(400, error.description) }
+        if error.isCode(.exists) || error.isCode(.invalidState) { return APIError(409, error.description) }
+        if error.isCode(.unsupported) { return APIError(501, error.description) }
+        if let cause = error.cause {
+            let underlying = runtimeError(cause)
+            if underlying.status != 500 { return APIError(underlying.status, error.description) }
+        }
+    }
+    return APIError(500, String(describing: error))
+}
+
+/// Blocking pipe reads run on Dispatch workers, never on NIO or Swift's cooperative executor.
+func readChunk(_ handle: FileHandle, count: Int = 32768) async throws -> Data {
+    try await withCheckedThrowingContinuation { continuation in
+        DispatchQueue.global(qos: .utility).async {
+            do {
+                // Foundation's read(upToCount:) can wait to fill the buffer on a pipe.
+                // A POSIX read returns available bytes so live logs and exec output flow immediately.
+                var buffer = Data(count: count)
+                while true {
+                    let amount = buffer.withUnsafeMutableBytes {
+                        Darwin.read(handle.fileDescriptor, $0.baseAddress, count)
+                    }
+                    if amount < 0 {
+                        if errno == EINTR { continue }
+                        throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+                    }
+                    buffer.count = amount
+                    continuation.resume(returning: buffer)
+                    break
+                }
+            } catch {
+                continuation.resume(throwing: error)
+            }
+        }
+    }
+}
+func pump(_ handle: FileHandle, output: @Sendable (Data) async throws -> Void) async throws {
+    while true {
+        try Task.checkCancellation()
+        let data = try await readChunk(handle)
+        if data.isEmpty { return }
+        try await output(data)
+    }
+}
