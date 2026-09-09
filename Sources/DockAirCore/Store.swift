@@ -15,6 +15,10 @@ public struct ContainerRecord: Codable, Sendable {
     public var finishedAt: String?
     public var runID: String?
     public var observedStart: String?
+    public var terminalID: String?
+    public var restartCount: Int = 0
+    public var manuallyStopped: Bool = false
+    public var restartPending: Bool = false
     enum CodingKeys: String, CodingKey {
         case id = "ID"
         case name = "Name"
@@ -27,6 +31,10 @@ public struct ContainerRecord: Codable, Sendable {
         case finishedAt = "FinishedAt"
         case runID = "RunID"
         case observedStart = "ObservedStart"
+        case terminalID = "TerminalID"
+        case restartCount = "RestartCount"
+        case manuallyStopped = "ManuallyStopped"
+        case restartPending = "RestartPending"
     }
 }
 public struct ResolvedMount: Codable, Sendable {
@@ -66,6 +74,10 @@ extension ContainerRecord {
         finishedAt = try c.decodeIfPresent(String.self, forKey: .finishedAt)
         runID = try c.decodeIfPresent(String.self, forKey: .runID)
         observedStart = try c.decodeIfPresent(String.self, forKey: .observedStart)
+        terminalID = try c.decodeIfPresent(String.self, forKey: .terminalID)
+        restartCount = try c.decodeIfPresent(Int.self, forKey: .restartCount) ?? 0
+        manuallyStopped = try c.decodeIfPresent(Bool.self, forKey: .manuallyStopped) ?? false
+        restartPending = try c.decodeIfPresent(Bool.self, forKey: .restartPending) ?? false
     }
 }
 public struct Snapshot: Codable, Sendable {
@@ -107,7 +119,7 @@ public final class Store: Sendable {
     public init(directory: String) throws {
         self.directory = URL(fileURLWithPath: directory).standardizedFileURL.path
         try privateDirectory(self.directory)
-        let fd = open(self.directory + "/daemon.lock", O_CREAT | O_RDWR | O_NOFOLLOW, 0o600)
+        let fd = open(self.directory + "/daemon.lock", O_CREAT | O_RDWR | O_NOFOLLOW | O_CLOEXEC, 0o600)
         guard fd >= 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
         guard flock(fd, LOCK_EX | LOCK_NB) == 0 else {
             close(fd)
@@ -131,7 +143,12 @@ public final class Store: Sendable {
             throw error
         }
     }
-    deinit { close(lockFD) }
+    deinit {
+        // A forked child can retain the open-file description until exec even
+        // with CLOEXEC. Release our lock before closing our descriptor.
+        flock(lockFD, LOCK_UN)
+        close(lockFD)
+    }
     public func snapshot() -> Snapshot { state.withLock { $0 } }
     public func update(_ change: (inout Snapshot) throws -> Void) throws {
         try state.withLock { current in
@@ -215,21 +232,31 @@ final class ExitObservations: Sendable {
     private struct State {
         var runByContainer: [String: String] = [:]
         var finished: [String: Int32] = [:]
+        var failures: [String: String] = [:]
     }
     private let state = Mutex(State())
 
     func started(container: String, runID: String) {
-        state.withLock { $0.runByContainer[container] = runID }
+        state.withLock {
+            $0.runByContainer[container] = runID
+            $0.failures.removeValue(forKey: runID)
+        }
     }
     func finish(_ runID: String, code: Int32) {
-        state.withLock { $0.finished[runID] = code }
+        state.withLock {
+            $0.finished[runID] = code
+            $0.failures.removeValue(forKey: runID)
+        }
     }
+    func fail(_ runID: String, message: String) { state.withLock { $0.failures[runID] = message } }
+    func failure(_ runID: String) -> String? { state.withLock { $0.failures[runID] } }
     func runID(container: String) -> String? { state.withLock { $0.runByContainer[container] } }
     func code(_ runID: String) -> Int32? { state.withLock { $0.finished[runID] } }
     func remove(container: String) {
         state.withLock {
             if let runID = $0.runByContainer.removeValue(forKey: container) {
                 $0.finished.removeValue(forKey: runID)
+                $0.failures.removeValue(forKey: runID)
             }
         }
     }

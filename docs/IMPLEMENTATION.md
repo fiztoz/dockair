@@ -1,6 +1,6 @@
 # Implementation architecture
 
-DockAir 0.2 is a Swift package. The CLI uses Swift Argument Parser, the Docker HTTP server uses SwiftNIO, and the runtime adapter links Apple Container 1.3.1 and Containerization 0.42.0. Package.resolved locks the full dependency graph.
+DockAir 0.5 is a Swift package. The CLI uses Swift Argument Parser, the Docker HTTP server uses SwiftNIO, and the runtime adapter links Apple Container 1.3.1 and Containerization 0.42.0. Package.resolved locks the full dependency graph.
 
 ```text
 Docker CLI / compatible API client
@@ -37,7 +37,10 @@ DockAir targets macOS and Apple's container stack. Swift lets it use public nati
 | Runtime.swift | Apple Swift/XPC clients, native configuration, images, networks and exec |
 | JSON.swift, Translation.swift | Sendable JSON values, validation and Docker response mapping |
 | Store.swift, Volumes.swift | Atomic state, exclusive lock, shared directories and reference checks |
-| Streams.swift | Docker multiplexing, logs, exec sessions and live events |
+| Streams.swift | Docker multiplexing, logs, interactive exec sessions and live events |
+| Attach.swift, Console.swift, ConsoleInput.swift | Pre-start attachment, persistent TTY input, duplex sockets, detach keys and terminal resizing |
+| Reconciliation.swift | Startup and periodic native-run discovery, process reconnection and stale-observer protection |
+| Supervision.swift, Health.swift | Persisted restart intent, bounded retry scheduling, cancellable guest health probes and bounded health history |
 | Images.swift, Networks.swift | Docker image, network and volume routes |
 | Build.swift, ProcessRunner.swift | Archive validation and bounded native builder invocation |
 | Sandbox.swift | Native disposable workload, cancellation and independent cleanup |
@@ -53,9 +56,29 @@ Long-running response streams release the mutation gate. Build archive extractio
 
 Pipe reads use POSIX `read` so available bytes are delivered without waiting for a full buffer or process exit. Foundation subprocess termination is registered before launch and buffered in an AsyncStream, preventing missed exits from short commands.
 
+## Interactive streams
+
+NIO removes its HTTP decoder and encoder after the upgrade handshake and forwards any already received stdin bytes to a bounded raw-input stream. Reads follow the stdin consumer; writes await socket completion. EOF on the input half of the socket does not end output delivery. Terminals use raw output; ordinary exec uses Docker stdout/stderr frames.
+
+A per-run ConsoleSession owns stdin and the native process used for resizing. Attach can register before start, so short foreground workloads retain their output and exit status. Container output follows Apple's persistent log, which remains available independently of the attachment and combines stdout/stderr. Each attachment owns a separate log cursor. Exec output uses pipes and a bounded subscription; disconnecting a client detaches its reader while the exec task continues draining. Slow exec readers are disconnected rather than silently losing bytes. Gateway shutdown cancels its exec tasks and disconnects attachments.
+
+New interactive TTY runs use a mode-0600 named FIFO inside the private `terminals` directory. The native runtime receives a read/write descriptor, whose writer keeps stdin from reaching EOF when the gateway exits. DockAir uses a separate nonblocking writer and saves the FIFO's random identifier with the observed native start. On recovery it reopens only an owned FIFO for the same run; missing files, symlinks, regular files and changed descriptors are refused. Exit/removal unlinks the FIFO, while gateway shutdown preserves it. Ordinary stdin and exec retain anonymous pipes and normal EOF behavior.
+
+Apple's 1.3.1 XPC serializer closes supplied stdio descriptors with POSIX close without invalidating the FileHandle wrappers. The adapter supplies independent descriptor copies with non-closing wrappers for transfer. Original owners can then close safely; this correction also covers sandbox IO. Log descriptors are adopted into owning wrappers so failed HTTP handshakes release them. The store lock uses close-on-exec and explicitly unlocks on destruction, so a child between fork and exec cannot extend the lock's lifetime.
+
 ## Exit status
 
-Starting a container obtains Apple's ClientProcess and registers a wait task even if persisting `runID` fails, so a live daemon never drops observation. The result is stored with a run identifier and the native start timestamp. Waiters also observe an in-memory completion table, so a `state.json` write failure cannot hang `/wait`. A stale monitor cannot overwrite a later run. Completed results survive a daemon restart. Runs that finish while observation is absent remain explicitly unknown; DockAir does not synthesize successful exit codes or reconstruct missed native events. Store records whose native VM is gone are listed and inspected as `dead` until removed.
+Starting a container obtains Apple's process client and registers a wait task even if inspecting or persisting the new run fails. Each init-process wait uses a dedicated XPC connection; cancelling observation closes that connection without killing the container. Results carry a run identifier and native start timestamp. Waiters also observe an in-memory completion/failure table, so a state-save failure cannot hang `/wait` and an interrupted observation reports an error. Native wait can complete before VM teardown updates the snapshot: a confirmed exit for that exact start takes precedence in Docker inspection, listing and counts.
+
+Before opening the Docker socket, and once per second thereafter, the gateway reconciles native snapshots under its mutation gate. It reconnects only persisted containers whose native ownership labels match, and checks the start timestamp again before adopting a run or saving a completion. Recovered runs regain exit observation and resizing; matching persistent TTYs also regain stdin. Newly discovered native starts emit an observational `start` event, and observed completions emit `die`. Old callbacks cannot overwrite a later run. Transient service failures retain metadata and are retried. No historical native event stream is available in the pinned runtime; runs that finish while observation is absent stay explicitly unknown. Missing native VMs remain listed and inspected as `dead` until removed.
+
+## Supervision
+
+Restart intent, attempt count and manual-stop state extend the existing schema with backward-compatible defaults. Exit observation schedules eligible retries only after saving the completion. Reconciliation checks ownership and native start identity, waits for VM teardown, then saves the attempt before starting. Delays double to 60 seconds and reset after a ten-second run. Manual stop/kill cancels pending retries under the mutation gate. Startup evaluates stopped `always` and `unless-stopped` workloads while retaining the distinction from `on-failure`; created and missing native containers are never auto-started.
+
+Each observed run owns one health task. Probes execute outside the gateway mutation gate, capture at most 4096 output bytes, and race a deadline. Cancellation waits for exec cleanup before the next probe. Results recheck the native ownership label and start timestamp under the gate before updating health state and emitting a transition event. The latest five results stay in memory. Shutdown cancels probes and releases the gate before awaiting their completion.
+
+Apple's typed OCI image configuration drops Docker extension fields. Image lookup therefore reads the original configuration blob through the public content client, preserving `Healthcheck`, `Shell`, `Volumes` and other Docker metadata. Explicit health fields override inherited values; `NONE` disables execution. Image health probes run with the native container's execution context.
 
 ## Failure handling
 
@@ -65,7 +88,7 @@ Build archives are bounded by encoded size, expanded size and entry count. Absol
 
 Sandboxing uses native Swift clients, no network attachment, and a read-only directory containing only the submitted file. Timeout or signal cancellation kills the guest process, and an independent task explicitly deletes the VM. Apple XPC operations are cooperative: pending image preparation may delay cancellation until the service responds. Cleanup failures report the native resource name.
 
-The adapter pins and corrects three upstream 1.3.1 behaviors: the package's vminit default, the omitted `useInit` initializer assignment, and string encoding for process-kill signals. These corrections stay at the Swift/XPC boundary; see the [verification record](VERIFICATION.md).
+The adapter pins and corrects four upstream 1.3.1 behaviors: the package's vminit default, the omitted `useInit` initializer assignment, string encoding for process-kill signals, and consuming stdio descriptor transfers. These corrections stay at the Swift/XPC boundary; see the [verification record](VERIFICATION.md).
 
 ## Build and CI
 

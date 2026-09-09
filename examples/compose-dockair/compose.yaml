@@ -1,0 +1,30 @@
+services:
+  worker:
+    image: alpine:3.22
+    network_mode: none
+    mem_limit: 256m
+    cpus: 1
+    restart: unless-stopped
+    command: [sh, -c, "printf 'shared-ready\n' > /data/ready; exec sleep 300"]
+    volumes:
+      - shared:/data
+    healthcheck:
+      test: [CMD, test, -s, /data/ready]
+      interval: 1s
+      timeout: 1s
+      retries: 3
+      start_period: 1s
+      start_interval: 100ms
+  reader:
+    image: alpine:3.22
+    network_mode: none
+    mem_limit: 256m
+    cpus: 1
+    command: [sh, -c, "cat /data/ready; exec sleep 300"]
+    depends_on:
+      worker:
+        condition: service_healthy
+    volumes:
+      - shared:/data:ro
+volumes:
+  shared:

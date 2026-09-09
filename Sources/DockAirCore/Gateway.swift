@@ -4,12 +4,22 @@ public actor Gateway {
     let store: Store
     let runtime: any ContainerRuntime
     let buildRunner: ProcessRunner
-    private let mutations = MutationGate()
+    let mutations = MutationGate()
     let observedExits = ExitObservations()
     var execs: [String: ExecSession] = [:]
     var monitors: [String: Task<Void, Never>] = [:]
     var monitorRunIDs: [String: String] = [:]
+    var monitorStarts: [String: String] = [:]
+    var reconciliationTask: Task<Void, Never>?
+    var closing = false
+    var startupSupervision: Set<String>?
+    var restartDeadlines: [String: Date] = [:]
+    var restartBackoff: [String: TimeInterval] = [:]
+    var healthTasks: [String: Task<Void, Never>] = [:]
+    var healthStates: [String: HealthState] = [:]
     var subscribers: [String: AsyncStream<JSON>.Continuation] = [:]
+    var consoles: [String: ConsoleSession] = [:]
+    var execTasks: [String: Task<Void, Never>] = [:]
     var shutdown: (@Sendable () async -> Void)?
 
     public init(store: Store, runtime: any ContainerRuntime, containerBinary: String = "container") {
@@ -18,10 +28,33 @@ public actor Gateway {
         self.buildRunner = ProcessRunner(binary: containerBinary)
     }
     public func onShutdown(_ action: @escaping @Sendable () async -> Void) { shutdown = action }
+    func closeStreams() async {
+        closing = true
+        await mutations.acquire()
+        reconciliationTask?.cancel()
+        reconciliationTask = nil
+        let observers = Array(monitors.values)
+        for observer in observers { observer.cancel() }
+        monitors.removeAll()
+        monitorRunIDs.removeAll()
+        monitorStarts.removeAll()
+        let tasks = Array(execTasks.values)
+        let probes = Array(healthTasks.values)
+        for probe in probes { probe.cancel() }
+        healthTasks.removeAll()
+        for task in tasks { task.cancel() }
+        for console in consoles.values { await console.finish(preservingTerminal: true) }
+        consoles.removeAll()
+        for execution in execs.values { await execution.console.finish() }
+        mutations.release()
+        for task in tasks { await task.value }
+        for probe in probes { await probe.value }
+    }
     public func handle(_ request: Request) async -> Response {
         let mutation = request.method == "POST" || request.method == "DELETE"
         if mutation { await mutations.acquire() }
         defer { if mutation { mutations.release() } }
+        if closing { return Response(503) }
         do { return try await route(request) } catch {
             let error = runtimeError(error)
             return (try? Response(error.status, json: ["message": .string(error.message)])) ?? Response(500)
@@ -99,22 +132,24 @@ public actor Gateway {
                 case "GET json":
                     let (record, native) = try await lookup(parts[1])
                     return try Response(
-                        json: containerInspect(record, native, networks: store.snapshot().networks))
+                        json: containerInspect(
+                            record, native, networks: store.snapshot().networks, health: healthStates[record.id]?.json))
                 case "POST start", "POST stop", "POST restart", "POST kill":
                     return try await lifecycle(request, ref: parts[1], action: parts[2])
                 case "GET logs": return try await logs(request, ref: parts[1])
                 case "POST exec": return try await execCreate(request, ref: parts[1])
                 case "POST wait": return try await waitContainer(request, ref: parts[1])
                 case "POST attach", "GET attach":
-                    throw unsupported(
-                        "foreground docker run and attach; use docker run -d, docker logs and docker exec")
+                    return try await attach(request, ref: parts[1])
+                case "POST resize": return try await resizeContainer(request, ref: parts[1])
                 default: break
                 }
             }
         }
         if parts.count == 3 && parts[0] == "exec" {
-            if request.method == "POST" && parts[2] == "start" { return try execStart(request, id: parts[1]) }
+            if request.method == "POST" && parts[2] == "start" { return try await execStart(request, id: parts[1]) }
             if request.method == "GET" && parts[2] == "json" { return try execInspect(parts[1]) }
+            if request.method == "POST" && parts[2] == "resize" { return try await resizeExec(request, id: parts[1]) }
         }
         if path.hasPrefix("/images/") { return try await imageRoute(request, tail: String(path.dropFirst(8))) }
         if parts.count == 2 && parts[0] == "volumes" {
@@ -141,8 +176,9 @@ public actor Gateway {
         let snapshot = store.snapshot()
         let native = Dictionary(
             (try await runtime.containers()).map { ($0["id"].string, $0) }, uniquingKeysWith: { _, new in new })
-        let containers = snapshot.containers.values.map { native[$0.runtimeName] }
-        let running = containers.filter { containerState($0) == "running" }.count
+        let running = snapshot.containers.values.filter {
+            ["running", "restarting"].contains(dockerContainerState($0, native[$0.runtimeName]))
+        }.count
         let images = try await runtime.images()
         return try Response(json: [
             "ID": "dockair", "Name": "dockair", "ServerVersion": .string(dockAirVersion),
@@ -155,7 +191,7 @@ public actor Gateway {
             "MemTotal": .integer(Int64(ProcessInfo.processInfo.physicalMemory)),
             "Plugins": ["Volume": ["local"], "Network": ["bridge", "null"], "Log": ["apple-container"]],
             "Warnings": [
-                "Docker API subset; health checks, restart policies, Compose service DNS and Buildx sessions are not implemented."
+                "Docker API subset; Compose service DNS and Buildx sessions are not implemented."
             ],
         ])
     }

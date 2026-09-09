@@ -67,7 +67,7 @@ extension NativeRuntime {
             try? stderr.fileHandleForWriting.close()
         }
         let process = try await client.bootstrap(
-            id: name, stdio: [nil, stdout.fileHandleForWriting, stderr.fileHandleForWriting])
+            id: name, stdio: xpcTransferStdio([nil, stdout.fileHandleForWriting, stderr.fileHandleForWriting]))
         try stdout.fileHandleForWriting.close()
         try stderr.fileHandleForWriting.close()
         return try await withTaskCancellationHandler {

@@ -7,17 +7,14 @@ func validateCreate(_ q: JSON) throws {
         allowed: [
             "Image", "Cmd", "Entrypoint", "Env", "Labels", "WorkingDir", "User", "Hostname", "Domainname", "Tty",
             "OpenStdin", "StdinOnce", "AttachStdin", "AttachStdout", "AttachStderr", "ExposedPorts", "Volumes",
-            "HostConfig", "NetworkingConfig", "ConsoleSize",
+            "HostConfig", "NetworkingConfig", "ConsoleSize", "Healthcheck",
         ])
     try validateTypes(
         q, strings: ["Image", "WorkingDir", "User", "Hostname", "Domainname"],
         bools: ["Tty", "OpenStdin", "StdinOnce", "AttachStdin", "AttachStdout", "AttachStderr"],
-        arrays: ["ConsoleSize"], maps: ["ExposedPorts", "Volumes", "HostConfig", "NetworkingConfig"],
+        arrays: ["ConsoleSize"], maps: ["ExposedPorts", "Volumes", "HostConfig", "NetworkingConfig", "Healthcheck"],
         stringArrays: ["Cmd", "Entrypoint", "Env"], stringMaps: ["Labels"])
     try checkReference(q["Image"].string)
-    for key in ["Tty", "OpenStdin", "StdinOnce", "AttachStdin"] where q[key].bool {
-        throw unsupported("interactive containers or TTY allocation")
-    }
     if !q["Hostname"].isEmpty || !q["Domainname"].isEmpty { throw unsupported("custom container hostnames") }
     let h = q["HostConfig"]
     try checkFields(
@@ -35,23 +32,12 @@ func validateCreate(_ q: JSON) throws {
     try checkFields(h["LogConfig"], allowed: [])
     for console in [q["ConsoleSize"], h["ConsoleSize"]] where console != .null {
         // Docker includes its host terminal dimensions even for non-TTY detached runs.
-        guard console.array.count == 2,
-            console.array.allSatisfy({
-                if case .integer(let size) = $0 { return (0...65535).contains(size) }
-                return false
-            })
-        else {
-            throw invalid("ConsoleSize must contain two nonnegative terminal dimensions (0–65535)")
-        }
+        try validateConsoleSize(console)
     }
     if h["AutoRemove"].bool { throw unsupported("automatic container removal (--rm); use docker rm after stopping") }
     if h["Privileged"].bool { throw unsupported("privileged containers") }
-    let policy = h["RestartPolicy"]
-    try checkFields(policy, allowed: ["Name", "MaximumRetryCount"])
-    try validateTypes(policy, strings: ["Name"], ints: ["MaximumRetryCount"])
-    if !["", "no"].contains(policy["Name"].string) || policy["MaximumRetryCount"].int != 0 {
-        throw unsupported("restart policies")
-    }
+    try validateRestartPolicy(h["RestartPolicy"])
+    try validateHealthcheck(q["Healthcheck"])
     if h["Memory"].int < 0 || h["NanoCpus"].int < 0 || h["ShmSize"].int < 0 {
         throw invalid("resource limits cannot be negative")
     }
@@ -184,6 +170,19 @@ func containerState(_ native: JSON) -> String {
 }
 func containerState(_ native: JSON?) -> String { native.map(containerState) ?? "dead" }
 
+/// Native wait can complete before microVM teardown changes its snapshot state.
+/// A confirmed exit for this exact start takes precedence in Docker responses.
+func dockerContainerState(_ record: ContainerRecord, _ native: JSON?) -> String {
+    if native != nil, record.restartPending { return "restarting" }
+    let state = containerState(native)
+    if state == "running", record.exitCode != nil, let started = record.observedStart,
+        started == native?["status"]["startedDate"].optionalString
+    {
+        return "exited"
+    }
+    return state
+}
+
 func containerNetworkNames(_ record: ContainerRecord) -> Set<String> {
     var names: Set<String> = []
     let mode = record.config["HostConfig"]["NetworkMode"].string
@@ -252,11 +251,15 @@ func networkSettings(_ record: ContainerRecord, _ native: JSON?, networks: [Stri
     ]
 }
 
-func containerSummary(_ record: ContainerRecord, _ native: JSON?, networks: [String: JSON]) -> JSON {
-    let state = containerState(native)
+func containerSummary(_ record: ContainerRecord, _ native: JSON?, networks: [String: JSON], health: JSON? = nil) -> JSON
+{
+    let state = dockerContainerState(record, native)
     let process = processFields(record, native)
-    let status =
-        state == "running" ? "Up" : state == "exited" ? "Exited" : state == "dead" ? "Dead" : "Created"
+    var status =
+        state == "running"
+        ? "Up"
+        : state == "restarting" ? "Restarting" : state == "exited" ? "Exited" : state == "dead" ? "Dead" : "Created"
+    if state == "running", let health { status += " (\(health["Status"].string))" }
     let mode = record.config["HostConfig"]["NetworkMode"].string
     return [
         "Id": .string(record.id), "Names": [.string("/" + record.name)], "Image": record.config["Image"],
@@ -270,8 +273,9 @@ func containerSummary(_ record: ContainerRecord, _ native: JSON?, networks: [Str
     ]
 }
 
-func containerInspect(_ record: ContainerRecord, _ native: JSON?, networks: [String: JSON]) -> JSON {
-    let state = containerState(native)
+func containerInspect(_ record: ContainerRecord, _ native: JSON?, networks: [String: JSON], health: JSON? = nil) -> JSON
+{
+    let state = dockerContainerState(record, native)
     let process = processFields(record, native)
     var config = record.config
     config["Env"] = process.environment
@@ -289,16 +293,17 @@ func containerInspect(_ record: ContainerRecord, _ native: JSON?, networks: [Str
     } else {
         error = ""
     }
-    return [
+    var result: JSON = [
         "Id": .string(record.id), "Name": .string("/" + record.name), "Created": .string(record.created),
         "Path": process.executable, "Args": process.arguments,
         "Image": native?["configuration"]["image"]["descriptor"]["digest"] ?? record.config["Image"],
-        "Platform": "linux", "Driver": "apple-container", "RestartCount": 0,
+        "Platform": "linux", "Driver": "apple-container", "RestartCount": .integer(Int64(record.restartCount)),
         "Mounts": .array(record.mounts.map(\.docker)),
         "Config": config, "HostConfig": config["HostConfig"],
         "NetworkSettings": networkSettings(record, native, networks: networks),
         "State": [
-            "Status": .string(state), "Running": .bool(state == "running"), "Paused": false, "Restarting": false,
+            "Status": .string(state), "Running": .bool(state == "running" || state == "restarting"), "Paused": false,
+            "Restarting": .bool(state == "restarting"),
             "OOMKilled": false, "Dead": .bool(state == "dead"), "Pid": 0, "ExitCode": .integer(code),
             "Error": .string(error),
             "StartedAt": .string(
@@ -306,6 +311,8 @@ func containerInspect(_ record: ContainerRecord, _ native: JSON?, networks: [Str
             "FinishedAt": .string(observed ? record.finishedAt ?? "0001-01-01T00:00:00Z" : "0001-01-01T00:00:00Z"),
         ],
     ]
+    if let health { result["State"]["Health"] = health }
+    return result
 }
 
 func imageVariant(_ image: JSON, platform: String = "") -> JSON? {

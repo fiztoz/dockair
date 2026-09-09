@@ -2,6 +2,7 @@ import Foundation
 
 struct ExecSession: Sendable {
     let id: String, containerID: String, runtimeName: String, request: JSON
+    let console: ConsoleSession
     var started = false, running = false
     var exitCode: Int32 = -1
 }
@@ -38,7 +39,11 @@ extension Gateway {
                     try Task.checkCancellation()
                     let data = try await readChunk(handle)
                     if !data.isEmpty {
-                        try await output.frame(1, data)
+                        if record.config["Tty"].bool {
+                            try await output.write(data)
+                        } else {
+                            try await output.frame(1, data)
+                        }
                         continue
                     }
                     if !request.flag("follow") { break }
@@ -47,7 +52,11 @@ extension Gateway {
                         // Drain bytes written between the first EOF and the state query.
                         let remaining = try await readChunk(handle)
                         if !remaining.isEmpty {
-                            try await output.frame(1, remaining)
+                            if record.config["Tty"].bool {
+                                try await output.write(remaining)
+                            } else {
+                                try await output.frame(1, remaining)
+                            }
                             continue
                         }
                         break
@@ -55,7 +64,14 @@ extension Gateway {
                     try await Task.sleep(for: .milliseconds(100))
                 }
             } catch {
-                if !Task.isCancelled { try? await output.frame(2, Data("DockAir: \(error)\n".utf8)) }
+                if !Task.isCancelled {
+                    let data = Data("DockAir: \(error)\n".utf8)
+                    if record.config["Tty"].bool {
+                        try? await output.write(data)
+                    } else {
+                        try? await output.frame(2, data)
+                    }
+                }
             }
         }
     }
@@ -66,14 +82,16 @@ extension Gateway {
             q,
             allowed: [
                 "Cmd", "Env", "User", "WorkingDir", "AttachStdin", "AttachStdout", "AttachStderr", "Tty", "Privileged",
+                "DetachKeys", "ConsoleSize",
             ])
         try validateTypes(
-            q, strings: ["User", "WorkingDir"],
-            bools: ["AttachStdin", "AttachStdout", "AttachStderr", "Tty", "Privileged"], stringArrays: ["Cmd", "Env"])
+            q, strings: ["User", "WorkingDir", "DetachKeys"],
+            bools: ["AttachStdin", "AttachStdout", "AttachStderr", "Tty", "Privileged"], arrays: ["ConsoleSize"],
+            stringArrays: ["Cmd", "Env"])
         guard let command = q["Cmd"].strings.first, !command.isEmpty else { throw invalid("exec requires a command") }
-        if q["Tty"].bool || q["AttachStdin"].bool || q["Privileged"].bool {
-            throw unsupported("interactive, TTY or privileged exec")
-        }
+        if q["Privileged"].bool { throw unsupported("privileged exec") }
+        _ = try parseDetachKeys(q["DetachKeys"].string)
+        if q["ConsoleSize"] != .null { try validateConsoleSize(q["ConsoleSize"]) }
         try validateEnvironment(q["Env"].strings, workingDirectory: q["WorkingDir"].string)
         let (record, native) = try await lookup(ref)
         guard containerState(native) == "running" else { throw conflict("container is not running") }
@@ -82,7 +100,10 @@ extension Gateway {
             guard execs.count < 1024 else { throw APIError(503, "too many pending exec sessions") }
         }
         let id = newID()
-        execs[id] = ExecSession(id: id, containerID: record.id, runtimeName: record.runtimeName, request: q)
+        execs[id] = ExecSession(
+            id: id, containerID: record.id, runtimeName: record.runtimeName, request: q,
+            console: try ConsoleSession(
+                openStdin: q["AttachStdin"].bool, size: q["Tty"].bool ? q["ConsoleSize"] : .null))
         return try Response(201, json: ["Id": .string(id)])
     }
 
@@ -91,44 +112,89 @@ extension Gateway {
         return try Response(json: [
             "ID": .string(id), "ContainerID": .string(session.containerID),
             "Running": .bool(session.running), "ExitCode": .integer(Int64(session.exitCode)), "Pid": 0,
-            "OpenStdin": false, "OpenStdout": session.request["AttachStdout"],
+            "OpenStdin": session.request["AttachStdin"], "OpenStdout": session.request["AttachStdout"],
             "OpenStderr": session.request["AttachStderr"],
             "ProcessConfig": [
                 "entrypoint": session.request["Cmd"].array.first ?? "",
                 "arguments": .array(Array(session.request["Cmd"].array.dropFirst())),
-                "tty": false, "privileged": false, "user": session.request["User"],
+                "tty": session.request["Tty"], "privileged": false, "user": session.request["User"],
             ],
         ])
     }
 
-    func execStart(_ request: Request, id: String) throws -> Response {
+    func execStart(_ request: Request, id: String) async throws -> Response {
         let q = try request.json()
-        try checkFields(q, allowed: ["Detach", "Tty"])
-        try validateTypes(q, bools: ["Detach", "Tty"])
-        if q["Detach"].bool || q["Tty"].bool { throw unsupported("detached or TTY exec") }
+        try checkFields(q, allowed: ["Detach", "Tty", "ConsoleSize"])
+        try validateTypes(q, bools: ["Detach", "Tty"], arrays: ["ConsoleSize"])
+        if q["Detach"].bool { throw unsupported("detached exec") }
         guard var session = execs[id] else { throw missing("exec", id) }
+        guard q["Tty"].bool == session.request["Tty"].bool else {
+            throw invalid("exec Tty must match its creation settings")
+        }
+        if q["ConsoleSize"] != .null {
+            try validateConsoleSize(q["ConsoleSize"])
+            let size = q["ConsoleSize"].array
+            if q["Tty"].bool, size[0].int > 0, size[1].int > 0 {
+                try await session.console.resize(height: UInt16(size[0].int), width: UInt16(size[1].int))
+            }
+        }
         if session.started { throw conflict("exec session has already started") }
         session.started = true
-        session.running = true
         execs[id] = session
         let current = session
+        let keys = try parseDetachKeys(session.request["DetachKeys"].string)
+        return Response(upgrade: { connection in
+            try Task.checkCancellation()
+            let (stream, continuation) = AsyncThrowingStream.makeStream(
+                of: ExecFrame.self, bufferingPolicy: .bufferingOldest(64))
+            await self.beginExec(current, continuation: continuation)
+            try await connection.bridge(
+                console: current.request["AttachStdin"].bool ? current.console : nil,
+                detachKeys: current.request["Tty"].bool ? keys : [], closeStdin: true,
+                closeOnDisconnect: !current.request["Tty"].bool
+            ) { output in
+                for try await frame in stream {
+                    if current.request["Tty"].bool {
+                        try await output.write(frame.data)
+                    } else {
+                        try await output.frame(frame.stream, frame.data)
+                    }
+                }
+            }
+        })
+    }
+    private func beginExec(_ current: ExecSession, continuation: AsyncThrowingStream<ExecFrame, any Error>.Continuation)
+    {
+        execs[current.id]?.running = true
+        emit("container", "exec_start", current.containerID)
         let runtime = runtime
-        emit("container", "exec_start", session.containerID)
-        var response = Response(contentType: "application/vnd.docker.raw-stream", headers: ["Upgrade": "tcp"]) {
-            output in
+        execTasks[current.id] = Task {
             let code: Int32
             do {
-                code = try await runtime.execute(current.runtimeName, request: current.request) { stream, data in
-                    try await output.frame(stream, data)
+                code = try await runtime.execute(
+                    current.runtimeName, request: current.request, stdin: current.console.stdin,
+                    started: { await current.console.connected($0) }
+                ) { stream, data in
+                    if case .dropped = continuation.yield(ExecFrame(stream: stream, data: data)) {
+                        continuation.finish(throwing: APIError(503, "exec client did not consume output fast enough"))
+                    }
                 }
             } catch {
                 code = 125
-                if !Task.isCancelled { try? await output.frame(2, Data("DockAir: \(error)\n".utf8)) }
+                continuation.yield(ExecFrame(stream: 2, data: Data("DockAir: \(error)\n".utf8)))
             }
-            await self.finishExec(id, code: code)
+            await current.console.finish()
+            self.finishExec(current.id, code: code)
+            continuation.finish()
+            self.execTasks.removeValue(forKey: current.id)
         }
-        response.status = 101
-        return response
+    }
+    func resizeExec(_ request: Request, id: String) async throws -> Response {
+        let size = try terminalSize(request)
+        guard let session = execs[id] else { throw missing("exec", id) }
+        guard session.request["Tty"].bool else { throw invalid("exec does not have a TTY") }
+        try await session.console.resize(height: size.height, width: size.width)
+        return Response(200)
     }
     private func finishExec(_ id: String, code: Int32) {
         guard let session = execs[id] else { return }
@@ -182,6 +248,11 @@ extension Gateway {
         }
     }
     private func unsubscribe(_ id: String) { subscribers.removeValue(forKey: id) }
+}
+
+private struct ExecFrame: Sendable {
+    let stream: UInt8
+    let data: Data
 }
 
 /// Scans backward with fixed-size buffers, even for a large log or a large tail count.

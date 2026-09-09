@@ -1,6 +1,6 @@
 # Opossum Multi-Service Compose Example
 
-This stack talks to **Apple Container directly through Opossum**. It is not a DockAir Compose demo. DockAir 0.2.2 rejects restart policies and service DNS aliases; use Opossum or Apple's CLI here, not `DOCKER_HOST` pointing at DockAir.
+This stack talks to **Apple Container directly through Opossum**. It is not a DockAir Compose demo. DockAir 0.5.0 still rejects the service DNS aliases this stack needs; use Opossum or Apple's CLI here, not `DOCKER_HOST` pointing at DockAir.
 
 This example demonstrates how to orchestrate a production-style multi-service application (Nginx Reverse Proxy, Python Flask API, PostgreSQL Database, and Redis Cache) on **Apple Container** using **Opossum** (`suruseas/opossum`).
 

@@ -32,7 +32,7 @@ func temporaryDirectory() throws -> String {
         ["Privileged": true], ["MemorySwappiness": 0], ["NanoCpus": 500_000_000], ["AutoRemove": true],
         ["SecurityOpt": ["seccomp=unconfined"]], ["Memory": "256m"], ["NanoCPUs": 1_000_000_000],
         ["Mounts": [["Type": "volume", "Target": "/data", "Consistency": "cached"]]],
-        ["RestartPolicy": ["Name": "always"]], ["PortBindings": ["80/tcp": [["HostPort": "0"]]]],
+        ["RestartPolicy": ["Name": "invalid"]], ["PortBindings": ["80/tcp": [["HostPort": "0"]]]],
     ]
     for host in cases {
         config["HostConfig"] = host
@@ -78,7 +78,7 @@ func temporaryDirectory() throws -> String {
     #expect(await runtime.createCount == 1)
     var interactive = config
     interactive["Tty"] = true
-    #expect(throws: (any Error).self) { try validateCreate(interactive) }
+    try validateCreate(interactive)
     for size: JSON in [[1], [-1, 80], ["24", "80"], [true, false]] {
         var malformed = config
         malformed["HostConfig"]["ConsoleSize"] = size
@@ -350,7 +350,7 @@ private struct OutputArrived: Error {}
             method: "POST", uri: "/containers/create?name=ghost",
             body: JSON.object(["Image": "alpine:3.22"]).data()))
     #expect(created.status == 201)
-    await runtime.delete("ghost", force: true)
+    try await runtime.delete("ghost", force: true)
     let listed = try JSON.decode(
         (await gateway.handle(try Request(method: "GET", uri: "/containers/json?all=true"))).body)
     #expect(listed.array.contains { $0["Names"].strings.contains("/ghost") && $0["State"].string == "dead" })

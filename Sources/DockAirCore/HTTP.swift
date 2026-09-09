@@ -63,6 +63,7 @@ public struct Response: Sendable {
     public var headers: [String: String]
     public var body: Data
     var stream: (@Sendable (HTTPOutput) async throws -> Void)?
+    var upgrade: (@Sendable (DuplexConnection) async throws -> Void)?
     public init(_ status: Int = 200, json: JSON) throws {
         self.status = status
         headers = ["Content-Type": "application/json"]
@@ -85,16 +86,27 @@ public struct Response: Sendable {
         self.headers["Content-Type"] = contentType
         self.stream = stream
     }
+    init(upgrade: @escaping @Sendable (DuplexConnection) async throws -> Void) {
+        status = 101
+        headers = ["Content-Type": "application/vnd.docker.raw-stream", "Upgrade": "tcp"]
+        body = Data()
+        self.upgrade = upgrade
+    }
 }
 
 /// Writes are awaited, so a slow reader applies backpressure to the producing task.
 struct HTTPOutput: Sendable {
     let channel: any Channel
+    var raw = false
     func write(_ data: Data) async throws {
         try Task.checkCancellation()
         var buffer = channel.allocator.buffer(capacity: data.count)
         buffer.writeBytes(data)
-        try await channel.writeAndFlush(HTTPServerResponsePart.body(.byteBuffer(buffer))).get()
+        if raw {
+            try await channel.writeAndFlush(buffer).get()
+        } else {
+            try await channel.writeAndFlush(HTTPServerResponsePart.body(.byteBuffer(buffer))).get()
+        }
     }
     func json(_ value: JSON) async throws {
         var data = try value.data()
@@ -114,7 +126,7 @@ struct HTTPOutput: Sendable {
 }
 
 /// All mutable handler fields are confined to its channel's event loop.
-private final class HTTPHandler: ChannelInboundHandler, @unchecked Sendable {
+private final class HTTPHandler: ChannelInboundHandler, RemovableChannelHandler, @unchecked Sendable {
     typealias InboundIn = HTTPServerRequestPart
     typealias OutboundOut = HTTPServerResponsePart
     let gateway: Gateway
@@ -161,8 +173,28 @@ private final class HTTPHandler: ChannelInboundHandler, @unchecked Sendable {
                         headers.add(name: "Docker-Experimental", value: "false")
                         headers.add(name: "Server", value: "DockAir/\(dockAirVersion)")
                         headers.replaceOrAdd(name: "Connection", value: response.status == 101 ? "Upgrade" : "close")
-                        if response.stream == nil {
+                        if response.stream == nil && response.upgrade == nil {
                             headers.add(name: "Content-Length", value: String(response.body.count))
+                        }
+                        if let upgrade = response.upgrade {
+                            let connection = DuplexConnection(channel: channel)
+                            try await channel.setOption(ChannelOptions.autoRead, value: false).get()
+                            try await channel.setOption(ChannelOptions.maxMessagesPerRead, value: 1).get()
+                            try await channel.eventLoop.submit {
+                                try channel.pipeline.syncOperations.addHandler(
+                                    RawHandler(connection: connection, task: self.task))
+                            }.get()
+                            try await channel.pipeline.removeHandler(self).get()
+                            try await channel.pipeline.removeHandler(name: "http-decoder").get()
+                            try await channel.writeAndFlush(
+                                HTTPServerResponsePart.head(
+                                    .init(version: .http1_1, status: .switchingProtocols, headers: headers)
+                                )
+                            ).get()
+                            try await channel.pipeline.removeHandler(name: "http-encoder").get()
+                            try await upgrade(connection)
+                            try? await channel.close()
+                            return
                         }
                         try await channel.writeAndFlush(
                             HTTPServerResponsePart.head(
@@ -212,35 +244,43 @@ private final class HTTPHandler: ChannelInboundHandler, @unchecked Sendable {
 public final class GatewayServer: Sendable {
     private let group: MultiThreadedEventLoopGroup
     private let channel: any Channel
+    private let gateway: Gateway
     public let socket: String
     private let stopTask = Mutex<Task<Void, Never>?>(nil)
-    private init(group: MultiThreadedEventLoopGroup, channel: any Channel, socket: String) {
+    private init(group: MultiThreadedEventLoopGroup, channel: any Channel, socket: String, gateway: Gateway) {
         self.group = group
         self.channel = channel
         self.socket = socket
+        self.gateway = gateway
     }
     public static func start(gateway: Gateway, socket: String) async throws -> GatewayServer {
         try prepareSocket(socket)
         let group = MultiThreadedEventLoopGroup(numberOfThreads: 2)
         do {
+            await gateway.startReconciliation()
             let channel = try await ServerBootstrap(group: group)
                 .serverChannelOption(ChannelOptions.backlog, value: 128)
                 .childChannelOption(ChannelOptions.allowRemoteHalfClosure, value: true)
                 .childChannelInitializer { channel in
                     var configuration = HTTPResponseEncoder.Configuration()
                     configuration.automaticallySetFramingHeaders = false
-                    return channel.pipeline.configureHTTPServerPipeline(
-                        withPipeliningAssistance: false, withErrorHandling: true,
-                        withEncoderConfiguration: configuration
-                    )
-                    .flatMap { channel.pipeline.addHandler(HTTPHandler(gateway: gateway)) }
+                    do {
+                        try channel.pipeline.syncOperations.addHandler(
+                            HTTPResponseEncoder(configuration: configuration), name: "http-encoder")
+                        try channel.pipeline.syncOperations.addHandler(
+                            ByteToMessageHandler(HTTPRequestDecoder(leftOverBytesStrategy: .forwardBytes)),
+                            name: "http-decoder")
+                        try channel.pipeline.syncOperations.addHandler(HTTPHandler(gateway: gateway))
+                        return channel.eventLoop.makeSucceededFuture(())
+                    } catch { return channel.eventLoop.makeFailedFuture(error) }
                 }.bind(unixDomainSocketPath: socket, cleanupExistingSocketFile: false).get()
             guard chmod(socket, 0o600) == 0 else {
                 try? await channel.close()
                 throw POSIXError(.EACCES)
             }
-            return GatewayServer(group: group, channel: channel, socket: socket)
+            return GatewayServer(group: group, channel: channel, socket: socket, gateway: gateway)
         } catch {
+            await gateway.closeStreams()
             try? await group.shutdownGracefully()
             throw error
         }
@@ -251,6 +291,7 @@ public final class GatewayServer: Sendable {
             if let current { return current }
             let task = Task {
                 try? await channel.close()
+                await gateway.closeStreams()
                 try? await group.shutdownGracefully()
                 unlink(socket)
             }

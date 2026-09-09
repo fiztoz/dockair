@@ -2,7 +2,7 @@
 
 A working Docker Engine API gateway for **Apple Container 1.3.x** on Apple Silicon. DockAir exposes a private Unix socket, translates supported Docker operations through Apple’s public Swift/XPC clients, and brokers named volumes as shared host directories.
 
-This repository started as [research](docs/README.md). Version **0.2.2** implements the compatibility foundation and volume broker. The research's full Docker/Compose/Buildx parity, GPU proxy, guest filesystem agent and memory ballooning remain roadmap items. The [compatibility contract](docs/COMPATIBILITY.md) is the source of truth for shipped behavior.
+This repository started as [research](docs/README.md). Version **0.5.0** adds restart policies, container health checks and a verified Compose subset, alongside gateway recovery for interactive terminals and native exit observation. The research's full Docker/Compose/Buildx parity, GPU proxy, guest filesystem agent and memory ballooning remain roadmap items. The [compatibility contract](docs/COMPATIBILITY.md) is the source of truth for shipped behavior.
 
 ## Quick start
 
@@ -61,6 +61,35 @@ Use `--data-dir`, `--socket` and `--container-bin` with gateway commands. The en
 
 `docker pull` displays live aggregate download bytes and completed-blob counts from Apple's image service. Docker renders a progress bar in a terminal; redirected output contains progress lines. Already cached images can finish quickly. Detached runs accept the terminal dimensions sent by Docker even when TTY allocation is disabled.
 
+## Foreground runs and terminals
+
+```sh
+docker run --name hello --network none alpine:3.22 echo 'Hello from DockAir'
+docker rm hello
+
+printf 'piped input\n' | docker run -i --name echo-input --network none alpine:3.22 cat
+docker rm echo-input
+
+docker run -it --name dockair-shell --network none alpine:3.22 sh
+```
+
+The shell supports terminal resizing and Ctrl-C. Press Ctrl-P followed by Ctrl-Q to detach while keeping it running, then use `docker attach dockair-shell` to reconnect. Type `exit` to stop it and `docker rm dockair-shell` to remove it. `docker exec -it CONTAINER sh` opens a terminal in an existing running container. Automatic removal with `--rm` remains unsupported.
+
+Foreground runs return the guest's exit status. Container output uses Apple's persistent log stream, which combines stdout and stderr; non-TTY exec preserves their separation. On Docker CLI 29.8.0, detaching from `docker attach` returns client status 1 even though the container continues running.
+
+Interactive TTY containers started with 0.4.0 keep stdin available across graceful gateway shutdown and gateway crashes. Restart DockAir with the same data directory and Apple Container service, then attach again:
+
+```sh
+docker run -dit --name recovery-demo --network none alpine:3.22 sh
+./bin/dockair stop
+./bin/dockair start
+docker attach recovery-demo
+```
+
+The existing shell and terminal dimensions survive. Type `exit` to stop it, then `docker rm recovery-demo`. Running containers also regain terminal resize and exit observation automatically. Runs started outside DockAir are discovered by a one-second reconciliation loop when their ownership label still matches DockAir's metadata.
+
+Ordinary `-i` input retains EOF semantics and closes when the gateway stops. Stdin from older gateway versions, externally started runs, and exec sessions cannot be recovered; restart the container through 0.4.0 or newer to enable persistent TTY input. Client connections themselves must reconnect. This recovery depends on the native VM remaining alive and the completed start having been saved in the same data directory.
+
 ## Exit status
 
 DockAir observes exits through Apple’s Swift process client and saves the result:
@@ -72,7 +101,29 @@ docker inspect -f '{{.State.ExitCode}}' exit-demo
 docker rm exit-demo
 ```
 
-A run whose exit was not observed (for example, one that finishes while DockAir is stopped) has an unknown exit code. DockAir reports this explicitly.
+DockAir resumes observation of runs that remain alive after a gateway restart. A run whose exit was missed (for example, one that finishes while DockAir is stopped) still has an unknown exit code. DockAir reports this explicitly; it does not reconstruct historical native events.
+
+## Restart policies, health checks and Compose
+
+```sh
+docker run -d --name supervised --network none --restart on-failure:3 \
+  --health-cmd 'test -f /tmp/ready' --health-interval 1s --health-retries 2 \
+  alpine:3.22 sh -c 'touch /tmp/ready; exec sleep 300'
+docker inspect -f '{{.State.Health.Status}}' supervised
+docker ps --filter health=healthy
+docker rm -f supervised
+
+# Two services using a shared volume and a service_healthy dependency:
+docker compose -p dockair-demo -f examples/compose-dockair/compose.yaml up -d --wait
+docker compose -p dockair-demo -f examples/compose-dockair/compose.yaml exec reader cat /data/ready
+docker compose -p dockair-demo -f examples/compose-dockair/compose.yaml down -v
+```
+
+`no`, `on-failure[:max-retries]`, `always` and `unless-stopped` policies are supported. Manual stop or kill suppresses retries until an explicit start; `always` also resumes after the gateway restarts. Failed runs retry with increasing delays, capped at 60 seconds. Inspection reports restart state and count. `docker wait` waits through automatic retries for the final exit; foreground attachment follows a single run.
+
+Health checks support `CMD`, `CMD-SHELL`, intervals, timeouts, retry counts and startup grace. Image `HEALTHCHECK` defaults are inherited; `--no-healthcheck` disables them. Health status changes appear in inspection, `docker ps` and live events. An unhealthy check does not itself restart the container. Health history is bounded and resets when the gateway reconnects.
+
+The Compose example uses `network_mode: none`; services exchange files through a volume. Default Compose networking still requires service DNS and aliases. See the exact [Compose verification matrix](docs/COMPOSE.md) before adapting another stack.
 
 ## Shared volumes
 
@@ -126,9 +177,8 @@ Default tests use a fixture runtime and exercise the real Docker CLI when instal
 
 ## Next milestones
 
-1. Interactive attach/TTY and native event reconciliation after daemon restarts.
-2. Network aliases and service DNS, restart/health supervision, and a certified Compose matrix.
-3. BuildKit session proxying, archive transfer, Testcontainers and Dev Containers verification.
-4. Optional host inference integration, filesystem notifications and measured VM resource management.
+1. Drain HTTP connection tasks during shutdown; add network aliases and service DNS, then expand the verified Compose matrix beyond isolated-network workloads.
+2. BuildKit session proxying, archive transfer, Testcontainers and Dev Containers verification.
+3. Optional host inference integration, filesystem notifications and measured VM resource management.
 
 No claim of complete Docker compatibility, zero memory use, fixed boot latency or unbreakable sandboxing is made by this implementation.

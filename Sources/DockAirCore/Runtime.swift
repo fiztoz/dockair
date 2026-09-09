@@ -1,4 +1,5 @@
 import ContainerAPIClient
+import ContainerImagesServiceClient
 import ContainerPersistence
 import ContainerResource
 import ContainerXPC
@@ -12,6 +13,11 @@ import SystemPackage
 public protocol RuntimeProcess: Sendable {
     func wait() async throws -> Int32
     func kill() async throws
+    func resize(height: UInt16, width: UInt16) async throws
+}
+
+extension RuntimeProcess {
+    public func resize(height: UInt16, width: UInt16) async throws { throw unsupported("runtime terminal resizing") }
 }
 
 /// The Docker layer depends on this port; the production adapter uses Apple's XPC clients.
@@ -20,12 +26,17 @@ public protocol ContainerRuntime: Sendable {
     func containers() async throws -> [JSON]
     func container(_ name: String) async throws -> JSON
     func create(_ record: ContainerRecord, network: String) async throws
-    func start(_ name: String) async throws -> any RuntimeProcess
+    func start(_ name: String, stdin: FileHandle?) async throws -> any RuntimeProcess
+    func reconnect(_ name: String) async throws -> any RuntimeProcess
     func stop(_ name: String, seconds: Int32, signal: String?) async throws
     func kill(_ name: String, signal: String) async throws
     func delete(_ name: String, force: Bool) async throws
     func logs(_ name: String) async throws -> FileHandle
-    func execute(_ name: String, request: JSON, output: @escaping @Sendable (UInt8, Data) async throws -> Void)
+    func execute(
+        _ name: String, request: JSON, stdin: FileHandle?,
+        started: @escaping @Sendable (any RuntimeProcess) async -> Void,
+        output: @escaping @Sendable (UInt8, Data) async throws -> Void
+    )
         async throws -> Int32
     func images() async throws -> [JSON]
     func image(_ reference: String) async throws -> JSON
@@ -41,6 +52,10 @@ public protocol ContainerRuntime: Sendable {
 }
 
 extension ContainerRuntime {
+    public func reconnect(_ name: String) async throws -> any RuntimeProcess {
+        throw unsupported("runtime process reconnection")
+    }
+    public func start(_ name: String) async throws -> any RuntimeProcess { try await start(name, stdin: nil) }
     public func pull(_ reference: String, platform: String) async throws {
         try await pull(reference, platform: platform, progress: { _ in })
     }
@@ -90,7 +105,8 @@ public struct NativeRuntime: ContainerRuntime {
         if let explicitCommand, explicitCommand.isEmpty { throw invalid("no command specified") }
         let process = Flags.Process(
             cwd: q["WorkingDir"].optionalString, env: q["Env"].strings, envFile: [],
-            gid: nil, interactive: false, tty: false, uid: nil, ulimits: [], user: q["User"].optionalString)
+            gid: nil, interactive: q["OpenStdin"].bool, tty: q["Tty"].bool, uid: nil, ulimits: [],
+            user: q["User"].optionalString)
         var management = Flags.Management(
             arch: linuxVMArch(record.platform).arch, capAdd: h["CapAdd"].strings, capDrop: h["CapDrop"].strings,
             cidfile: "", detach: true,
@@ -129,10 +145,16 @@ public struct NativeRuntime: ContainerRuntime {
         try await client.create(configuration: native, kernel: kernel, initImage: initImage)
     }
 
-    public func start(_ name: String) async throws -> any RuntimeProcess {
-        let process = try await client.bootstrap(id: name, stdio: [nil, nil, nil])
+    public func start(_ name: String, stdin: FileHandle?) async throws -> any RuntimeProcess {
+        let process = try await client.bootstrap(id: name, stdio: xpcTransferStdio([stdin, nil, nil]))
         try await process.start()
-        return NativeProcess(containerID: name, process: process)
+        return NativeProcess(containerID: name, processID: process.id)
+    }
+    public func reconnect(_ name: String) async throws -> any RuntimeProcess {
+        guard try await client.get(id: name).status == .running else {
+            throw conflict("container is no longer running: \(name)")
+        }
+        return NativeProcess(containerID: name, processID: name)
     }
     public func stop(_ name: String, seconds: Int32, signal: String?) async throws {
         try await client.stop(id: name, opts: .init(timeoutInSeconds: seconds, signal: signal))
@@ -143,10 +165,16 @@ public struct NativeRuntime: ContainerRuntime {
         let handles = try await client.logs(id: name)
         guard let stdio = handles.first else { throw APIError(502, "runtime returned no log file") }
         for handle in handles.dropFirst() { try? handle.close() }
-        return stdio
+        // Upstream returns non-owning wrappers. Adopt the descriptor so a failed
+        // HTTP handshake also releases it before the stream closure can run.
+        return FileHandle(fileDescriptor: stdio.fileDescriptor, closeOnDealloc: true)
     }
 
-    public func execute(_ name: String, request: JSON, output: @escaping @Sendable (UInt8, Data) async throws -> Void)
+    public func execute(
+        _ name: String, request: JSON, stdin: FileHandle?,
+        started: @escaping @Sendable (any RuntimeProcess) async -> Void,
+        output: @escaping @Sendable (UInt8, Data) async throws -> Void
+    )
         async throws -> Int32
     {
         let snapshot = try await client.get(id: name)
@@ -161,6 +189,7 @@ public struct NativeRuntime: ContainerRuntime {
             executable: cmd[0], arguments: Array(cmd.dropFirst()), environment: env,
             workingDirectory: request["WorkingDir"].optionalString
                 ?? snapshot.configuration.initProcess.workingDirectory,
+            terminal: request["Tty"].bool,
             user: request["User"].optionalString.map { .raw(userString: $0) } ?? snapshot.configuration.initProcess.user
         )
         let stdout = Pipe()
@@ -173,12 +202,15 @@ public struct NativeRuntime: ContainerRuntime {
         }
         let process = try await client.createProcess(
             containerId: name, processId: newID(), configuration: configuration,
-            stdio: [nil, stdout.fileHandleForWriting, stderr.fileHandleForWriting])
+            stdio: xpcTransferStdio([
+                stdin, stdout.fileHandleForWriting, request["Tty"].bool ? nil : stderr.fileHandleForWriting,
+            ]))
         try stdout.fileHandleForWriting.close()
         try stderr.fileHandleForWriting.close()
         return try await withTaskCancellationHandler {
             try Task.checkCancellation()
             try await process.start()
+            await started(NativeProcess(containerID: name, processID: process.id))
             if Task.isCancelled {
                 try? await signalNativeProcess(container: name, process: process.id)
                 throw CancellationError()
@@ -219,7 +251,21 @@ public struct NativeRuntime: ContainerRuntime {
     }
     public func image(_ reference: String) async throws -> JSON {
         let image = try await ClientImage.get(reference: reference, containerSystemConfig: config)
-        return try JSON.encode(await image.toImageResource(containerSystemConfig: config))
+        let resource = try await image.toImageResource(containerSystemConfig: config)
+        var result = try JSON.encode(resource)
+        var variants = result["variants"].array
+        let contentStore = RemoteContentStoreClient()
+        for (index, variant) in resource.variants.enumerated() {
+            let manifest = try await image.manifest(for: variant.platform)
+            guard let content = try await contentStore.get(digest: manifest.config.digest) else {
+                throw APIError(502, "image configuration blob is missing")
+            }
+            // The upstream OCI type omits Docker extensions such as Healthcheck,
+            // Shell and Volumes. Keep the original config for Docker translation.
+            variants[index]["config"] = try content.decode() as JSON
+        }
+        result["variants"] = .array(variants)
+        return result
     }
     public func pull(
         _ reference: String, platform: String,
@@ -274,9 +320,57 @@ public struct NativeRuntime: ContainerRuntime {
 
 struct NativeProcess: RuntimeProcess {
     let containerID: String
-    let process: any ClientProcess
-    func wait() async throws -> Int32 { try await process.wait() }
-    func kill() async throws { try await signalNativeProcess(container: containerID, process: process.id) }
+    let processID: String
+    func wait() async throws -> Int32 {
+        // A dedicated connection lets shutdown cancel observation without killing
+        // the guest or closing another operation's XPC connection.
+        let client = XPCClient(service: "com.apple.container.apiserver")
+        return try await withTaskCancellationHandler {
+            try Task.checkCancellation()
+            let request = XPCMessage(route: .containerWait)
+            request.set(key: .id, value: containerID)
+            request.set(key: .processIdentifier, value: processID)
+            let response = try await client.send(request)
+            try Task.checkCancellation()
+            return Int32(response.int64(key: .exitCode))
+        } onCancel: {
+            client.close()
+        }
+    }
+    func kill() async throws { try await signalNativeProcess(container: containerID, process: processID) }
+    func resize(height: UInt16, width: UInt16) async throws {
+        let request = XPCMessage(route: .containerResize)
+        request.set(key: .id, value: containerID)
+        request.set(key: .processIdentifier, value: processID)
+        request.set(key: .width, value: UInt64(width))
+        request.set(key: .height, value: UInt64(height))
+        try await XPCClient(service: "com.apple.container.apiserver").send(request)
+    }
+}
+
+/// Apple Container 1.3.1's XPC serializer consumes descriptors with POSIX close,
+/// leaving FileHandle unaware. Transfer independent descriptors whose wrappers
+/// do not close on deallocation; the original owners retain valid handles.
+/// These copies must be passed directly to bootstrap/createProcess, which consume
+/// all three validated stdio entries before their first XPC suspension.
+func xpcTransferStdio(_ handles: [FileHandle?]) throws -> [FileHandle?] {
+    precondition(handles.count == 3)
+    var transferred: [FileHandle?] = []
+    do {
+        for handle in handles {
+            guard let handle else {
+                transferred.append(nil)
+                continue
+            }
+            let descriptor = fcntl(handle.fileDescriptor, F_DUPFD_CLOEXEC, 0)
+            guard descriptor >= 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
+            transferred.append(FileHandle(fileDescriptor: descriptor, closeOnDealloc: false))
+        }
+        return transferred
+    } catch {
+        for handle in transferred { try? handle?.close() }
+        throw error
+    }
 }
 
 /// Apple's 1.3.1 ClientProcess.kill encodes an integer, but ContainersHarness expects a string.

@@ -1,5 +1,61 @@
 # Swift verification record
 
+## 0.5.0: restart supervision, health checks and a Compose subset
+
+Verified on **2026-09-10** with Apple Container **1.3.1**, Docker CLI **29.8.0**, Docker Compose **5.5.1**, macOS **26.6.2** and Xcode Swift **6.3.3**. `make check DOCKAIR_TEST_RUNTIME=/usr/local/bin/container DOCKAIR_TEST_BUILD=1` passes strict formatting and **58 Swift tests**, including **five opt-in native suites** (53 default tests). The complete native-enabled run took approximately **24.0 seconds** with cached images, excluding compilation. `make build` succeeds; `bin/dockair --version` reports **0.5.0**.
+
+- The real Compose plugin starts the two-service [example](../examples/compose-dockair/README.md), waits for a `service_healthy` dependency, reads a shared file through a read-only volume, reports health, and preserves container IDs on repeated `up`. Stop/start and `down -v` pass; the latter leaves no test containers or volumes in its metadata.
+- A native `on-failure:2` container executes three runs. `docker wait` returns its final exit **7** and immediate inspection reports **`2 exited 7`**.
+- Explicit native health checks transition from unhealthy to healthy after creating a readiness file. Health filtering finds the container. A separate native probe with a **100ms** timeout cancels its long-running exec while the container remains running.
+- A real Dockerfile with `HEALTHCHECK` is built through the classic build API. Image inspection preserves its test command, the inherited check runs and recovers, and `--no-healthcheck` removes health state. The original native Dockerfile/entrypoint build test also passes.
+- New contract coverage validates restart and health options before resource creation, retry limits including failed native starts, backoff, manual stop/start, startup policy differences, ownership checks, pending retries during native teardown, inherited overrides and disabling checks, startup grace, bounded history/output, cancellation, health filtering/recovery and stale result rejection.
+- All previous native lifecycle, sandbox, terminal and SIGKILL/SIGTERM recovery checks pass alongside the new suite.
+
+Three integration details were corrected during verification. An isolated Docker config initially hid the installed Compose plugin; the harness now copies only plugin search directories, preserving credential isolation. The first health formatter emitted a time without its date, which Compose correctly rejected; a focused parsing regression now verifies full RFC 3339 timestamps. Under concurrent native testing, `docker rm` immediately after `docker wait` exposed Apple's delay between process exit and VM teardown. A deterministic fixture reproduces that ordering; unforced removal now waits up to five seconds for the same owned native run to stop and retains the runtime's unforced deletion check.
+
+A fixture with a future native start timestamp also exposed incorrect grace scheduling when `StartPeriod` is zero. Zero now explicitly disables grace, independent of clock skew; the original fixture case passes. Probe output remains within 4096 UTF-8 bytes even for binary input.
+
+The passing concurrent run emitted **two SwiftNIO shutdown diagnostics** about scheduling work after an event loop had shut down during the gateway recovery suite. They did not fail the tests. Draining HTTP connection tasks before event-loop shutdown remains a transport follow-up and should be addressed before upgrading SwiftNIO.
+
+Test containers, networks, Compose volume data and test image tags were cleaned up. Pulled base images and Apple's native builder cache remain. The Compose matrix is limited to `network_mode: none`; service DNS and aliases remain the next compatibility milestone. See [COMPOSE.md](COMPOSE.md) and [COMPATIBILITY.md](COMPATIBILITY.md).
+
+## 0.4.0: gateway restart recovery
+
+Verified on **2026-09-09** with Apple Container **1.3.1**, Docker CLI **29.8.0**, macOS **26.6.2** and Xcode Swift **6.3.3**. `make check DOCKAIR_TEST_RUNTIME=/usr/local/bin/container` passes strict formatting and **45 Swift tests**, including **four opt-in native suites** (41 default tests). The combined run completed in approximately **15.0 seconds** with cached images. `make build` succeeds and `bin/dockair --version` reports **0.4.0**. Dockerfile builds were not re-run for this update.
+
+- A separate gateway process starts a real interactive shell, is killed with **SIGKILL**, and restarts against its persisted data. The same native start survives; reattached stdin works and the guest terminal resizes to **43×113**.
+- A second, graceful **SIGTERM** shutdown preserves that shell again. After reattachment, `exit 29` is returned by `docker wait` and inspection; the terminal FIFO is removed.
+- A managed container started through Apple's CLI is discovered by periodic reconciliation. A native stop completes its Docker wait, and the Docker events subscriber receives both `start` and `die`.
+- A container that exits **31** while the gateway is absent remains explicitly unknown after startup (`ExitCode: -1`, wait `501`). Recovery does not fabricate a missed exit code.
+- Contract tests cover restored waits/resizing, one observer per run, stale completion rejection, native ownership mismatch, interrupted wait recovery, persistent FIFO descriptors, and rejection of missing/replaced/symlink input paths.
+- Existing native foreground, binary stdin/EOF, interactive run/exec, detach/reattach, lifecycle, networking, volume and sandbox cancellation tests pass alongside recovery.
+
+The native recovery test exposed a state transition mismatch: Apple's wait returned **29** while its snapshot still reported the VM as running during teardown. The saved result was correct, but Docker inspection temporarily showed `ExitCode: 0`. A confirmed exit now takes precedence for the matching start in Docker inspection, listing, info counts and wait conditions. The contract test deliberately holds the native snapshot in `running` after delivering an exit, and the native test verifies immediate inspection after `docker wait`.
+
+The first baseline run also exposed intermittent metadata-lock retention during concurrent process launches. A deterministic descriptor-duplication regression reproduced the same shared open-file-description lifetime as fork. `O_CLOEXEC` does not cover the interval before exec; Store now explicitly unlocks before closing. Both the new regression and the existing locking tests pass.
+
+Native suites removed their test containers and networks. Pulled images remain cached. Terminal recovery applies to TTY input created by 0.4.0 after a successfully saved start; ordinary stdin, older stdin pipes, exec recovery, native VM loss and historical event replay remain outside this contract. See [COMPATIBILITY.md](COMPATIBILITY.md).
+
+## 0.3.0: foreground runs and interactive terminals
+
+Verified on **2026-09-09** using macOS **26.6.2**, Xcode Swift **6.3.3**, Docker CLI **29.8.0**, and Apple Container **1.3.1**. `make check DOCKAIR_TEST_RUNTIME=/usr/local/bin/container` passes strict formatting and **all 39 Swift tests**, including the three opt-in native suites. The default suite contains 36 tests. The combined native-enabled run completed in approximately **13.0 seconds** with cached images. `make build` produces the optimized release binary, which reports **0.3.0**.
+
+- Foreground `docker run` drains output from short-lived containers and preserves exit code **23**. `docker logs` remains available after exit.
+- Piped `docker run -i` and `docker exec -i` transfer **128 KiB** of binary stdin through the native runtime, honor EOF, and drain output. Exec preserves exit code **7**.
+- Real controlling pseudo-terminals exercise `run -it`, shell input, initial sizing, resize to **37×111**, Ctrl-C, split Ctrl-P/Ctrl-Q detach, custom Ctrl-X/Ctrl-Y detach, reattach, and exit code **19**. `run -t` without stdin produces raw terminal output.
+- Interactive exec exercises shell input, resize to **41×109**, output, and exit code **17**, while the parent container remains running.
+- A socket-level test sends **1 MiB** of binary input, including bytes coalesced with the HTTP upgrade request, and verifies half-close handling and raw TTY versus Docker-framed ordinary output.
+- Default regressions cover split detach sequences, invalid dimensions, dimensions supplied during exec creation, closed stdin without SIGPIPE, and large short-lived foreground output.
+- Existing native Docker lifecycle, networking, volume, exec, sandbox deadline, and cancellation checks pass alongside terminal tests. Dockerfile builds were not re-run for this update; their earlier validation is recorded below.
+
+The first concurrent native run exposed a descriptor-ownership error: Apple's XPC file-handle serializer closes the supplied descriptor without invalidating the caller's `FileHandle`. Later cleanup could close a reused socket, causing an NIO `EBADF` crash. Native stdio now transfers duplicate descriptors with non-owning wrappers; a focused regression proves that the original descriptor remains valid. The native log descriptor receives an owning wrapper. A separate child-process regression reproduced a retained metadata lock; `daemon.lock` now uses `O_CLOEXEC`.
+
+The Ctrl-C harness waits for the guest child to signal readiness before interrupting it, avoiding a race with shell process startup. Docker 29.8.0 may return **1** when `docker attach` recognizes its detach keys locally; the test accepts that client behavior and verifies that the container stays running and accepts another attachment.
+
+The successful native suites removed their temporary containers and networks. The three stopped containers left by the initial crashed run were also removed. Pulled images remain cached.
+
+Container output uses Apple's persistent combined stdout/stderr log. Non-TTY exec preserves separate streams. Stdin attachment depends on the gateway that started the container, and restart reconciliation remains a compatibility limit. See [COMPATIBILITY.md](COMPATIBILITY.md).
+
 ## 0.2.2: lifecycle honesty and contract mismatches
 
 Verified on 2026-09-09. Strict formatting and **31 default Swift tests** pass (native suites remain opt-in and were not re-run).
@@ -61,7 +117,7 @@ Published ports rely on Apple's runtime helper and macOS local-network access. S
 
 ## Verification boundaries
 
-Private-registry credential forwarding, remote pushes, general Compose, Buildx, Testcontainers, Dev Containers, interactive terminals, memory ballooning, filesystem notification forwarding and GPU access were not certified. See [COMPATIBILITY.md](COMPATIBILITY.md) for the implemented contract and [IMPLEMENTATION.md](IMPLEMENTATION.md) for architecture.
+Private-registry credential forwarding, remote pushes, general Compose, Buildx, Testcontainers, Dev Containers, memory ballooning, filesystem notification forwarding and GPU access were not certified. See [COMPATIBILITY.md](COMPATIBILITY.md) for the implemented contract and [IMPLEMENTATION.md](IMPLEMENTATION.md) for architecture.
 
 ## Repeat
 

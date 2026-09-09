@@ -13,14 +13,14 @@ build:
 	mv -f bin/.dockair.new bin/dockair
 
 test:
-	$(SWIFT) test -j $(JOBS)
+	$(SWIFT) test -j $(JOBS) $(if $(FILTER),--filter "$(FILTER)")
 
 test-native:
 	./scripts/verify-native.sh
 
 check:
 	$(SWIFT) format lint --strict --recursive Sources Tests Package.swift
-	$(SWIFT) test -j $(JOBS)
+	$(SWIFT) test -j $(JOBS) $(if $(FILTER),--filter "$(FILTER)")
 
 format:
 	$(SWIFT) format format --in-place --recursive Sources Tests Package.swift

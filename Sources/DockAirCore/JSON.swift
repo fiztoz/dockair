@@ -176,8 +176,10 @@ func validateTypes(
 func nowString() -> String { Date().ISO8601Format() }
 func dateString(_ date: Date?) -> String { date?.ISO8601Format() ?? "0001-01-01T00:00:00Z" }
 func unixDate(_ value: String) -> Int64 {
+    Int64(parsedDate(value)?.timeIntervalSince1970 ?? 0)
+}
+func parsedDate(_ value: String) -> Date? {
     let formatter = ISO8601DateFormatter()
     formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-    let date = formatter.date(from: value) ?? ISO8601DateFormatter().date(from: value)
-    return Int64(date?.timeIntervalSince1970 ?? 0)
+    return formatter.date(from: value) ?? ISO8601DateFormatter().date(from: value)
 }

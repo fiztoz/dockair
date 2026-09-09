@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 
 @testable import DockAirCore
@@ -8,6 +9,27 @@ actor FixtureRuntime: ContainerRuntime {
     var listedImages: [JSON] = [fixtureImage]
     var pushed: [String] = []
     var lastRecord: ContainerRecord?
+    var logPath: String?
+    var heldProcess: ControlledProcess?
+    var reconnectCount = 0
+    var startCount = 0
+    var executionCount = 0
+    var healthCode: Int32 = 0
+    var healthOutput = Data()
+    var healthDelay: Duration = .zero
+    var cancelledExecutions = 0
+    var failStarts = false
+    var deleteRequiresStopped = false
+    func requireStoppedForDeletion() { deleteRequiresStopped = true }
+    func setStartFailure(_ value: Bool) { failStarts = value }
+    func probe(code: Int32, output: Data = Data(), delay: Duration = .zero) {
+        healthCode = code
+        healthOutput = output
+        healthDelay = delay
+    }
+    func holdProcess(_ process: ControlledProcess) { heldProcess = process }
+    func replaceSnapshot(_ name: String, with snapshot: JSON) { records[name] = snapshot }
+    func useLog(_ path: String) { logPath = path }
     func health() -> JSON { ["apiServerVersion": "1.3.1"] }
     func containers() -> [JSON] { Array(records.values) }
     func container(_ name: String) throws -> JSON {
@@ -21,20 +43,28 @@ actor FixtureRuntime: ContainerRuntime {
         records[record.runtimeName] = [
             "id": .string(record.runtimeName), "status": ["state": "stopped"],
             "configuration": [
+                "labels": ["io.dockair.id": .string(record.id)],
                 "initProcess": ["executable": "sleep", "arguments": ["300"], "environment": []],
                 "image": ["descriptor": ["digest": "sha256:fixture"]],
             ],
         ]
     }
-    func start(_ name: String) -> any RuntimeProcess {
+    func start(_ name: String, stdin: FileHandle? = nil) throws -> any RuntimeProcess {
+        if failStarts { throw APIError(502, "fixture start failure") }
+        startCount += 1
         if var record = records[name] {
             var status = record["status"]
             status["state"] = "running"
-            status["startedDate"] = .string(nowString())
+            status["startedDate"] = .string(Date().addingTimeInterval(Double(startCount)).ISO8601Format())
             record["status"] = status
             records[name] = record
         }
-        return FixtureProcess()
+        return heldProcess ?? FixtureProcess() as any RuntimeProcess
+    }
+    func reconnect(_ name: String) throws -> any RuntimeProcess {
+        guard records[name]?["status"]["state"].string == "running" else { throw conflict("not running") }
+        reconnectCount += 1
+        return heldProcess ?? FixtureProcess() as any RuntimeProcess
     }
     func stop(_ name: String, seconds: Int32, signal: String?) {
         if var record = records[name] {
@@ -49,11 +79,40 @@ actor FixtureRuntime: ContainerRuntime {
             throw conflict("container is not running")
         }
     }
-    func delete(_ name: String, force: Bool) { records.removeValue(forKey: name) }
-    func logs(_ name: String) throws -> FileHandle { throw unsupported("fixture logs") }
-    func execute(_ name: String, request: JSON, output: @escaping @Sendable (UInt8, Data) async throws -> Void)
+    func delete(_ name: String, force: Bool) throws {
+        if deleteRequiresStopped, !force, records[name]?["status"]["state"].string == "running" {
+            throw conflict("native VM is still running")
+        }
+        records.removeValue(forKey: name)
+    }
+    func logs(_ name: String) throws -> FileHandle {
+        guard let logPath else { throw unsupported("fixture logs") }
+        return try FileHandle(forReadingFrom: URL(fileURLWithPath: logPath))
+    }
+    func execute(
+        _ name: String, request: JSON, stdin: FileHandle?,
+        started: @escaping @Sendable (any RuntimeProcess) async -> Void,
+        output: @escaping @Sendable (UInt8, Data) async throws -> Void
+    )
         async throws -> Int32
-    { 0 }
+    {
+        guard request["Cmd"].strings == ["fixture-echo"], let stdin else {
+            executionCount += 1
+            let code = healthCode
+            await started(FixtureProcess())
+            try await output(1, healthOutput)
+            do { try await Task.sleep(for: healthDelay) } catch {
+                cancelledExecutions += 1
+                throw error
+            }
+            return code
+        }
+        let reader = FileHandle(fileDescriptor: dup(stdin.fileDescriptor), closeOnDealloc: true)
+        defer { try? reader.close() }
+        await started(FixtureProcess())
+        try await pump(reader) { try await output(1, $0) }
+        return 7
+    }
     func images() -> [JSON] { listedImages }
     func addImage(_ image: JSON) { listedImages.append(image) }
     func image(_ reference: String) -> JSON {
@@ -85,6 +144,24 @@ actor FixtureRuntime: ContainerRuntime {
 struct FixtureProcess: RuntimeProcess {
     func wait() async throws -> Int32 { 0 }
     func kill() async throws {}
+}
+actor ControlledProcess: RuntimeProcess {
+    private var code: Int32?
+    private var failed = false
+    var waitCount = 0
+    var sizes: [[UInt16]] = []
+    func finish(_ code: Int32) { self.code = code }
+    func fail() { failed = true }
+    func wait() async throws -> Int32 {
+        waitCount += 1
+        while code == nil {
+            if failed { throw APIError(502, "fixture wait interrupted") }
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        return code!
+    }
+    func kill() { code = 137 }
+    func resize(height: UInt16, width: UInt16) { sizes.append([height, width]) }
 }
 let fixtureImage: JSON = [
     "configuration": [

@@ -21,6 +21,7 @@ let package = Package(
             name: "DockAirCore",
             dependencies: [
                 .product(name: "ContainerAPIClient", package: "container"),
+                .product(name: "ContainerImagesService", package: "container"),
                 .product(name: "ContainerXPC", package: "container"),
                 .product(name: "TerminalProgress", package: "container"),
                 .product(name: "ContainerResource", package: "container"),

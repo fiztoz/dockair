@@ -2,7 +2,7 @@ import Foundation
 
 extension Gateway {
     func listContainers(_ request: Request) async throws -> Response {
-        let filters = try request.filters(["id", "name", "label", "status", "ancestor"])
+        let filters = try request.filters(["id", "name", "label", "status", "ancestor", "health"])
         let patterns: [NSRegularExpression]
         do { patterns = try (filters["name"] ?? []).map { try NSRegularExpression(pattern: $0) } } catch {
             throw invalid("invalid name filter")
@@ -12,8 +12,9 @@ extension Gateway {
         let snapshot = store.snapshot()
         let result: [JSON] = snapshot.containers.values.sorted { $0.id < $1.id }.compactMap { record in
             let native = byName[record.runtimeName]
-            let state = containerState(native)
-            guard request.flag("all") || state == "running",
+            let state = dockerContainerState(record, native)
+            guard request.flag("all") || ["running", "restarting"].contains(state),
+                matches(filters["health"], { (healthStates[record.id]?.status ?? "none") == $0 }),
                 matchesLabels(record.config["Labels"], filters["label"]),
                 matches(filters["id"], { record.id.hasPrefix($0) }), matches(filters["status"], { state == $0 }),
                 matches(
@@ -30,7 +31,7 @@ extension Gateway {
                         $0.firstMatch(in: name, range: NSRange(name.startIndex..., in: name)) != nil
                     })
             else { return nil }
-            return containerSummary(record, native, networks: snapshot.networks)
+            return containerSummary(record, native, networks: snapshot.networks, health: healthStates[record.id]?.json)
         }
         return try Response(json: .array(result))
     }
@@ -53,6 +54,7 @@ extension Gateway {
         let imageConfig = variant["config"]["config"]
         try mergeProcessDefaults(&config, image: imageConfig)
         mergeImageConfig(&config, image: imageConfig)
+        try mergeHealthcheck(&config, image: imageConfig)
         var volumes = config["Volumes"].object
         for target in imageConfig["Volumes"].object.keys { volumes[target] = [:] }
         config["Volumes"] = .object(volumes)
@@ -92,7 +94,6 @@ extension Gateway {
         if mounts.contains(where: { $0.type == "volume" }) {
             warnings.append("DockAir volumes use host directory shares; image content is not copied into new volumes.")
         }
-        if imageConfig["Healthcheck"] != .null { warnings.append("Image HEALTHCHECK is not executed by DockAir.") }
         var eventLabels = config["Labels"]
         eventLabels["name"] = .string(record.name)
         eventLabels["image"] = config["Image"]
@@ -103,44 +104,23 @@ extension Gateway {
     func lifecycle(_ request: Request, ref: String, action: String) async throws -> Response {
         let (record, native) = try await lookup(ref)
         let running = containerState(native) == "running"
-        if action == "start" && running || action == "stop" && !running { return Response(304) }
+        if action == "start" && running { return Response(304) }
         let timeout = request.value("t").isEmpty ? 10 : Int32(request.value("t"))
         guard let timeout, (0...3600).contains(timeout) else { throw invalid("stop timeout must be 0–3600 seconds") }
+        if action == "kill" && !running && !record.restartPending {
+            throw conflict("container is not running: \(record.name)")
+        }
+        if ["stop", "kill", "restart"].contains(action) { try setManualStop(record) }
+        if action == "stop" && !running { return Response(record.restartPending ? 204 : 304) }
         if action == "stop" || action == "restart" && running {
             try await runtime.stop(
                 record.runtimeName, seconds: timeout,
                 signal: request.value("signal").isEmpty ? nil : request.value("signal"))
         }
         if action == "start" || action == "restart" {
-            let runID = newID()
-            let process = try await runtime.start(record.runtimeName)
-            let started = try await runtime.container(record.runtimeName)["status"]["startedDate"].optionalString
-            var persistError: (any Error)?
-            do {
-                try store.update {
-                    $0.containers[record.id]?.runID = runID
-                    $0.containers[record.id]?.observedStart = started
-                    $0.containers[record.id]?.exitCode = nil
-                    $0.containers[record.id]?.finishedAt = nil
-                }
-            } catch { persistError = error }
-            observedExits.started(container: record.id, runID: runID)
-            monitors[record.id]?.cancel()
-            monitorRunIDs[record.id] = runID
-            monitors[record.id] = Task {
-                do {
-                    let code = try await process.wait()
-                    self.recordExit(record.id, runID: runID, started: started, code: code)
-                } catch {
-                    // A daemon/runtime restart can lose observation. Never invent an exit code.
-                }
-            }
-            if let persistError {
-                throw APIError(500, "container started but state could not be saved: \(persistError)")
-            }
+            try await startContainer(record)
         }
-        if action == "kill" {
-            guard running else { throw conflict("container is not running: \(record.name)") }
+        if action == "kill", running {
             try await runtime.kill(
                 record.runtimeName, signal: request.value("signal").isEmpty ? "KILL" : request.value("signal"))
         }
@@ -151,24 +131,31 @@ extension Gateway {
         return Response()
     }
 
-    private func recordExit(_ id: String, runID: String, started: String?, code: Int32) {
+    func recordExit(_ id: String, runID: String, started: String?, code: Int32) {
         guard monitorRunIDs[id] == runID else { return }
         observedExits.finish(runID, code: code)
         do {
             try store.update {
                 guard $0.containers[id] != nil else { return }
                 $0.containers[id]?.runID = runID
-                if $0.containers[id]?.observedStart == nil { $0.containers[id]?.observedStart = started }
+                $0.containers[id]?.observedStart = started
                 $0.containers[id]?.exitCode = code
                 $0.containers[id]?.finishedAt = nowString()
+                $0.containers[id]?.terminalID = nil
+                if let record = $0.containers[id] {
+                    $0.containers[id]?.restartPending = restartAfterExit(record, code: code)
+                }
             }
-            var labels = store.snapshot().containers[id]?.config["Labels"] ?? [:]
-            labels["exitCode"] = .string(String(code))
-            if let name = store.snapshot().containers[id]?.name { labels["name"] = .string(name) }
-            emit("container", "die", id, labels: labels)
         } catch { FileHandle.standardError.write(Data("DockAir: cannot persist exit status: \(error)\n".utf8)) }
+        healthTasks.removeValue(forKey: id)?.cancel()
+        if let record = store.snapshot().containers[id], record.restartPending { scheduleRestart(record) }
+        var labels = store.snapshot().containers[id]?.config["Labels"] ?? [:]
+        labels["exitCode"] = .string(String(code))
+        if let name = store.snapshot().containers[id]?.name { labels["name"] = .string(name) }
+        emit("container", "die", id, labels: labels)
         monitors.removeValue(forKey: id)
         monitorRunIDs.removeValue(forKey: id)
+        monitorStarts.removeValue(forKey: id)
     }
 
     func waitContainer(_ request: Request, ref: String) async throws -> Response {
@@ -177,8 +164,13 @@ extension Gateway {
             throw unsupported("wait condition " + request.value("condition"))
         }
         let (record, native) = try await lookup(ref)
-        let state = containerState(native)
-        let running = state == "running"
+        let state = dockerContainerState(record, native)
+        let running = ["running", "restarting"].contains(state)
+        if state == "running", let started = native?["status"]["startedDate"].optionalString,
+            monitorStarts[record.id] != started && record.observedStart != started
+        {
+            throw APIError(503, "native run changed; waiting for reconciliation")
+        }
         if !nextExit && state == "created" { return try Response(json: ["StatusCode": 0]) }
         if !nextExit, state == "exited", let code = record.exitCode,
             record.observedStart == native?["status"]["startedDate"].optionalString
@@ -195,17 +187,24 @@ extension Gateway {
         }
         let store = store
         let observations = observedExits
-        let initialRun = record.runID
+        let initialRun = observedExits.runID(container: record.id) ?? record.runID
         return Response(contentType: "application/json") { output in
-            var target = nextExit && !running ? nil : initialRun
+            var target = nextExit && state != "running" ? nil : initialRun
             while true {
                 try Task.checkCancellation()
                 let current = try store.container(record.id)
                 let live = observations.runID(container: record.id)
                 if target == nil, let live, live != initialRun { target = live }
                 if target == nil, current.runID != initialRun { target = current.runID }
-                if let target, let live, live != target { throw conflict("container restarted while waiting") }
+                if !nextExit {
+                    if current.restartPending {
+                        try await Task.sleep(for: .milliseconds(50))
+                        continue
+                    }
+                    if let live, live != target { target = live }
+                }
                 if let target {
+                    if let failure = observations.failure(target) { throw APIError(503, failure) }
                     if let code = observations.code(target) {
                         try await output.json(["StatusCode": .integer(Int64(code))])
                         return
@@ -223,17 +222,49 @@ extension Gateway {
     func deleteContainer(_ request: Request, ref: String) async throws -> Response {
         if request.flag("link") { throw unsupported("container links") }
         let record = try store.container(ref)
+        if !request.flag("force") {
+            if record.restartPending { throw conflict("container is restarting; use force to remove it") }
+            if record.exitCode != nil, record.observedStart != nil { try await awaitNativeTeardown(record) }
+        }
         do { try await runtime.delete(record.runtimeName, force: request.flag("force")) } catch {
             if runtimeError(error).status != 404 { throw error }
         }
         try store.update { $0.containers.removeValue(forKey: record.id) }
+        if let console = consoles.removeValue(forKey: record.id) { await console.finish() }
         monitors.removeValue(forKey: record.id)?.cancel()
+        healthTasks.removeValue(forKey: record.id)?.cancel()
+        healthStates.removeValue(forKey: record.id)
+        restartDeadlines.removeValue(forKey: record.id)
+        restartBackoff.removeValue(forKey: record.id)
         monitorRunIDs.removeValue(forKey: record.id)
+        monitorStarts.removeValue(forKey: record.id)
         observedExits.remove(container: record.id)
+        ConsoleInput.remove(directory: store.directory, id: record.terminalID)
         if request.flag("v") { for mount in record.mounts where mount.anonymous { try store.removeVolume(mount.name) } }
         var eventLabels = record.config["Labels"]
         eventLabels["name"] = .string(record.name)
         emit("container", "destroy", record.id, labels: eventLabels)
         return Response()
+    }
+
+    private func awaitNativeTeardown(_ record: ContainerRecord) async throws {
+        let deadline = ContinuousClock.now.advanced(by: .seconds(5))
+        while true {
+            let native: JSON
+            do { native = try await runtime.container(record.runtimeName) } catch {
+                if runtimeError(error).status == 404 { return }
+                throw error
+            }
+            guard native["configuration"]["labels"]["io.dockair.id"].string == record.id,
+                native["status"]["startedDate"].optionalString == record.observedStart
+            else {
+                throw conflict("native container changed while waiting for teardown")
+            }
+            if containerState(native) != "running" { return }
+            guard !closing, ContinuousClock.now < deadline else {
+                throw APIError(503, "native VM teardown is still in progress; retry removal")
+            }
+            try await Task.sleep(for: .milliseconds(25))
+        }
     }
 }

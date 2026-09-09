@@ -1,0 +1,37 @@
+# Compose verification matrix
+
+Verified on 2026-09-10 with DockAir **0.5.0**, Docker CLI **29.8.0**, Compose **5.5.1** and Apple Container **1.3.1**. DockAir targets a defined Compose subset. The example at [examples/compose-dockair](../examples/compose-dockair/README.md) has two Alpine services, a shared named volume and a health dependency. Both services use `network_mode: none`; their communication is through files.
+
+## Tested lifecycle
+
+The opt-in `nativeSupervisionAndCompose` test uses the actual Docker CLI and Compose plugin against a private DockAir socket and the active Apple Container service. Each run uses unique project/container/image names and removes its test resources.
+
+| Workflow | Coverage |
+| --- | --- |
+| `compose up -d --wait` | Creates a named volume and both services; starts the reader after the worker becomes healthy |
+| `depends_on: condition: service_healthy` | Receives valid Docker health status and timestamped probe history |
+| `compose ps --format json` | Reports running services and health |
+| `compose exec -T` | Reads the writer's file through the reader's read-only volume attachment |
+| Repeated `compose up -d --wait` | Keeps the existing container IDs |
+| `compose stop`, then `compose start --wait` | Stops and starts existing containers with renewed health observation |
+| `compose down -v` | Removes both containers and the shared volume |
+| Resource settings | Whole vCPUs and explicit memory limits |
+| Restart policy | Example accepts `unless-stopped`; separate native coverage exercises `on-failure:2` through the final exit |
+
+## Outside this matrix
+
+Default Compose networks and service aliases are still rejected. Apple's pinned attachment API exposes one hostname, and its native DNS lookup does not provide a network-scoped alias registry. Supporting this needs a separate DNS design and tests for isolation, duplicate aliases, lifecycle updates and recovery.
+
+Multiple networks, dynamic port allocation, network connect/disconnect, Docker Buildx sessions, `docker update`, `compose watch`, Swarm deployment options and arbitrary existing Compose stacks are not certified by these tests. The Opossum example is a separate native integration.
+
+## Reproduce
+
+```sh
+make check DOCKAIR_TEST_RUNTIME=/usr/local/bin/container
+
+# Focused Compose + supervision run, also testing inherited image HEALTHCHECK:
+make check FILTER=nativeSupervisionAndCompose \
+  DOCKAIR_TEST_RUNTIME=/usr/local/bin/container DOCKAIR_TEST_BUILD=1
+```
+
+Use the path to the installed Apple `container` binary. The Apple service must already be running. The Compose test keeps registry credentials isolated while retaining the user's installed CLI plugin directories. See the exact tested versions and results in [VERIFICATION.md](VERIFICATION.md).
