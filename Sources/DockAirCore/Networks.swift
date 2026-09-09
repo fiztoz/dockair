@@ -72,8 +72,9 @@ extension Gateway {
         }
         var subnet = ""
         for entry in ipam["Config"].array {
-            try checkFields(entry, allowed: ["Subnet"])
-            try validateTypes(entry, strings: ["Subnet"])
+            try checkFields(entry, allowed: ["Subnet", "Gateway", "IPRange"])
+            try validateTypes(entry, strings: ["Subnet", "Gateway", "IPRange"])
+            if !entry["IPRange"].isEmpty { throw unsupported("custom IPAM ranges") }
             subnet = entry["Subnet"].string
         }
         if store.snapshot().networks.values.contains(where: { $0["Name"].string.lowercased() == name.lowercased() }) {
@@ -112,6 +113,13 @@ extension Gateway {
         }
         if request.method == "DELETE" {
             guard name != "default", let record else { throw conflict("the default bridge cannot be removed") }
+            let id = record["ID"].string
+            if store.snapshot().containers.values.contains(where: {
+                let nets = containerNetworkNames($0)
+                return nets.contains(name) || nets.contains(id)
+            }) {
+                throw conflict("network \(name) is in use")
+            }
             do { try await runtime.deleteNetwork(name) } catch { if runtimeError(error).status != 404 { throw error } }
             try store.update { $0.networks.removeValue(forKey: record["ID"].string) }
             emit("network", "destroy", record["ID"].string, labels: record["Labels"])

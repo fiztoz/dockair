@@ -165,7 +165,10 @@ public final class Store: Sendable {
     public func container(_ reference: String) throws -> ContainerRecord {
         let ref = reference.hasPrefix("/") ? String(reference.dropFirst()) : reference
         let records = snapshot().containers
-        if let exact = records[ref] ?? records.values.first(where: { $0.name == ref }) { return exact }
+        if let exact = records[ref] { return exact }
+        let names = records.values.filter { $0.name.lowercased() == ref.lowercased() }
+        if names.count == 1 { return names[0] }
+        if names.count > 1 { throw conflict("ambiguous container name: \(ref)") }
         let matches = ref.count >= 4 ? records.values.filter { $0.id.hasPrefix(ref) } : []
         if matches.count == 1 { return matches[0] }
         if matches.count > 1 { throw conflict("ambiguous container ID: \(ref)") }
@@ -174,17 +177,60 @@ public final class Store: Sendable {
 }
 
 /// Unlike actor isolation alone, this gate serializes a transaction across awaits.
-actor MutationGate {
-    private var held = false
-    private var waiters: [CheckedContinuation<Void, Never>] = []
+/// `release` is synchronous so `Gateway.handle` can use `defer`.
+final class MutationGate: Sendable {
+    private struct State {
+        var held = false
+        var waiters: [CheckedContinuation<Void, Never>] = []
+    }
+    private let state = Mutex(State())
+
     func acquire() async {
-        if !held {
-            held = true
-            return
+        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+            let granted = state.withLock { current -> Bool in
+                if current.held {
+                    current.waiters.append(continuation)
+                    return false
+                }
+                current.held = true
+                return true
+            }
+            if granted { continuation.resume() }
         }
-        await withCheckedContinuation { waiters.append($0) }
     }
     func release() {
-        if waiters.isEmpty { held = false } else { waiters.removeFirst().resume() }
+        let next = state.withLock { current -> CheckedContinuation<Void, Never>? in
+            if current.waiters.isEmpty {
+                current.held = false
+                return nil
+            }
+            return current.waiters.removeFirst()
+        }
+        next?.resume()
+    }
+}
+
+/// In-memory start/exit observations so waiters do not spin if `state.json` cannot be written.
+final class ExitObservations: Sendable {
+    private struct State {
+        var runByContainer: [String: String] = [:]
+        var finished: [String: Int32] = [:]
+    }
+    private let state = Mutex(State())
+
+    func started(container: String, runID: String) {
+        state.withLock { $0.runByContainer[container] = runID }
+    }
+    func finish(_ runID: String, code: Int32) {
+        state.withLock { $0.finished[runID] = code }
+    }
+    func runID(container: String) -> String? { state.withLock { $0.runByContainer[container] } }
+    func code(_ runID: String) -> Int32? { state.withLock { $0.finished[runID] } }
+    func remove(container: String) {
+        state.withLock {
+            if let runID = $0.runByContainer.removeValue(forKey: container) {
+                $0.finished.removeValue(forKey: runID)
+            }
+        }
     }
 }

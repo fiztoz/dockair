@@ -1,5 +1,11 @@
 # Swift verification record
 
+## 0.2.2: lifecycle honesty and contract mismatches
+
+Verified on 2026-09-09. Strict formatting and **31 default Swift tests** pass (native suites remain opt-in and were not re-run).
+
+Start registers an exit monitor even if `state.json` cannot be written. `/wait` reads an in-memory completion table so a persist failure cannot hang. Store records whose native VM is gone list and inspect as `dead`. `GET /info` reports a real image count. Image `dangling` filters untagged digest names. Push `?tag=` replaces the tag instead of appending it. Kill of a stopped container is `409`. Network delete refuses in-use networks. Invalid container name-filter regex is `400`. `linux/amd64` enables Rosetta. Mutation-gate release is deferred; build extraction and log tailing no longer pin the Gateway actor.
+
 ## 0.2.1: terminal-originated runs and pull progress
 
 Verified on 2026-09-08 with Docker 29.8.0 and Apple Container 1.3.1. Strict formatting and **22 default Swift tests** pass; this update adds three regression tests.

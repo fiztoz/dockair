@@ -121,6 +121,19 @@ func checkReference(_ ref: String) throws {
         throw invalid("invalid image reference")
     }
 }
+func imageRepository(_ reference: String) -> String {
+    let trimmed =
+        reference.split(separator: "@", maxSplits: 1, omittingEmptySubsequences: false).first.map(String.init)
+        ?? reference
+    guard let colon = trimmed.lastIndex(of: ":") else { return trimmed }
+    let suffix = trimmed[trimmed.index(after: colon)...]
+    if suffix.contains("/") { return trimmed }
+    return String(trimmed[..<colon])
+}
+func imageIsDangling(_ image: JSON) -> Bool {
+    let name = image["configuration"]["name"].string
+    return name.isEmpty || name.contains("<none>") || name.hasPrefix("sha256:")
+}
 func checkFields(_ json: JSON, allowed: Set<String>) throws {
     guard case .object = json else {
         if json == .null { return }

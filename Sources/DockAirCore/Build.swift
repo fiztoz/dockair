@@ -42,7 +42,8 @@ extension Gateway {
         let directory = store.directory + "/builds/context-" + newID()
         try privateDirectory(directory)
         do {
-            try extractBuild(request.body, to: directory)
+            let body = request.body
+            try await Task.detached { try extractBuild(body, to: directory) }.value
             let file = directory + "/" + clean
             var info = stat()
             guard lstat(file, &info) == 0, info.st_mode & S_IFMT == S_IFREG else {

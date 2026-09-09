@@ -5,7 +5,7 @@ extension Gateway {
     func listImages(_ request: Request) async throws -> Response {
         let filters = try request.filters(["reference", "label", "dangling"])
         let images = try await runtime.images().filter { image in
-            matches(filters["dangling"], { ["0", "false"].contains($0) })
+            matches(filters["dangling"], { ["1", "true"].contains($0) == imageIsDangling(image) })
                 && matches(filters["reference"], { fnmatch($0, image["configuration"]["name"].string, 0) == 0 })
                 && matchesLabels((imageVariant(image) ?? .null)["config"]["config"]["Labels"], filters["label"])
         }
@@ -87,7 +87,8 @@ extension Gateway {
             return try Response(json: [["Untagged": .string(ref)]])
         case "POST push":
             try checkRegistryAuth(request)
-            let reference = ref + (request.value("tag").isEmpty ? "" : ":" + request.value("tag"))
+            let tag = request.value("tag")
+            let reference = tag.isEmpty ? ref : imageRepository(ref) + ":" + tag
             let runtime = runtime
             try checkReference(reference)
             return Response(contentType: "application/json") { output in

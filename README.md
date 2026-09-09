@@ -2,7 +2,7 @@
 
 A working Docker Engine API gateway for **Apple Container 1.3.x** on Apple Silicon. DockAir exposes a private Unix socket, translates supported Docker operations through Apple’s public Swift/XPC clients, and brokers named volumes as shared host directories.
 
-This repository started as [research](docs/README.md). Version **0.2.1** implements the compatibility foundation and volume broker. The research's full Docker/Compose/Buildx parity, GPU proxy, guest filesystem agent and memory ballooning remain roadmap items. The [compatibility contract](docs/COMPATIBILITY.md) is the source of truth for shipped behavior.
+This repository started as [research](docs/README.md). Version **0.2.2** implements the compatibility foundation and volume broker. The research's full Docker/Compose/Buildx parity, GPU proxy, guest filesystem agent and memory ballooning remain roadmap items. The [compatibility contract](docs/COMPATIBILITY.md) is the source of truth for shipped behavior.
 
 ## Quick start
 
@@ -57,7 +57,7 @@ DockAir’s executable, gateway, runtime adapter and tests are Swift. SwiftNIO s
 | `dockair build [native flags] .` | Use all build features supported by the native CLI |
 | `dockair sandbox [flags] script.py` | Execute Python in a disposable VM with networking disabled |
 
-Use `--data-dir`, `--socket` and `--container-bin` with gateway commands. The environment equivalents are `DOCKAIR_HOME`, `DOCKAIR_SOCKET` and `DOCKAIR_CONTAINER`. Defaults are `~/.dockair`, `~/.dockair/docker.sock` and `container` from `PATH`. A custom socket needs a private parent directory and a path under 104 bytes on macOS. `dockair build` takes native build flags; select its runtime with `DOCKAIR_CONTAINER`.
+Use `--data-dir`, `--socket` and `--container-bin` with gateway commands. The environment equivalents are `DOCKAIR_HOME`, `DOCKAIR_SOCKET` and `DOCKAIR_CONTAINER`. Defaults are `~/.dockair`, `~/.dockair/docker.sock` and `container` from `PATH`. A custom socket needs a private parent directory and a path under 103 bytes on macOS. `dockair build` takes native build flags; select its runtime with `DOCKAIR_CONTAINER`.
 
 `docker pull` displays live aggregate download bytes and completed-blob counts from Apple's image service. Docker renders a progress bar in a terminal; redirected output contains progress lines. Already cached images can finish quickly. Detached runs accept the terminal dimensions sent by Docker even when TTY allocation is disabled.
 

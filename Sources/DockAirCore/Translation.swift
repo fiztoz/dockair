@@ -95,6 +95,27 @@ func validateCreate(_ q: JSON) throws {
     }
 }
 
+func mergeImageConfig(_ config: inout JSON, image: JSON) {
+    if config["ExposedPorts"].isEmpty, !image["ExposedPorts"].isEmpty {
+        config["ExposedPorts"] = image["ExposedPorts"]
+    }
+    if config["WorkingDir"].isEmpty, !image["WorkingDir"].isEmpty { config["WorkingDir"] = image["WorkingDir"] }
+    if config["User"].isEmpty, !image["User"].isEmpty { config["User"] = image["User"] }
+    if !image["Env"].isEmpty {
+        var env: [String: String] = [:]
+        for entry in image["Env"].strings + config["Env"].strings {
+            let parts = entry.split(separator: "=", maxSplits: 1, omittingEmptySubsequences: false)
+            if parts.count == 2 { env[String(parts[0])] = String(parts[1]) }
+        }
+        config["Env"] = .strings(env.sorted { $0.key < $1.key }.map { "\($0.key)=\($0.value)" })
+    }
+    if !image["Labels"].isEmpty {
+        var labels = image["Labels"].stringMap
+        for (key, value) in config["Labels"].stringMap { labels[key] = value }
+        config["Labels"] = .strings(labels)
+    }
+}
+
 /// Docker distinguishes an omitted entrypoint, an empty array, and the explicit [""] reset.
 func mergeProcessDefaults(_ config: inout JSON, image: JSON) throws {
     var entrypoint = config["Entrypoint"].strings
@@ -161,6 +182,30 @@ func containerState(_ native: JSON) -> String {
     default: "created"
     }
 }
+func containerState(_ native: JSON?) -> String { native.map(containerState) ?? "dead" }
+
+func containerNetworkNames(_ record: ContainerRecord) -> Set<String> {
+    var names: Set<String> = []
+    let mode = record.config["HostConfig"]["NetworkMode"].string
+    if !mode.isEmpty { names.insert(["bridge", "default"].contains(mode) ? "default" : mode) }
+    for name in record.config["NetworkingConfig"]["EndpointsConfig"].object.keys {
+        names.insert(["bridge", "default"].contains(name) ? "default" : name)
+    }
+    if names.isEmpty { names.insert("default") }
+    return names
+}
+
+func processFields(_ record: ContainerRecord, _ native: JSON?) -> (executable: JSON, arguments: JSON, environment: JSON)
+{
+    if let process = native?["configuration"]["initProcess"], process["executable"] != .null {
+        return (process["executable"], process["arguments"], process["environment"])
+    }
+    let argv = record.config["Entrypoint"].strings + record.config["Cmd"].strings
+    return (
+        .string(argv.first ?? ""), .strings(Array(argv.dropFirst())),
+        record.config["Env"].isEmpty ? [] : record.config["Env"]
+    )
+}
 func dockerPorts(_ record: ContainerRecord) -> (JSON, JSON) {
     var bindings: [String: JSON] = record.config["ExposedPorts"].object.mapValues { _ in .null }
     bindings.merge(record.config["HostConfig"]["PortBindings"].object, uniquingKeysWith: { _, new in new })
@@ -179,11 +224,11 @@ func dockerPorts(_ record: ContainerRecord) -> (JSON, JSON) {
     return (.array(ports), .object(bindings))
 }
 
-func networkSettings(_ record: ContainerRecord, _ native: JSON, networks: [String: JSON]) -> JSON {
+func networkSettings(_ record: ContainerRecord, _ native: JSON?, networks: [String: JSON]) -> JSON {
     var connections: [String: JSON] = [:]
     var address = ""
     var gateway = ""
-    for attachment in native["status"]["networks"].array {
+    for attachment in native?["status"]["networks"].array ?? [] {
         var name = attachment["network"].string
         var id = name
         if name == "default" {
@@ -207,43 +252,57 @@ func networkSettings(_ record: ContainerRecord, _ native: JSON, networks: [Strin
     ]
 }
 
-func containerSummary(_ record: ContainerRecord, _ native: JSON, networks: [String: JSON]) -> JSON {
+func containerSummary(_ record: ContainerRecord, _ native: JSON?, networks: [String: JSON]) -> JSON {
     let state = containerState(native)
-    let process = native["configuration"]["initProcess"]
-    let status = state == "running" ? "Up" : state == "exited" ? "Exited" : "Created"
+    let process = processFields(record, native)
+    let status =
+        state == "running" ? "Up" : state == "exited" ? "Exited" : state == "dead" ? "Dead" : "Created"
+    let mode = record.config["HostConfig"]["NetworkMode"].string
     return [
         "Id": .string(record.id), "Names": [.string("/" + record.name)], "Image": record.config["Image"],
-        "ImageID": native["configuration"]["image"]["descriptor"]["digest"],
-        "Command": .string(([process["executable"].string] + process["arguments"].strings).joined(separator: " ")),
+        "ImageID": native?["configuration"]["image"]["descriptor"]["digest"] ?? "",
+        "Command": .string(([process.executable.string] + process.arguments.strings).joined(separator: " ")),
         "Created": .integer(unixDate(record.created)), "State": .string(state), "Status": .string(status),
         "Labels": record.config["Labels"].isEmpty ? [:] : record.config["Labels"], "Ports": dockerPorts(record).0,
         "Mounts": .array(record.mounts.map(\.docker)),
-        "HostConfig": ["NetworkMode": record.config["HostConfig"]["NetworkMode"]],
+        "HostConfig": ["NetworkMode": .string(mode.isEmpty ? "bridge" : mode)],
         "NetworkSettings": networkSettings(record, native, networks: networks),
     ]
 }
 
-func containerInspect(_ record: ContainerRecord, _ native: JSON, networks: [String: JSON]) -> JSON {
+func containerInspect(_ record: ContainerRecord, _ native: JSON?, networks: [String: JSON]) -> JSON {
     let state = containerState(native)
-    let process = native["configuration"]["initProcess"]
+    let process = processFields(record, native)
     var config = record.config
-    config["Env"] = process["environment"]
-    let observed = record.observedStart == native["status"]["startedDate"].optionalString
+    config["Env"] = process.environment
+    var host = config["HostConfig"]
+    if host["NetworkMode"].string.isEmpty { host["NetworkMode"] = "bridge" }
+    config["HostConfig"] = host
+    let observed = native == nil || record.observedStart == native?["status"]["startedDate"].optionalString
     let exit = observed ? record.exitCode : nil
     let code: Int64 = state == "running" || state == "created" ? 0 : Int64(exit ?? -1)
-    let error = state == "exited" && exit == nil ? "Exit status was not observed by this DockAir daemon." : ""
+    let error: String
+    if native == nil {
+        error = "Native container is missing; remove this container to reconcile DockAir metadata."
+    } else if state == "exited" && exit == nil {
+        error = "Exit status was not observed by this DockAir daemon."
+    } else {
+        error = ""
+    }
     return [
         "Id": .string(record.id), "Name": .string("/" + record.name), "Created": .string(record.created),
-        "Path": process["executable"], "Args": process["arguments"],
-        "Image": native["configuration"]["image"]["descriptor"]["digest"],
+        "Path": process.executable, "Args": process.arguments,
+        "Image": native?["configuration"]["image"]["descriptor"]["digest"] ?? record.config["Image"],
         "Platform": "linux", "Driver": "apple-container", "RestartCount": 0,
         "Mounts": .array(record.mounts.map(\.docker)),
         "Config": config, "HostConfig": config["HostConfig"],
         "NetworkSettings": networkSettings(record, native, networks: networks),
         "State": [
             "Status": .string(state), "Running": .bool(state == "running"), "Paused": false, "Restarting": false,
-            "OOMKilled": false, "Dead": false, "Pid": 0, "ExitCode": .integer(code), "Error": .string(error),
-            "StartedAt": .string(native["status"]["startedDate"].optionalString ?? "0001-01-01T00:00:00Z"),
+            "OOMKilled": false, "Dead": .bool(state == "dead"), "Pid": 0, "ExitCode": .integer(code),
+            "Error": .string(error),
+            "StartedAt": .string(
+                native?["status"]["startedDate"].optionalString ?? record.observedStart ?? "0001-01-01T00:00:00Z"),
             "FinishedAt": .string(observed ? record.finishedAt ?? "0001-01-01T00:00:00Z" : "0001-01-01T00:00:00Z"),
         ],
     ]

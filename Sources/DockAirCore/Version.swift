@@ -1,2 +1,2 @@
-public let dockAirVersion = "0.2.1"
+public let dockAirVersion = "0.2.2"
 public let dockerAPIVersion = "1.45"

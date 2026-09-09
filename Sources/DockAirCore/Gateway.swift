@@ -5,8 +5,10 @@ public actor Gateway {
     let runtime: any ContainerRuntime
     let buildRunner: ProcessRunner
     private let mutations = MutationGate()
+    let observedExits = ExitObservations()
     var execs: [String: ExecSession] = [:]
     var monitors: [String: Task<Void, Never>] = [:]
+    var monitorRunIDs: [String: String] = [:]
     var subscribers: [String: AsyncStream<JSON>.Continuation] = [:]
     var shutdown: (@Sendable () async -> Void)?
 
@@ -19,13 +21,11 @@ public actor Gateway {
     public func handle(_ request: Request) async -> Response {
         let mutation = request.method == "POST" || request.method == "DELETE"
         if mutation { await mutations.acquire() }
-        let response: Response
-        do { response = try await route(request) } catch {
+        defer { if mutation { mutations.release() } }
+        do { return try await route(request) } catch {
             let error = runtimeError(error)
-            response = (try? Response(error.status, json: ["message": .string(error.message)])) ?? Response(500)
+            return (try? Response(error.status, json: ["message": .string(error.message)])) ?? Response(500)
         }
-        if mutation { await mutations.release() }
-        return response
     }
 
     private func route(_ request: Request) async throws -> Response {
@@ -98,7 +98,8 @@ public actor Gateway {
                 switch request.method + " " + parts[2] {
                 case "GET json":
                     let (record, native) = try await lookup(parts[1])
-                    return try Response(json: containerInspect(record, native, networks: store.snapshot().networks))
+                    return try Response(
+                        json: containerInspect(record, native, networks: store.snapshot().networks))
                 case "POST start", "POST stop", "POST restart", "POST kill":
                     return try await lifecycle(request, ref: parts[1], action: parts[2])
                 case "GET logs": return try await logs(request, ref: parts[1])
@@ -129,18 +130,25 @@ public actor Gateway {
         throw unsupported(request.method + " " + path)
     }
 
-    func lookup(_ ref: String) async throws -> (ContainerRecord, JSON) {
+    func lookup(_ ref: String) async throws -> (ContainerRecord, JSON?) {
         let record = try store.container(ref)
-        return (record, try await runtime.container(record.runtimeName))
+        do { return (record, try await runtime.container(record.runtimeName)) } catch {
+            if runtimeError(error).status == 404 { return (record, nil) }
+            throw error
+        }
     }
     private func info() async throws -> Response {
-        let owned = Set(store.snapshot().containers.values.map(\.runtimeName))
-        let containers = try await runtime.containers().filter { owned.contains($0["id"].string) }
-        let running = containers.filter { $0["status"]["state"].string == "running" }.count
+        let snapshot = store.snapshot()
+        let native = Dictionary(
+            (try await runtime.containers()).map { ($0["id"].string, $0) }, uniquingKeysWith: { _, new in new })
+        let containers = snapshot.containers.values.map { native[$0.runtimeName] }
+        let running = containers.filter { containerState($0) == "running" }.count
+        let images = try await runtime.images()
         return try Response(json: [
             "ID": "dockair", "Name": "dockair", "ServerVersion": .string(dockAirVersion),
-            "Containers": .integer(Int64(containers.count)), "ContainersRunning": .integer(Int64(running)),
-            "ContainersStopped": .integer(Int64(containers.count - running)), "ContainersPaused": 0, "Images": 0,
+            "Containers": .integer(Int64(snapshot.containers.count)), "ContainersRunning": .integer(Int64(running)),
+            "ContainersStopped": .integer(Int64(snapshot.containers.count - running)), "ContainersPaused": 0,
+            "Images": .integer(Int64(images.count)),
             "Driver": "apple-container", "DockerRootDir": .string(store.directory), "LoggingDriver": "apple-container",
             "OperatingSystem": "DockAir on macOS", "OSType": "linux", "Architecture": "aarch64",
             "NCPU": .integer(Int64(ProcessInfo.processInfo.processorCount)),

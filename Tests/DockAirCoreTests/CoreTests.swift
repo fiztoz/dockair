@@ -319,6 +319,126 @@ private struct OutputArrived: Error {}
     }
 }
 
+@Test func imageRepositoryStripsTagNotRegistryPort() {
+    #expect(imageRepository("alpine:3.22") == "alpine")
+    #expect(imageRepository("localhost:5000/foo") == "localhost:5000/foo")
+    #expect(imageRepository("localhost:5000/foo:bar") == "localhost:5000/foo")
+    #expect(imageRepository("alpine@sha256:abcd") == "alpine")
+}
+
+@Test func linuxAmd64UsesRosetta() {
+    #expect(linuxVMArch("linux/amd64") == ("amd64", true))
+    #expect(linuxVMArch("") == ("arm64", false))
+    #expect(linuxVMArch("linux/arm64") == ("arm64", false))
+}
+
+@Test func infoReportsImageCountAndDeadContainers() async throws {
+    let directory = try temporaryDirectory()
+    defer { try? FileManager.default.removeItem(atPath: directory) }
+    let runtime = FixtureRuntime()
+    let gateway = Gateway(store: try Store(directory: directory), runtime: runtime)
+    let info = try JSON.decode(
+        (await gateway.handle(try Request(method: "GET", uri: "/info"))).body)
+    #expect(info["Images"].int == 1)
+    await runtime.addImage(danglingFixtureImage)
+    let counted = try JSON.decode(
+        (await gateway.handle(try Request(method: "GET", uri: "/info"))).body)
+    #expect(counted["Images"].int == 2)
+
+    let created = await gateway.handle(
+        try Request(
+            method: "POST", uri: "/containers/create?name=ghost",
+            body: JSON.object(["Image": "alpine:3.22"]).data()))
+    #expect(created.status == 201)
+    await runtime.delete("ghost", force: true)
+    let listed = try JSON.decode(
+        (await gateway.handle(try Request(method: "GET", uri: "/containers/json?all=true"))).body)
+    #expect(listed.array.contains { $0["Names"].strings.contains("/ghost") && $0["State"].string == "dead" })
+    let inspect = try JSON.decode(
+        (await gateway.handle(try Request(method: "GET", uri: "/containers/ghost/json"))).body)
+    #expect(inspect["State"]["Status"].string == "dead")
+    #expect(inspect["State"]["Dead"].bool)
+    #expect(inspect["HostConfig"]["NetworkMode"].string == "bridge")
+    #expect(inspect["Config"]["ExposedPorts"].object.keys.contains("80/tcp"))
+}
+
+@Test func danglingImageFilterMatchesUntaggedDigests() async throws {
+    let directory = try temporaryDirectory()
+    defer { try? FileManager.default.removeItem(atPath: directory) }
+    let runtime = FixtureRuntime()
+    await runtime.addImage(danglingFixtureImage)
+    let gateway = Gateway(store: try Store(directory: directory), runtime: runtime)
+    func list(_ dangling: String) async throws -> [JSON] {
+        let filters = try JSON.object(["dangling": .strings([dangling])]).data()
+        let encoded =
+            String(decoding: filters, as: UTF8.self)
+            .addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? ""
+        let response = await gateway.handle(try Request(method: "GET", uri: "/images/json?filters=" + encoded))
+        return try JSON.decode(response.body).array
+    }
+    let dangling = try await list("true")
+    let tagged = try await list("false")
+    #expect(dangling.count == 1)
+    #expect(dangling[0]["Id"].string == "sha256:danglingfixture")
+    #expect(tagged.count == 1)
+    #expect(tagged[0]["Id"].string == "sha256:fixture")
+}
+
+@Test func pushReplacesTagInsteadOfAppending() async throws {
+    let directory = try temporaryDirectory()
+    defer { try? FileManager.default.removeItem(atPath: directory) }
+    let runtime = FixtureRuntime()
+    let gateway = Gateway(store: try Store(directory: directory + "/state"), runtime: runtime)
+    let server = try await GatewayServer.start(gateway: gateway, socket: directory + "/docker.sock")
+    do {
+        let response = try await requestDaemon(
+            socket: server.socket, method: "POST", path: "/v1.45/images/alpine:3.22/push?tag=3.22")
+        #expect(response.status == 200)
+        #expect(await runtime.pushed == ["alpine:3.22"])
+        await server.stop()
+    } catch {
+        await server.stop()
+        throw error
+    }
+}
+
+@Test func killStoppedContainerConflictsAndNameFilterValidates() async throws {
+    let directory = try temporaryDirectory()
+    defer { try? FileManager.default.removeItem(atPath: directory) }
+    let gateway = Gateway(store: try Store(directory: directory), runtime: FixtureRuntime())
+    let created = await gateway.handle(
+        try Request(
+            method: "POST", uri: "/containers/create?name=stopped-kill",
+            body: JSON.object(["Image": "alpine:3.22"]).data()))
+    #expect(created.status == 201)
+    let killed = await gateway.handle(try Request(method: "POST", uri: "/containers/stopped-kill/kill"))
+    #expect(killed.status == 409)
+    let filters = "{\"name\":[\"(\"]}".addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? ""
+    let listed = await gateway.handle(try Request(method: "GET", uri: "/containers/json?filters=" + filters))
+    #expect(listed.status == 400)
+    let byCase = await gateway.handle(try Request(method: "GET", uri: "/containers/STOPPED-KILL/json"))
+    #expect(byCase.status == 200)
+}
+
+@Test func refusesToDeleteNetworkInUse() async throws {
+    let directory = try temporaryDirectory()
+    defer { try? FileManager.default.removeItem(atPath: directory) }
+    let gateway = Gateway(store: try Store(directory: directory), runtime: FixtureRuntime())
+    let createdNet = await gateway.handle(
+        try Request(
+            method: "POST", uri: "/networks/create", body: JSON.object(["Name": "appnet"]).data()))
+    #expect(createdNet.status == 201)
+    let created = await gateway.handle(
+        try Request(
+            method: "POST", uri: "/containers/create?name=netted",
+            body: JSON.object(["Image": "alpine:3.22", "HostConfig": ["NetworkMode": "appnet"]]).data()))
+    #expect(created.status == 201)
+    let busy = await gateway.handle(try Request(method: "DELETE", uri: "/networks/appnet"))
+    #expect(busy.status == 409)
+    #expect(await gateway.handle(try Request(method: "DELETE", uri: "/containers/netted?force=true")).status == 204)
+    #expect(await gateway.handle(try Request(method: "DELETE", uri: "/networks/appnet")).status == 204)
+}
+
 func tarEntry(name: String, content: String, type: UInt8 = 48, end: Bool = true) -> Data {
     var header = Data(repeating: 0, count: 512)
     func put(_ text: String, _ offset: Int) {

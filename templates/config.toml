@@ -87,4 +87,4 @@ insecure = false
 [vminit]
 # The minimal static Swift-based PID 1 guest init image provided by Apple.
 # Contains gRPC vsock listener, binfmt_misc Rosetta handler, and process launcher.
-image = "ghcr.io/apple/vminitd:latest"
+image = "ghcr.io/apple/containerization/vminit:0.42.0"

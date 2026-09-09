@@ -8,7 +8,8 @@ struct ExecSession: Sendable {
 
 extension Gateway {
     func logs(_ request: Request, ref: String) async throws -> Response {
-        let (record, _) = try await lookup(ref)
+        let (record, native) = try await lookup(ref)
+        guard native != nil else { throw missing("container", ref) }
         for key in ["since", "until", "timestamps", "details"] where !["", "0", "false"].contains(request.value(key)) {
             throw unsupported("log option \(key)")
         }
@@ -24,16 +25,14 @@ extension Gateway {
             }
             tail = count
         }
-        let handle = try await runtime.logs(record.runtimeName)
-        do { try seekTail(handle, lines: tail) } catch {
-            try? handle.close()
-            throw error
-        }
         let runtime = runtime
+        let runtimeName = record.runtimeName
         return Response(
             contentType: "application/vnd.docker.raw-stream", headers: ["X-DockAir-Log-Streams": "combined"]
         ) { output in
+            let handle = try await runtime.logs(runtimeName)
             defer { try? handle.close() }
+            try seekTail(handle, lines: tail)
             do {
                 while true {
                     try Task.checkCancellation()
@@ -135,7 +134,10 @@ extension Gateway {
         guard let session = execs[id] else { return }
         execs[id]?.running = false
         execs[id]?.exitCode = code
-        emit("container", "exec_die", session.containerID, labels: ["exitCode": .string(String(code))])
+        var labels = store.snapshot().containers[session.containerID]?.config["Labels"] ?? [:]
+        labels["exitCode"] = .string(String(code))
+        if let name = store.snapshot().containers[session.containerID]?.name { labels["name"] = .string(name) }
+        emit("container", "exec_die", session.containerID, labels: labels)
     }
 
     func emit(_ kind: String, _ action: String, _ id: String, labels: JSON = [:]) {
@@ -167,7 +169,12 @@ extension Gateway {
                 try Task.checkCancellation()
                 guard matches(filters["type"], { $0 == event["Type"].string }),
                     matches(filters["event"], { $0 == event["Action"].string }),
-                    matches(filters["container"], { $0 == event["Actor"]["ID"].string }),
+                    matches(
+                        filters["container"],
+                        {
+                            $0 == event["Actor"]["ID"].string || $0 == event["Actor"]["Attributes"]["name"].string
+                                || event["Actor"]["ID"].string.hasPrefix($0)
+                        }),
                     matchesLabels(event["Actor"]["Attributes"], filters["label"])
                 else { continue }
                 try await output.json(event)

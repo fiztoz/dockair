@@ -47,15 +47,15 @@ DockAir targets macOS and Apple's container stack. Swift lets it use public nati
 
 Docker IDs are random 64-character identifiers mapped to native container names. Only owned containers are exposed for Docker lifecycle operations. Image storage is shared with Apple's service. The existing schema-1 metadata format remains readable, including the prototype's null mount arrays.
 
-A Gateway actor owns exec sessions, event subscriptions and exit monitors. A separate asynchronous gate serializes mutations across suspension points; actor isolation alone would allow reference-count transactions to interleave. The Store protects value-semantic snapshots with a Swift Mutex. It commits updates through an exclusive temporary file, fsync and atomic rename before publishing the new snapshot.
+A Gateway actor owns exec sessions, event subscriptions and exit monitors. A Mutex-backed gate serializes mutations across suspension points so `handle` can `defer` release; actor isolation alone would allow reference-count transactions to interleave. The Store protects value-semantic snapshots with a Swift Mutex. It commits updates through an exclusive temporary file, fsync and atomic rename before publishing the new snapshot.
 
-Long-running response streams release the mutation gate. Pipe reads use Dispatch workers, and output awaits NIO writes to apply backpressure. Each Docker frame is written as one header-and-payload buffer. Slow event subscribers are disconnected when their bounded queue fills.
+Long-running response streams release the mutation gate. Build archive extraction runs off the Gateway actor. Log tailing opens the native handle inside the stream so a cancelled client cannot leak it. Pipe reads use Dispatch workers, and output awaits NIO writes to apply backpressure. Each Docker frame is written as one header-and-payload buffer. Slow event subscribers are disconnected when their bounded queue fills.
 
 Pipe reads use POSIX `read` so available bytes are delivered without waiting for a full buffer or process exit. Foundation subprocess termination is registered before launch and buffered in an AsyncStream, preventing missed exits from short commands.
 
 ## Exit status
 
-Starting a container obtains Apple's ClientProcess and registers a wait task. The result is stored with a run identifier and the native start timestamp. A stale monitor cannot overwrite a later run. Completed results survive a daemon restart. Runs that finish while observation is absent remain explicitly unknown; DockAir does not synthesize successful exit codes or reconstruct missed native events.
+Starting a container obtains Apple's ClientProcess and registers a wait task even if persisting `runID` fails, so a live daemon never drops observation. The result is stored with a run identifier and the native start timestamp. Waiters also observe an in-memory completion table, so a `state.json` write failure cannot hang `/wait`. A stale monitor cannot overwrite a later run. Completed results survive a daemon restart. Runs that finish while observation is absent remain explicitly unknown; DockAir does not synthesize successful exit codes or reconstruct missed native events. Store records whose native VM is gone are listed and inspected as `dead` until removed.
 
 ## Failure handling
 

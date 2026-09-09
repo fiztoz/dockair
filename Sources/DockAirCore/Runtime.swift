@@ -92,7 +92,8 @@ public struct NativeRuntime: ContainerRuntime {
             cwd: q["WorkingDir"].optionalString, env: q["Env"].strings, envFile: [],
             gid: nil, interactive: false, tty: false, uid: nil, ulimits: [], user: q["User"].optionalString)
         var management = Flags.Management(
-            arch: "arm64", capAdd: h["CapAdd"].strings, capDrop: h["CapDrop"].strings, cidfile: "", detach: true,
+            arch: linuxVMArch(record.platform).arch, capAdd: h["CapAdd"].strings, capDrop: h["CapDrop"].strings,
+            cidfile: "", detach: true,
             dns: Flags.DNS(
                 domain: nil, nameservers: h["Dns"].strings, options: h["DnsOptions"].strings,
                 searchDomains: h["DnsSearch"].strings),
@@ -104,7 +105,8 @@ public struct NativeRuntime: ContainerRuntime {
             maskedPaths: [], mounts: [], name: record.runtimeName, networks: [network], os: "linux",
             platform: record.platform.isEmpty ? nil : record.platform, publishPorts: try publishedPorts(h),
             publishSockets: [], readOnly: h["ReadonlyRootfs"].bool, readonlyPaths: [], remove: false,
-            rosetta: false, runtime: nil, ssh: false, shmSize: h["ShmSize"].int > 0 ? String(h["ShmSize"].int) : nil,
+            rosetta: linuxVMArch(record.platform).rosetta, runtime: nil, ssh: false,
+            shmSize: h["ShmSize"].int > 0 ? String(h["ShmSize"].int) : nil,
             tmpFs: h["Tmpfs"].stringMap.sorted { $0.key < $1.key }.map {
                 $0.key + ($0.value.isEmpty ? "" : ":" + $0.value)
             },
@@ -291,6 +293,9 @@ func nativePlatform(_ platform: String) throws -> Platform? {
     if platform.isEmpty { return nil }
     guard ["linux/arm64", "linux/amd64"].contains(platform) else { throw unsupported("platform \(platform)") }
     return Platform(arch: String(platform.split(separator: "/")[1]), os: "linux")
+}
+func linuxVMArch(_ platform: String) -> (arch: String, rosetta: Bool) {
+    platform.hasSuffix("amd64") ? ("amd64", true) : ("arm64", false)
 }
 func compatibleRuntimeVersion(_ version: String) -> Bool {
     version.range(
