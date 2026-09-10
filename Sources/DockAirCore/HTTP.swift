@@ -130,11 +130,15 @@ private final class HTTPHandler: ChannelInboundHandler, RemovableChannelHandler,
     typealias InboundIn = HTTPServerRequestPart
     typealias OutboundOut = HTTPServerResponsePart
     let gateway: Gateway
+    let connections: HTTPConnections
     var head: HTTPRequestHead?
     var body = Data()
     var task: Task<Void, Never>?
     var handling = false
-    init(gateway: Gateway) { self.gateway = gateway }
+    init(gateway: Gateway, connections: HTTPConnections) {
+        self.gateway = gateway
+        self.connections = connections
+    }
     func channelRead(context: ChannelHandlerContext, data: NIOAny) {
         switch unwrapInboundIn(data) {
         case .head(let head):
@@ -164,9 +168,11 @@ private final class HTTPHandler: ChannelInboundHandler, RemovableChannelHandler,
                 body = Data()
                 let channel = context.channel
                 let gateway = gateway
-                task = Task {
-                    let response = await gateway.handle(request)
+                task = connections.startRequest {
                     do {
+                        try Task.checkCancellation()
+                        let response = await gateway.handle(request)
+                        try Task.checkCancellation()
                         var headers = HTTPHeaders(response.headers.map { ($0.key, $0.value) })
                         headers.add(name: "API-Version", value: dockerAPIVersion)
                         headers.add(name: "Builder-Version", value: "1")
@@ -208,12 +214,14 @@ private final class HTTPHandler: ChannelInboundHandler, RemovableChannelHandler,
                                 try await output.write(response.body)
                             }
                         }
+                        try Task.checkCancellation()
                         try await channel.writeAndFlush(HTTPServerResponsePart.end(nil)).get()
                     } catch {
                         // Headers may already be sent. Stream handlers report their own errors.
                     }
                     try? await channel.close()
                 }
+                if task == nil { context.close(promise: nil) }
             } catch { fail(context, runtimeError(error)) }
         }
     }
@@ -245,23 +253,32 @@ public final class GatewayServer: Sendable {
     private let group: MultiThreadedEventLoopGroup
     private let channel: any Channel
     private let gateway: Gateway
+    private let connections: HTTPConnections
     public let socket: String
     private let stopTask = Mutex<Task<Void, Never>?>(nil)
-    private init(group: MultiThreadedEventLoopGroup, channel: any Channel, socket: String, gateway: Gateway) {
+    private init(
+        group: MultiThreadedEventLoopGroup, channel: any Channel, socket: String, gateway: Gateway,
+        connections: HTTPConnections
+    ) {
         self.group = group
         self.channel = channel
         self.socket = socket
         self.gateway = gateway
+        self.connections = connections
     }
     public static func start(gateway: Gateway, socket: String) async throws -> GatewayServer {
         try prepareSocket(socket)
         let group = MultiThreadedEventLoopGroup(numberOfThreads: 2)
+        let connections = HTTPConnections()
         do {
             await gateway.startReconciliation()
             let channel = try await ServerBootstrap(group: group)
                 .serverChannelOption(ChannelOptions.backlog, value: 128)
                 .childChannelOption(ChannelOptions.allowRemoteHalfClosure, value: true)
                 .childChannelInitializer { channel in
+                    guard connections.register(channel) else {
+                        return channel.eventLoop.makeFailedFuture(ChannelError.ioOnClosedChannel)
+                    }
                     var configuration = HTTPResponseEncoder.Configuration()
                     configuration.automaticallySetFramingHeaders = false
                     do {
@@ -270,7 +287,8 @@ public final class GatewayServer: Sendable {
                         try channel.pipeline.syncOperations.addHandler(
                             ByteToMessageHandler(HTTPRequestDecoder(leftOverBytesStrategy: .forwardBytes)),
                             name: "http-decoder")
-                        try channel.pipeline.syncOperations.addHandler(HTTPHandler(gateway: gateway))
+                        try channel.pipeline.syncOperations.addHandler(
+                            HTTPHandler(gateway: gateway, connections: connections))
                         return channel.eventLoop.makeSucceededFuture(())
                     } catch { return channel.eventLoop.makeFailedFuture(error) }
                 }.bind(unixDomainSocketPath: socket, cleanupExistingSocketFile: false).get()
@@ -278,9 +296,12 @@ public final class GatewayServer: Sendable {
                 try? await channel.close()
                 throw POSIXError(.EACCES)
             }
-            return GatewayServer(group: group, channel: channel, socket: socket, gateway: gateway)
+            return GatewayServer(
+                group: group, channel: channel, socket: socket, gateway: gateway, connections: connections)
         } catch {
+            connections.beginShutdown()
             await gateway.closeStreams()
+            await connections.waitUntilDrained()
             try? await group.shutdownGracefully()
             throw error
         }
@@ -290,8 +311,10 @@ public final class GatewayServer: Sendable {
         let task = stopTask.withLock { current in
             if let current { return current }
             let task = Task {
+                connections.beginShutdown()
                 try? await channel.close()
                 await gateway.closeStreams()
+                await connections.waitUntilDrained()
                 try? await group.shutdownGracefully()
                 unlink(socket)
             }

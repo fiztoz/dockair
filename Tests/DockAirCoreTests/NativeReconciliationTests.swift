@@ -55,7 +55,8 @@ func nativeGatewayRestartRecovery() async throws {
         def stop(crash):
             global daemon
             daemon.send_signal(signal.SIGKILL if crash else signal.SIGTERM)
-            daemon.wait(timeout=15)
+            code = daemon.wait(timeout=15)
+            assert code == (-signal.SIGKILL if crash else 0), (code, open(directory + '/gateway.log').read())
             daemon = None
         def run(suffix, flags, command):
             name = prefix + suffix
@@ -166,6 +167,7 @@ func nativeGatewayRestartRecovery() async throws {
                 daemon.wait(timeout=15)
             logfile.close()
             print(open(directory + '/gateway.log').read(), flush=True)
+        assert 'Cannot schedule tasks on an EventLoop that has already shut down' not in open(directory + '/gateway.log').read()
         """#
     let code = try await ProcessRunner(binary: "/usr/bin/python3", environment: environment).stream(
         [

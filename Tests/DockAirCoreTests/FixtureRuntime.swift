@@ -113,7 +113,19 @@ actor FixtureRuntime: ContainerRuntime {
         try await pump(reader) { try await output(1, $0) }
         return 7
     }
-    func images() -> [JSON] { listedImages }
+    private var holdImageListing = false
+    private var imageListingContinuation: CheckedContinuation<Void, Never>?
+    var imageListingPending: Bool { imageListingContinuation != nil }
+    func pauseImageListing() { holdImageListing = true }
+    func releaseImageListing() {
+        holdImageListing = false
+        imageListingContinuation?.resume()
+        imageListingContinuation = nil
+    }
+    func images() async -> [JSON] {
+        if holdImageListing { await withCheckedContinuation { imageListingContinuation = $0 } }
+        return listedImages
+    }
     func addImage(_ image: JSON) { listedImages.append(image) }
     func image(_ reference: String) -> JSON {
         listedImages.first { $0["configuration"]["name"].string == reference } ?? listedImages[0]

@@ -32,7 +32,7 @@ DockAir targets macOS and Apple's container stack. Swift lets it use public nati
 | Source | Responsibility |
 | --- | --- |
 | Sources/DockAirCLI/DockAir.swift | Background/foreground daemon, diagnostics, environment, builds and sandbox commands |
-| Sources/DockAirCore/HTTP.swift | Private Unix sockets, bounded HTTP requests, response streams and local client |
+| Sources/DockAirCore/HTTP.swift, HTTPConnections.swift | Private Unix sockets, bounded HTTP requests, response streams, connection/task drainage and local client |
 | Gateway.swift, Containers.swift | Routing, lifecycle, ownership and exit observation |
 | Runtime.swift | Apple Swift/XPC clients, native configuration, images, networks and exec |
 | JSON.swift, Translation.swift | Sendable JSON values, validation and Docker response mapping |
@@ -55,6 +55,8 @@ A Gateway actor owns exec sessions, event subscriptions and exit monitors. A Mut
 Long-running response streams release the mutation gate. Build archive extraction runs off the Gateway actor. Log tailing opens the native handle inside the stream so a cancelled client cannot leak it. Pipe reads use Dispatch workers, and output awaits NIO writes to apply backpressure. Each Docker frame is written as one header-and-payload buffer. Slow event subscribers are disconnected when their bounded queue fills.
 
 Pipe reads use POSIX `read` so available bytes are delivered without waiting for a full buffer or process exit. Foundation subprocess termination is registered before launch and buffered in an AsyncStream, preventing missed exits from short commands.
+
+The HTTP server tracks accepted sockets and response tasks independently. Disconnecting a client cancels its task, but a native call may still be suspended; the task stays registered until its response cleanup finishes. Shutdown atomically prevents new registrations, cancels tasks and closes child sockets, closes the listener and gateway streams, then waits for both tracked sets to empty before shutting down the event-loop group. The same drainage applies when server startup fails. Concurrent stop callers await one shared shutdown task. Native operations that ignore cancellation can delay completion; the server keeps its event loops alive until their HTTP cleanup returns.
 
 ## Interactive streams
 

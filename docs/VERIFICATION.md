@@ -1,5 +1,18 @@
 # Swift verification record
 
+## 0.5.1: HTTP shutdown drainage
+
+Verified on **2026-09-10** with Apple Container **1.3.1**, Docker CLI **29.8.0**, Compose **5.5.1**, macOS **26.6.2** and Xcode Swift **6.3.3**. `make check SWIFTNIO_STRICT=1 DOCKAIR_TEST_RUNTIME=/usr/local/bin/container DOCKAIR_TEST_BUILD=1` passes strict formatting and **60 Swift tests**, including **five native suites** and both Dockerfile builds. Tests completed in **24.9 seconds**, excluding compilation. No SwiftNIO late-shutdown diagnostic occurred; strict mode makes that condition fatal. `make build` succeeds and `bin/dockair --version` reports **0.5.1**.
+
+- A held image pull reproduced premature shutdown with both a connected client and a client that had already disconnected. Both cases failed before the fix, and a repeat emitted the same two SwiftNIO diagnostics recorded in 0.5.0. A completed-pull control passed, isolating the failure to response work that outlives socket closure.
+- The regression now covers four cases: streaming pulls and ordinary image-list responses waiting before headers, each with and without prior client disconnect. Shutdown stays pending until the fixture runtime returns, then completes and removes the socket.
+- A real Unix-socket test closes idle connections, partial request bodies, events, following logs, a half-closed terminal attachment, a pre-start attachment and a container wait. It also races new ping connections against shutdown, verifies the stop API response and four concurrent stop callers, and confirms the running container survives.
+- The native recovery suite checks clean SIGTERM exit and explicitly rejects the original diagnostic in the gateway log. SIGKILL recovery, persistent TTY input, resize, exit observation, Compose supervision, volumes, networking and sandbox cancellation all pass.
+
+The defect was a lifetime mismatch: closing a socket cancels its Swift task, but does not wait for a suspended native call to return. `GatewayServer.stop()` previously shut down the event loops while that task could still write or close its channel. The server now tracks sockets and request tasks independently, closes admission on shutdown, and drains both before stopping SwiftNIO. This also covers server-start failure cleanup. A native call that ignores cancellation can delay graceful shutdown until it returns; running containers remain alive.
+
+Service DNS and network aliases remain the next compatibility milestone.
+
 ## 0.5.0: restart supervision, health checks and a Compose subset
 
 Verified on **2026-09-10** with Apple Container **1.3.1**, Docker CLI **29.8.0**, Docker Compose **5.5.1**, macOS **26.6.2** and Xcode Swift **6.3.3**. `make check DOCKAIR_TEST_RUNTIME=/usr/local/bin/container DOCKAIR_TEST_BUILD=1` passes strict formatting and **58 Swift tests**, including **five opt-in native suites** (53 default tests). The complete native-enabled run took approximately **24.0 seconds** with cached images, excluding compilation. `make build` succeeds; `bin/dockair --version` reports **0.5.0**.
@@ -15,7 +28,7 @@ Three integration details were corrected during verification. An isolated Docker
 
 A fixture with a future native start timestamp also exposed incorrect grace scheduling when `StartPeriod` is zero. Zero now explicitly disables grace, independent of clock skew; the original fixture case passes. Probe output remains within 4096 UTF-8 bytes even for binary input.
 
-The passing concurrent run emitted **two SwiftNIO shutdown diagnostics** about scheduling work after an event loop had shut down during the gateway recovery suite. They did not fail the tests. Draining HTTP connection tasks before event-loop shutdown remains a transport follow-up and should be addressed before upgrading SwiftNIO.
+The passing concurrent run emitted **two SwiftNIO shutdown diagnostics** about scheduling work after an event loop had shut down during the gateway recovery suite. They did not fail the tests. This transport follow-up is resolved in **0.5.1**, as recorded above.
 
 Test containers, networks, Compose volume data and test image tags were cleaned up. Pulled base images and Apple's native builder cache remain. The Compose matrix is limited to `network_mode: none`; service DNS and aliases remain the next compatibility milestone. See [COMPOSE.md](COMPOSE.md) and [COMPATIBILITY.md](COMPATIBILITY.md).
 

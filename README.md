@@ -2,7 +2,7 @@
 
 A working Docker Engine API gateway for **Apple Container 1.3.x** on Apple Silicon. DockAir exposes a private Unix socket, translates supported Docker operations through Apple’s public Swift/XPC clients, and brokers named volumes as shared host directories.
 
-This repository started as [research](docs/README.md). Version **0.5.0** adds restart policies, container health checks and a verified Compose subset, alongside gateway recovery for interactive terminals and native exit observation. The research's full Docker/Compose/Buildx parity, GPU proxy, guest filesystem agent and memory ballooning remain roadmap items. The [compatibility contract](docs/COMPATIBILITY.md) is the source of truth for shipped behavior.
+This repository started as [research](docs/README.md). Version **0.5.1** fixes HTTP shutdown cleanup, building on 0.5.0's restart policies, container health checks and verified Compose subset, alongside gateway recovery for interactive terminals and native exit observation. The research's full Docker/Compose/Buildx parity, GPU proxy, guest filesystem agent and memory ballooning remain roadmap items. The [compatibility contract](docs/COMPATIBILITY.md) is the source of truth for shipped behavior.
 
 ## Quick start
 
@@ -177,7 +177,7 @@ Default tests use a fixture runtime and exercise the real Docker CLI when instal
 
 ## Next milestones
 
-1. Drain HTTP connection tasks during shutdown; add network aliases and service DNS, then expand the verified Compose matrix beyond isolated-network workloads.
+1. Add network aliases and service DNS, then expand the verified Compose matrix beyond isolated-network workloads.
 2. BuildKit session proxying, archive transfer, Testcontainers and Dev Containers verification.
 3. Optional host inference integration, filesystem notifications and measured VM resource management.
 
