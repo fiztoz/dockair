@@ -17,6 +17,8 @@ public actor Gateway {
     var restartBackoff: [String: TimeInterval] = [:]
     var healthTasks: [String: Task<Void, Never>] = [:]
     var healthStates: [String: HealthState] = [:]
+    var dnsRetryAfter: [String: Date] = [:]
+    var dnsErrors: [String: String] = [:]
     var subscribers: [String: AsyncStream<JSON>.Continuation] = [:]
     var consoles: [String: ConsoleSession] = [:]
     var execTasks: [String: Task<Void, Never>] = [:]
@@ -94,6 +96,7 @@ public actor Gateway {
                     "version": .string(dockAirVersion), "apiVersion": .string(dockerAPIVersion),
                     "language": "Swift", "integration": "XPC", "runtime": "ready", "health": health,
                     "dataDir": .string(store.directory),
+                    "serviceDNSErrors": .strings(dnsErrors),
                 ])
             } catch {
                 return try Response(json: [
@@ -191,7 +194,7 @@ public actor Gateway {
             "MemTotal": .integer(Int64(ProcessInfo.processInfo.physicalMemory)),
             "Plugins": ["Volume": ["local"], "Network": ["bridge", "null"], "Log": ["apple-container"]],
             "Warnings": [
-                "Docker API subset; Compose service DNS and Buildx sessions are not implemented."
+                "Docker API subset; Buildx sessions and multiple container networks are not implemented."
             ],
         ])
     }

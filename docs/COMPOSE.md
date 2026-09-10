@@ -1,6 +1,6 @@
 # Compose verification matrix
 
-Verified on 2026-09-10 with DockAir **0.5.0**, Docker CLI **29.8.0**, Compose **5.5.1** and Apple Container **1.3.1**. DockAir targets a defined Compose subset. The example at [examples/compose-dockair](../examples/compose-dockair/README.md) has two Alpine services, a shared named volume and a health dependency. Both services use `network_mode: none`; their communication is through files.
+Verified on 2026-09-10 with DockAir **0.6.0**, Docker CLI **29.8.0**, Compose **5.5.1** and Apple Container **1.3.1**. DockAir targets a defined Compose subset. The example at [examples/compose-dockair](../examples/compose-dockair/README.md) has two Alpine services, a shared named volume and a health dependency. Both services use `network_mode: none`; their communication is through files.
 
 ## Tested lifecycle
 
@@ -18,9 +18,26 @@ The opt-in `nativeSupervisionAndCompose` test uses the actual Docker CLI and Com
 | Resource settings | Whole vCPUs and explicit memory limits |
 | Restart policy | Example accepts `unless-stopped`; separate native coverage exercises `on-failure:2` through the final exit |
 
-## Outside this matrix
+## Service DNS matrix
 
-Default Compose networks and service aliases are still rejected. Apple's pinned attachment API exposes one hostname, and its native DNS lookup does not provide a network-scoped alias registry. Supporting this needs a separate DNS design and tests for isolation, duplicate aliases, lifecycle updates and recovery.
+The additional [compose-dns example](../examples/compose-dns/README.md) uses a default Compose network, a Python HTTP service and an Alpine reader. `nativeServiceDNSAndCompose` verifies:
+
+| Workflow | Coverage |
+| --- | --- |
+| `compose up -d --wait` | Creates the default network and a managed DNS helper; reader health reaches the server by service name |
+| Explicit alias | HTTP requests to `api.internal` reach the same server |
+| Repeated `up` | Preserves workload IDs |
+| Shared alias | A lookup returns both live IPv4 addresses |
+| Network scope | The same `web` alias resolves to different services on two networks; an alias present only on the other network returns NXDOMAIN |
+| Stop, restart and removal | Records disappear and return as native addresses change |
+| Helper restart | Running guests receive the helper's new IPv4 address through their read-only resolver files |
+| Gateway restart | Keeps the existing helper run and resumes publication |
+| DNS transport | UDP, TCP, empty successful AAAA replies for local names, and upstream resolution of `example.com` |
+| `compose stop/start`, `down` | Restores healthy services, then removes workloads, networks and helpers |
+
+Each used managed network adds a 256 MiB, one-vCPU DNS VM. Record updates take a few seconds. See [service DNS](SERVICE_DNS.md) for old-container migration, offline behavior and resolver limitations.
+
+## Outside this matrix
 
 Multiple networks, dynamic port allocation, network connect/disconnect, Docker Buildx sessions, `docker update`, `compose watch`, Swarm deployment options and arbitrary existing Compose stacks are not certified by these tests. The Opossum example is a separate native integration.
 
@@ -28,6 +45,9 @@ Multiple networks, dynamic port allocation, network connect/disconnect, Docker B
 
 ```sh
 make check DOCKAIR_TEST_RUNTIME=/usr/local/bin/container
+
+# Focused DNS and Compose verification:
+make check FILTER=nativeServiceDNS DOCKAIR_TEST_RUNTIME=/usr/local/bin/container
 
 # Focused Compose + supervision run, also testing inherited image HEALTHCHECK:
 make check FILTER=nativeSupervisionAndCompose \

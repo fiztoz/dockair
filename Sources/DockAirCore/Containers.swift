@@ -58,24 +58,22 @@ extension Gateway {
         var volumes = config["Volumes"].object
         for target in imageConfig["Volumes"].object.keys { volumes[target] = [:] }
         config["Volumes"] = .object(volumes)
-        var network = config["HostConfig"]["NetworkMode"].string
-        for name in config["NetworkingConfig"]["EndpointsConfig"].object.keys {
-            guard network.isEmpty || network == name else {
-                throw unsupported("mismatched NetworkMode and EndpointsConfig")
-            }
-            network = name
-        }
-        if let record = snapshot.networks[network] { network = record["Name"].string }
-        network = try nativeNetwork(network)
-        var host = config["HostConfig"]
-        host["NetworkMode"] = .string(network == "default" ? "bridge" : network)
-        config["HostConfig"] = host
+        let network = try resolveContainerNetwork(&config, networks: snapshot.networks)
         let (mounts, created) = try store.resolveMounts(config)
-        let record = ContainerRecord(
+        var record = ContainerRecord(
             id: id, name: String(name), runtimeName: String(name), created: nowString(),
             config: config, platform: platform, mounts: mounts)
         var nativeCreated = false
         do {
+            if let owned = snapshot.networks.values.first(where: { $0["Name"].string == network }) {
+                if discoveryName(record.name) == "dockair-dns-ready.invalid" {
+                    throw invalid("reserved container DNS name")
+                }
+                if mounts.contains(where: { $0.destination == "/etc" || $0.destination == "/etc/resolv.conf" }) {
+                    throw unsupported("mounts over /etc or /etc/resolv.conf on a service DNS network")
+                }
+                record.serviceDNSPath = try await prepareServiceDNS(record, network: owned)
+            }
             try await runtime.create(record, network: network)
             nativeCreated = true
             try store.update { $0.containers[id] = record }
@@ -88,6 +86,7 @@ extension Gateway {
                 }
             }
             for name in created { try? store.removeVolume(name) }
+            if let path = record.serviceDNSPath { try? FileManager.default.removeItem(atPath: path) }
             throw error
         }
         var warnings: [String] = []
@@ -230,6 +229,14 @@ extension Gateway {
             if runtimeError(error).status != 404 { throw error }
         }
         try store.update { $0.containers.removeValue(forKey: record.id) }
+        if let path = record.serviceDNSPath,
+            let network = store.snapshot().networks.values.first(where: {
+                containerNetworkNames(record).isSubset(of: [$0["ID"].string, $0["Name"].string])
+            }),
+            path == (try? serviceDNSDirectory(network["ID"].string)).map({ $0 + "/" + record.id + ".resolv" })
+        {
+            try? FileManager.default.removeItem(atPath: path)
+        }
         if let console = consoles.removeValue(forKey: record.id) { await console.finish() }
         monitors.removeValue(forKey: record.id)?.cancel()
         healthTasks.removeValue(forKey: record.id)?.cancel()

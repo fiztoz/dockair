@@ -1,0 +1,255 @@
+import Darwin
+import Foundation
+
+let serviceDNSImage = "coredns/coredns:1.14.7"
+private let serviceDNSReadyName = "dockair-dns-ready.invalid"
+
+extension ContainerRuntime {
+    public func checkDNSResolver(_ address: String) async -> Bool { await serviceDNSReady(address) }
+}
+
+extension Gateway {
+    /// Called under the mutation gate before native creation or bootstrap.
+    func prepareServiceDNS(_ record: ContainerRecord, network: JSON) async throws -> String {
+        let id = network["ID"].string
+        if !network["ServiceDNS"].bool {
+            try store.update { $0.networks[id]?["ServiceDNS"] = true }
+        }
+        let address = try await ensureServiceDNS(network)
+        let path = try serviceDNSDirectory(id) + "/" + record.id + ".resolv"
+        try writeResolverFile(path, contents: resolverContents(address, config: record.config))
+        return path
+    }
+
+    func refreshServiceDNS() async {
+        let networks = store.snapshot().networks.values.filter { $0["ServiceDNS"].bool }
+        for network in networks {
+            let id = network["ID"].string
+            if let retry = dnsRetryAfter[id], retry > Date() { continue }
+            do {
+                let address = try await ensureServiceDNS(network)
+                for record in store.snapshot().containers.values where record.serviceDNSPath != nil {
+                    guard containerNetworkNames(record).isSubset(of: [id, network["Name"].string]) else { continue }
+                    let expected = try serviceDNSDirectory(id) + "/" + record.id + ".resolv"
+                    guard record.serviceDNSPath == expected else { throw invalid("unexpected service DNS file path") }
+                    try writeResolverFile(expected, contents: resolverContents(address, config: record.config))
+                }
+                dnsRetryAfter.removeValue(forKey: id)
+                dnsErrors.removeValue(forKey: id)
+            } catch {
+                let message = String(describing: error)
+                if dnsErrors[id] != message {
+                    FileHandle.standardError.write(
+                        Data("DockAir: service DNS for \(network["Name"].string): \(message)\n".utf8))
+                }
+                dnsErrors[id] = message
+                dnsRetryAfter[id] = Date().addingTimeInterval(5)
+            }
+        }
+    }
+
+    private func ensureServiceDNS(_ network: JSON) async throws -> String {
+        let id = network["ID"].string
+        let name = network["Name"].string
+        let nativeNetworks = try await runtime.networks()
+        guard let nativeNetwork = nativeNetworks.first(where: { $0["id"].string == name }),
+            nativeNetwork["configuration"]["labels"]["io.dockair.id"].string == id
+        else { throw conflict("service DNS network is missing or its ownership changed: \(name)") }
+        let directory = try serviceDNSDirectory(id)
+        let nativeContainers = try await runtime.containers()
+        let discovery = ServiceDiscovery(
+            snapshot: store.snapshot(), containers: nativeContainers, nativeNetworks: nativeNetworks)
+        let contents = Data(serviceDNSCorefile(discovery, networkID: id).utf8)
+        let corefile = directory + "/Corefile"
+        if (try? Data(contentsOf: URL(fileURLWithPath: corefile))) != contents {
+            try contents.write(to: URL(fileURLWithPath: corefile), options: .atomic)
+        }
+        let helper = serviceDNSRecord(network, directory: directory)
+        var native = nativeContainers.first { $0["id"].string == helper.runtimeName }
+        if let native {
+            guard native["configuration"]["labels"]["io.dockair.id"].string == id,
+                native["configuration"]["labels"]["io.dockair.service-dns"].string == id
+            else { throw conflict("service DNS helper name belongs to another resource: \(helper.runtimeName)") }
+        } else {
+            try await runtime.create(helper, network: name)
+        }
+        let starting = native == nil || containerState(native) != "running"
+        if starting {
+            _ = try await runtime.start(helper.runtimeName)
+            native = try await runtime.container(helper.runtimeName)
+        }
+        guard let attachment = native?["status"]["networks"].array.first(where: { $0["network"].string == name }),
+            let address = discoveryIPv4(attachment["ipv4Address"].string)
+        else { throw APIError(502, "service DNS helper has no usable network address") }
+        for _ in 0..<(starting ? 20 : 1) {
+            try Task.checkCancellation()
+            if await runtime.checkDNSResolver(address) { return address }
+            try await Task.sleep(for: .milliseconds(100))
+        }
+        throw APIError(502, "service DNS helper did not become ready: \(helper.runtimeName)")
+    }
+
+    func removeServiceDNS(_ network: JSON) async throws {
+        guard network["ServiceDNS"].bool else { return }
+        let id = network["ID"].string
+        let name = serviceDNSName(id)
+        do {
+            let native = try await runtime.container(name)
+            guard native["configuration"]["labels"]["io.dockair.id"].string == id,
+                native["configuration"]["labels"]["io.dockair.service-dns"].string == id
+            else { throw conflict("refusing to delete an unowned service DNS helper") }
+            try await runtime.delete(name, force: true)
+        } catch {
+            if runtimeError(error).status != 404 { throw error }
+        }
+        dnsRetryAfter.removeValue(forKey: id)
+        dnsErrors.removeValue(forKey: id)
+    }
+
+    func serviceDNSDirectory(_ id: String) throws -> String {
+        guard id.count == 64, id.utf8.allSatisfy({ (48...57).contains($0) || (97...102).contains($0) }) else {
+            throw invalid("invalid service DNS network ID")
+        }
+        let root = store.directory + "/dns"
+        try privateDirectory(root)
+        let directory = root + "/" + id
+        try privateDirectory(directory)
+        return directory
+    }
+}
+
+func serviceDNSName(_ id: String) -> String { "dockair-dns-" + id.prefix(24) }
+
+func serviceDNSRecord(_ network: JSON, directory: String) -> ContainerRecord {
+    let id = network["ID"].string
+    let name = serviceDNSName(id)
+    return ContainerRecord(
+        id: id, name: name, runtimeName: name, created: network["Created"].string,
+        config: [
+            "Image": .string(serviceDNSImage), "Entrypoint": ["/coredns"], "Cmd": ["-conf", "/config/Corefile"],
+            "User": "0", "Labels": ["io.dockair.service-dns": .string(id)],
+            "HostConfig": ["Memory": 268_435_456, "NanoCpus": 1_000_000_000, "ReadonlyRootfs": true],
+        ], platform: "linux/arm64",
+        mounts: [
+            ResolvedMount(
+                type: "bind", name: "", source: directory, destination: "/config", rw: false, anonymous: false)
+        ])
+}
+
+func serviceDNSCorefile(_ discovery: ServiceDiscovery, networkID: String) -> String {
+    let addresses = discovery.networks[networkID]?.addresses ?? [:]
+    // CoreDNS executes template before hosts. Reserve only names absent locally.
+    // Match exact names so an alias never claims every subdomain beneath it.
+    var lines = [
+        ". {", "  errors", "  reload 2s 1s", "  loadbalance", "  hosts /dev/null {",
+        "    127.0.0.1 \(serviceDNSReadyName)",
+    ]
+    for (name, values) in addresses.sorted(by: { $0.key < $1.key }) where name != serviceDNSReadyName {
+        for address in values { lines.append("    \(address) \(name)") }
+    }
+    lines += ["    ttl 1", "    reload 0", "    fallthrough", "  }"]
+    for name in discovery.reservedNames.sorted() where addresses[name] == nil && name != serviceDNSReadyName {
+        let escaped = name.replacingOccurrences(of: ".", with: "[.]")
+        lines += [
+            "  template ANY ANY \(name) {", "    match ^\(escaped)[.]$", "    rcode NXDOMAIN", "    fallthrough", "  }",
+        ]
+    }
+    lines += ["  forward . /etc/resolv.conf {", "    max_concurrent 128", "  }", "}", ""]
+    return lines.joined(separator: "\n")
+}
+
+func resolverContents(_ address: String, config: JSON) throws -> Data {
+    var ip = in_addr()
+    guard inet_pton(AF_INET, address, &ip) == 1 else { throw invalid("invalid service DNS address") }
+    let host = config["HostConfig"]
+    // Padding keeps resolver updates the same length when the helper's IPv4 changes.
+    // BusyBox nslookup treats trailing spaces as part of the address. Put the
+    // variable padding on a comment line, leaving the nameserver token exact.
+    var lines = ["nameserver " + address, String(repeating: "#", count: 16 - address.count)]
+    let search = host["DnsSearch"].strings
+    for name in search where name != "." {
+        guard discoveryName(name) != nil else { throw invalid("invalid DNS search domain") }
+    }
+    if !search.isEmpty { lines.append("search " + search.joined(separator: " ")) }
+    let options = host["DnsOptions"].strings
+    for option in options {
+        guard !option.isEmpty, option.utf8.allSatisfy({ (33...126).contains($0) }) else {
+            throw invalid("DNS options must be single tokens")
+        }
+    }
+    lines.append("options " + (options.isEmpty ? ["ndots:0"] : options).joined(separator: " "))
+    let data = Data((lines.joined(separator: "\n") + "\n").utf8)
+    guard data.count <= 4096 else { throw invalid("resolver configuration exceeds 4096 bytes") }
+    return data
+}
+
+/// A single-file virtiofs export loses its target after atomic replacement.
+/// Preserve its inode and update the complete, fixed-length resolver in one write.
+func writeResolverFile(_ path: String, contents: Data) throws {
+    let fd = open(path, O_RDWR | O_CREAT | O_NOFOLLOW | O_CLOEXEC, 0o644)
+    guard fd >= 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
+    defer { close(fd) }
+    var info = stat()
+    guard fstat(fd, &info) == 0, info.st_mode & S_IFMT == S_IFREG, info.st_uid == getuid(), info.st_nlink == 1 else {
+        throw invalid("resolver file must be an owned regular file with no hard links")
+    }
+    guard info.st_size == 0 || info.st_size == contents.count else { throw invalid("resolver file size changed") }
+    var previous = Data(count: contents.count)
+    let read = previous.withUnsafeMutableBytes { pread(fd, $0.baseAddress, $0.count, 0) }
+    if read == contents.count, previous == contents { return }
+    let written = contents.withUnsafeBytes { pwrite(fd, $0.baseAddress, $0.count, 0) }
+    guard written == contents.count, fchmod(fd, 0o644) == 0, fsync(fd) == 0 else {
+        throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+    }
+}
+
+private func serviceDNSReady(_ address: String) async -> Bool {
+    await withCheckedContinuation { continuation in
+        DispatchQueue.global(qos: .utility).async {
+            let fd = socket(AF_INET, SOCK_DGRAM, 0)
+            guard fd >= 0 else {
+                continuation.resume(returning: false)
+                return
+            }
+            defer { close(fd) }
+            var timeout = timeval(tv_sec: 0, tv_usec: 250_000)
+            guard setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, socklen_t(MemoryLayout<timeval>.size)) == 0 else {
+                continuation.resume(returning: false)
+                return
+            }
+            var peer = sockaddr_in()
+            peer.sin_family = sa_family_t(AF_INET)
+            peer.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
+            peer.sin_port = UInt16(53).bigEndian
+            guard inet_pton(AF_INET, address, &peer.sin_addr) == 1 else {
+                continuation.resume(returning: false)
+                return
+            }
+            let connected = withUnsafePointer(to: &peer) {
+                $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                    connect(fd, $0, socklen_t(MemoryLayout<sockaddr_in>.size))
+                }
+            }
+            guard connected == 0 else {
+                continuation.resume(returning: false)
+                return
+            }
+            let id = UInt16.random(in: 0...UInt16.max)
+            var query: [UInt8] = [UInt8(id >> 8), UInt8(id & 255), 1, 0, 0, 1, 0, 0, 0, 0, 0, 0]
+            for label in serviceDNSReadyName.split(separator: ".") {
+                query.append(UInt8(label.utf8.count))
+                query += label.utf8
+            }
+            query += [0, 0, 1, 0, 1]
+            guard query.withUnsafeBytes({ send(fd, $0.baseAddress, $0.count, 0) }) == query.count else {
+                continuation.resume(returning: false)
+                return
+            }
+            var reply = [UInt8](repeating: 0, count: 512)
+            let count = reply.withUnsafeMutableBytes { recv(fd, $0.baseAddress, $0.count, 0) }
+            continuation.resume(
+                returning: count >= 12 && reply[0] == query[0] && reply[1] == query[1]
+                    && reply[2] & 0x80 != 0 && reply[3] & 0x0f == 0 && (reply[6] != 0 || reply[7] != 0))
+        }
+    }
+}

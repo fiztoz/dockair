@@ -1,0 +1,27 @@
+services:
+  web:
+    image: python:3.12-alpine
+    command: [sh, -c, "mkdir -p /www; echo dns-ready > /www/index.html; exec python3 -m http.server 8080 --directory /www"]
+    mem_limit: 256m
+    cpus: 1
+    healthcheck:
+      test: [CMD, wget, -q, -O, /dev/null, http://127.0.0.1:8080/]
+      interval: 1s
+      timeout: 2s
+      retries: 10
+    networks:
+      default:
+        aliases: [api.internal]
+  reader:
+    image: alpine:3.22
+    command: [sleep, "300"]
+    mem_limit: 256m
+    cpus: 1
+    depends_on:
+      web:
+        condition: service_healthy
+    healthcheck:
+      test: [CMD-SHELL, "wget -qO- http://web:8080/ | grep -q dns-ready"]
+      interval: 1s
+      timeout: 2s
+      retries: 10

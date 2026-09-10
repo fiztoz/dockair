@@ -16,6 +16,8 @@ public struct ContainerRecord: Codable, Sendable {
     public var runID: String?
     public var observedStart: String?
     public var terminalID: String?
+    /// Internal runtime settings; never read from Docker request fields.
+    public var serviceDNSPath: String?
     public var restartCount: Int = 0
     public var manuallyStopped: Bool = false
     public var restartPending: Bool = false
@@ -32,6 +34,7 @@ public struct ContainerRecord: Codable, Sendable {
         case runID = "RunID"
         case observedStart = "ObservedStart"
         case terminalID = "TerminalID"
+        case serviceDNSPath = "ServiceDNSPath"
         case restartCount = "RestartCount"
         case manuallyStopped = "ManuallyStopped"
         case restartPending = "RestartPending"
@@ -75,6 +78,7 @@ extension ContainerRecord {
         runID = try c.decodeIfPresent(String.self, forKey: .runID)
         observedStart = try c.decodeIfPresent(String.self, forKey: .observedStart)
         terminalID = try c.decodeIfPresent(String.self, forKey: .terminalID)
+        serviceDNSPath = try c.decodeIfPresent(String.self, forKey: .serviceDNSPath)
         restartCount = try c.decodeIfPresent(Int.self, forKey: .restartCount) ?? 0
         manuallyStopped = try c.decodeIfPresent(Bool.self, forKey: .manuallyStopped) ?? false
         restartPending = try c.decodeIfPresent(Bool.self, forKey: .restartPending) ?? false

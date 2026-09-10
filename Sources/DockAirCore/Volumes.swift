@@ -1,5 +1,6 @@
 import Darwin
 import Foundation
+import SystemPackage
 
 extension Store {
     func createVolume(name: String, labels: JSON = [:], options: JSON = [:], driver: String = "local") throws -> (
@@ -68,9 +69,10 @@ extension Store {
                 "Target": .string(parts[1]), "ReadOnly": .bool(parts.count == 3 && parts[2] == "ro"),
             ])
         }
-        let explicit = Set(requests.map { ($0["Target"].string as NSString).standardizingPath })
+        // Guest destinations must not follow the host's filesystem symlinks.
+        let explicit = Set(requests.map { FilePath($0["Target"].string).lexicallyNormalized().string })
         for target in config["Volumes"].object.keys.sorted()
-        where !explicit.contains((target as NSString).standardizingPath) {
+        where !explicit.contains(FilePath(target).lexicallyNormalized().string) {
             requests.append(["Type": "volume", "Target": .string(target)])
         }
         var resolved: [ResolvedMount] = []
@@ -78,8 +80,11 @@ extension Store {
         var targets: Set<String> = []
         do {
             for mount in requests {
-                let target = (mount["Target"].string as NSString).standardizingPath
-                guard target.hasPrefix("/"), target != "/", !target.contains(where: { ":,\0".contains($0) }) else {
+                let requestedTarget = mount["Target"].string
+                let target = FilePath(requestedTarget).lexicallyNormalized().string
+                guard requestedTarget.hasPrefix("/"), target != "/",
+                    !requestedTarget.contains(where: { ":,\0".contains($0) })
+                else {
                     throw invalid("mount target must be an absolute non-root path")
                 }
                 guard targets.insert(target).inserted else { throw invalid("duplicate mount destination \(target)") }

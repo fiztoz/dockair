@@ -49,6 +49,7 @@ public protocol ContainerRuntime: Sendable {
     func networks() async throws -> [JSON]
     func createNetwork(name: String, internalOnly: Bool, subnet: String, labels: [String: String]) async throws
     func deleteNetwork(_ name: String) async throws
+    func checkDNSResolver(_ address: String) async -> Bool
 }
 
 extension ContainerRuntime {
@@ -111,9 +112,10 @@ public struct NativeRuntime: ContainerRuntime {
             arch: linuxVMArch(record.platform).arch, capAdd: h["CapAdd"].strings, capDrop: h["CapDrop"].strings,
             cidfile: "", detach: true,
             dns: Flags.DNS(
-                domain: nil, nameservers: h["Dns"].strings, options: h["DnsOptions"].strings,
-                searchDomains: h["DnsSearch"].strings),
-            dnsDisabled: false, entrypoint: explicitCommand?.first, initImage: nil,
+                domain: nil, nameservers: record.serviceDNSPath == nil ? h["Dns"].strings : [],
+                options: record.serviceDNSPath == nil ? h["DnsOptions"].strings : [],
+                searchDomains: record.serviceDNSPath == nil ? h["DnsSearch"].strings : []),
+            dnsDisabled: record.serviceDNSPath != nil, entrypoint: explicitCommand?.first, initImage: nil,
             kernel: nil, kernelArgs: [],
             labels: q["Labels"].stringMap.sorted { $0.key < $1.key }.map { "\($0.key)=\($0.value)" } + [
                 "io.dockair.id=\(record.id)"
@@ -128,6 +130,7 @@ public struct NativeRuntime: ContainerRuntime {
             },
             useInit: h["Init"].bool, virtualization: false,
             volumes: record.mounts.map { "\($0.source):\($0.destination)" + ($0.rw ? "" : ":ro") }
+                + (record.serviceDNSPath.map { ["\($0):/etc/resolv.conf:ro"] } ?? [])
         )
         // The upstream full initializer does not assign useInit in 1.3.1.
         management.useInit = h["Init"].bool

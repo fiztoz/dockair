@@ -1,6 +1,6 @@
 # Implementation architecture
 
-DockAir 0.5 is a Swift package. The CLI uses Swift Argument Parser, the Docker HTTP server uses SwiftNIO, and the runtime adapter links Apple Container 1.3.1 and Containerization 0.42.0. Package.resolved locks the full dependency graph.
+DockAir 0.6 is a Swift package. The CLI uses Swift Argument Parser, the Docker HTTP server uses SwiftNIO, and the runtime adapter links Apple Container 1.3.1 and Containerization 0.42.0. Package.resolved locks the full dependency graph.
 
 ```text
 Docker CLI / compatible API client
@@ -41,6 +41,7 @@ DockAir targets macOS and Apple's container stack. Swift lets it use public nati
 | Attach.swift, Console.swift, ConsoleInput.swift | Pre-start attachment, persistent TTY input, duplex sockets, detach keys and terminal resizing |
 | Reconciliation.swift | Startup and periodic native-run discovery, process reconnection and stale-observer protection |
 | Supervision.swift, Health.swift | Persisted restart intent, bounded retry scheduling, cancellable guest health probes and bounded health history |
+| ServiceDiscovery.swift, ServiceDNS.swift | Network-scoped alias snapshots, CoreDNS helper ownership/recovery and resolver file updates |
 | Images.swift, Networks.swift | Docker image, network and volume routes |
 | Build.swift, ProcessRunner.swift | Archive validation and bounded native builder invocation |
 | Sandbox.swift | Native disposable workload, cancellation and independent cleanup |
@@ -81,6 +82,12 @@ Restart intent, attempt count and manual-stop state extend the existing schema w
 Each observed run owns one health task. Probes execute outside the gateway mutation gate, capture at most 4096 output bytes, and race a deadline. Cancellation waits for exec cleanup before the next probe. Results recheck the native ownership label and start timestamp under the gate before updating health state and emitting a transition event. The latest five results stay in memory. Shutdown cancels probes and releases the gate before awaiting their completion.
 
 Apple's typed OCI image configuration drops Docker extension fields. Image lookup therefore reads the original configuration blob through the public content client, preserving `Healthcheck`, `Shell`, `Volumes` and other Docker metadata. Explicit health fields override inherited values; `NONE` disables execution. Image health probes run with the native container's execution context.
+
+## Service discovery
+
+Managed networks lazily create a CoreDNS 1.14.7 microVM through the same native Swift adapter. Its configuration is generated from matching network/container ownership and current run state. The gateway refreshes network-scoped records during reconciliation; duplicate aliases produce multiple addresses. Infrastructure helpers stay outside the Docker container store and survive gateway shutdown. Removing a network deletes only a helper with both matching ownership labels.
+
+Each workload's optional `ServiceDNSPath` extends schema 1 with a backward-compatible default. Native creation disables automatic DNS-file generation and mounts that file read-only. Helper restarts can change its IPv4 address, so reconciliation writes new resolver contents without replacing the inode. Atomic replacement invalidates a native single-file virtiofs export. Files use a fixed-length address-plus-comment section, a single bounded write and fsync, with ownership/link checks. CoreDNS configuration is shared as a directory and can be replaced atomically. See [service DNS](SERVICE_DNS.md) for timing, cost and recovery limits.
 
 ## Failure handling
 

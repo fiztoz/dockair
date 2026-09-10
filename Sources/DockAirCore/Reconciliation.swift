@@ -99,6 +99,7 @@ extension Gateway {
             }
         }
         await supervise(native)
+        await refreshServiceDNS()
     }
 
     func observe(

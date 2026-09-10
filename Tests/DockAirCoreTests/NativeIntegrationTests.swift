@@ -44,11 +44,14 @@ func nativeDockerCLI() async throws {
         return String(decoding: result.stdout, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
     }
     @Sendable func cleanup() async {
+        await server.stop()
         for record in store.snapshot().containers.values { try? await runtime.delete(record.runtimeName, force: true) }
-        for record in store.snapshot().networks.values { try? await runtime.deleteNetwork(record["Name"].string) }
+        for record in store.snapshot().networks.values {
+            try? await gateway.removeServiceDNS(record)
+            try? await runtime.deleteNetwork(record["Name"].string)
+        }
         try? await runtime.deleteImage(tag + "-copy")
         try? await runtime.deleteImage(tag)
-        await server.stop()
     }
     do {
         #expect(try await text(["version", "--format", "{{.Server.APIVersion}}"]) == dockerAPIVersion)
@@ -147,6 +150,16 @@ func nativeDockerCLI() async throws {
         }
         await cleanup()
     } catch {
+        let observations = await gateway.observedExits
+        for record in store.snapshot().containers.values {
+            let native = try? await runtime.container(record.runtimeName)
+            let diagnostic: JSON = [
+                "name": .string(record.name), "nativeStatus": native?["status"] ?? .null,
+                "savedExit": record.exitCode.map { .integer(Int64($0)) } ?? .null,
+                "observationFailure": record.runID.flatMap { observations.failure($0) }.map(JSON.string) ?? .null,
+            ]
+            if let data = try? diagnostic.data() { FileHandle.standardError.write(data + Data("\n".utf8)) }
+        }
         await cleanup()
         throw error
     }

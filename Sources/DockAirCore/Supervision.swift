@@ -113,6 +113,17 @@ extension Gateway {
         let console = try await consoleForStart(record)
         let process: any RuntimeProcess
         do {
+            if let path = record.serviceDNSPath {
+                guard
+                    let network = store.snapshot().networks.values.first(where: {
+                        containerNetworkNames(record).isSubset(of: [$0["ID"].string, $0["Name"].string])
+                    })
+                else { throw conflict("service DNS network is missing") }
+                guard path == (try serviceDNSDirectory(network["ID"].string)) + "/" + record.id + ".resolv" else {
+                    throw invalid("unexpected service DNS file path")
+                }
+                _ = try await prepareServiceDNS(record, network: network)
+            }
             process = try await runtime.start(record.runtimeName, stdin: console.stdin)
             await console.connected(process)
         } catch {

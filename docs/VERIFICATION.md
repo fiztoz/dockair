@@ -1,5 +1,22 @@
 # Swift verification record
 
+## 0.6.0: service DNS and network aliases
+
+Verified on **2026-09-10** with Apple Container **1.3.1**, Docker CLI **29.8.0**, Compose **5.5.1**, macOS **26.6.2** and Xcode Swift **6.3.3**. The complete `make check SWIFTNIO_STRICT=1 DOCKAIR_TEST_RUNTIME=/usr/local/bin/container DOCKAIR_TEST_BUILD=1` run passes strict formatting and **69 Swift tests**, including **seven native suites** and both Dockerfile builds, in **43.632 seconds** excluding compilation after the final mount-path correction. No SwiftNIO late-shutdown diagnostic occurred. `make build` succeeds and `bin/dockair --version` reports **0.6.0**.
+
+- A default-network Compose project creates its DNS helper and reaches the HTTP service by `web` and `api.internal`. Repeated `up` keeps workload IDs; health-gated startup, stop/start and `down` work.
+- Two networks use the same `web` alias for different servers. An alias present only on the other network returns NXDOMAIN. Shared aliases return both live IPv4 addresses. Stops, removals and restarts update the table.
+- UDP and TCP lookups pass. Local AAAA queries return NOERROR with zero answers; external `example.com` lookup forwards successfully.
+- The helper restarts with a different IPv4 address while workloads remain running. Their read-only resolver files update in place and queries recover. Gateway restart preserves the existing helper run. Network removal cleans up its helper.
+- A separate native check verifies resolver-file updates for a non-root workload with a read-only root filesystem. Unit checks verify stable file identity, symlink/hard-link rejection, names, membership, ownership and helper replacement protection.
+- Resolver protection covers tmpfs, bind and volume mounts, including paths containing `.` or `..`. A failing regression exposed macOS host symlink resolution in guest mount destinations; guest paths now normalize lexically, and explicit mounts still override matching image volumes.
+
+The implementation uses one **256 MiB, one-vCPU CoreDNS 1.14.7 VM per used managed network**. Record updates take a few seconds; offline helpers retain their last published records. See the [DNS contract](SERVICE_DNS.md) and [Compose matrix](COMPOSE.md).
+
+The final run logged a transient helper-readiness timeout; retry recovered service and the DNS suite completed successfully.
+
+The first expanded concurrent run also hit a sandbox startup assertion (the two-second deadline expired before its output marker) and an EOF while waiting for a short-lived built container. Both tests then passed together, and the complete concurrent rerun passed all 69 tests. Their causes remain unconfirmed; no lifecycle fix is claimed. Native failure diagnostics were retained for follow-up investigation under concurrent load.
+
 ## 0.5.1: HTTP shutdown drainage
 
 Verified on **2026-09-10** with Apple Container **1.3.1**, Docker CLI **29.8.0**, Compose **5.5.1**, macOS **26.6.2** and Xcode Swift **6.3.3**. `make check SWIFTNIO_STRICT=1 DOCKAIR_TEST_RUNTIME=/usr/local/bin/container DOCKAIR_TEST_BUILD=1` passes strict formatting and **60 Swift tests**, including **five native suites** and both Dockerfile builds. Tests completed in **24.9 seconds**, excluding compilation. No SwiftNIO late-shutdown diagnostic occurred; strict mode makes that condition fatal. `make build` succeeds and `bin/dockair --version` reports **0.5.1**.
@@ -11,7 +28,7 @@ Verified on **2026-09-10** with Apple Container **1.3.1**, Docker CLI **29.8.0**
 
 The defect was a lifetime mismatch: closing a socket cancels its Swift task, but does not wait for a suspended native call to return. `GatewayServer.stop()` previously shut down the event loops while that task could still write or close its channel. The server now tracks sockets and request tasks independently, closes admission on shutdown, and drains both before stopping SwiftNIO. This also covers server-start failure cleanup. A native call that ignores cancellation can delay graceful shutdown until it returns; running containers remain alive.
 
-Service DNS and network aliases remain the next compatibility milestone.
+Service DNS and network aliases were the next compatibility milestone and are implemented in 0.6.0 above.
 
 ## 0.5.0: restart supervision, health checks and a Compose subset
 

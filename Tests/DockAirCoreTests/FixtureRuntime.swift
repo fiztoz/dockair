@@ -6,6 +6,7 @@ import Foundation
 actor FixtureRuntime: ContainerRuntime {
     var createCount = 0
     var records: [String: JSON] = [:]
+    var networkRecords: [String: JSON] = [:]
     var listedImages: [JSON] = [fixtureImage]
     var pushed: [String] = []
     var lastRecord: ContainerRecord?
@@ -40,10 +41,17 @@ actor FixtureRuntime: ContainerRuntime {
         createCount += 1
         lastRecord = record
         try await Task.sleep(for: .milliseconds(30))
+        var labels = record.config["Labels"]
+        labels["io.dockair.id"] = .string(record.id)
         records[record.runtimeName] = [
-            "id": .string(record.runtimeName), "status": ["state": "stopped"],
+            "id": .string(record.runtimeName),
+            "status": [
+                "state": "stopped",
+                "networks": network == "none"
+                    ? [] : [["network": .string(network), "ipv4Address": .string("10.0.0.\(createCount + 1)/24")]],
+            ],
             "configuration": [
-                "labels": ["io.dockair.id": .string(record.id)],
+                "labels": labels,
                 "initProcess": ["executable": "sleep", "arguments": ["300"], "environment": []],
                 "image": ["descriptor": ["digest": "sha256:fixture"]],
             ],
@@ -149,9 +157,15 @@ actor FixtureRuntime: ContainerRuntime {
     func tag(_ reference: String, target: String) {}
     func push(_ reference: String) { pushed.append(reference) }
     func deleteImage(_ reference: String) {}
-    func networks() -> [JSON] { [] }
-    func createNetwork(name: String, internalOnly: Bool, subnet: String, labels: [String: String]) {}
-    func deleteNetwork(_ name: String) {}
+    func networks() -> [JSON] { Array(networkRecords.values) }
+    func createNetwork(name: String, internalOnly: Bool, subnet: String, labels: [String: String]) {
+        networkRecords[name] = [
+            "id": .string(name), "configuration": ["labels": .strings(labels)],
+            "status": ["ipv4Subnet": "10.0.0.0/24", "ipv4Gateway": "10.0.0.1"],
+        ]
+    }
+    func deleteNetwork(_ name: String) { networkRecords.removeValue(forKey: name) }
+    func checkDNSResolver(_ address: String) -> Bool { true }
 }
 struct FixtureProcess: RuntimeProcess {
     func wait() async throws -> Int32 { 0 }

@@ -39,7 +39,8 @@ func temporaryDirectory() throws -> String {
         #expect(throws: (any Error).self) { try validateCreate(config) }
     }
     config = ["Image": "alpine:3.22", "NetworkingConfig": ["EndpointsConfig": ["bridge": ["Aliases": ["web"]]]]]
-    #expect(throws: (any Error).self) { try validateCreate(config) }
+    try validateCreate(config)
+    #expect(throws: (any Error).self) { try resolveContainerNetwork(&config, networks: [:]) }
     config = ["Image": "alpine:3.22", "Env": ["HOST_SECRET"]]
     #expect(throws: (any Error).self) { try validateCreate(config) }
 }

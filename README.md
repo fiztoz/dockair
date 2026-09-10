@@ -2,7 +2,7 @@
 
 A working Docker Engine API gateway for **Apple Container 1.3.x** on Apple Silicon. DockAir exposes a private Unix socket, translates supported Docker operations through Apple’s public Swift/XPC clients, and brokers named volumes as shared host directories.
 
-This repository started as [research](docs/README.md). Version **0.5.1** fixes HTTP shutdown cleanup, building on 0.5.0's restart policies, container health checks and verified Compose subset, alongside gateway recovery for interactive terminals and native exit observation. The research's full Docker/Compose/Buildx parity, GPU proxy, guest filesystem agent and memory ballooning remain roadmap items. The [compatibility contract](docs/COMPATIBILITY.md) is the source of truth for shipped behavior.
+This repository started as [research](docs/README.md). Version **0.6.0** adds network aliases and service DNS, including a verified default-network Compose example. It retains restart policies, health checks, terminal recovery and clean HTTP shutdown. The research's full Docker/Compose/Buildx parity, GPU proxy, guest filesystem agent and memory ballooning remain roadmap items. The [compatibility contract](docs/COMPATIBILITY.md) is the source of truth for shipped behavior.
 
 ## Quick start
 
@@ -123,7 +123,15 @@ docker compose -p dockair-demo -f examples/compose-dockair/compose.yaml down -v
 
 Health checks support `CMD`, `CMD-SHELL`, intervals, timeouts, retry counts and startup grace. Image `HEALTHCHECK` defaults are inherited; `--no-healthcheck` disables them. Health status changes appear in inspection, `docker ps` and live events. An unhealthy check does not itself restart the container. Health history is bounded and resets when the gateway reconnects.
 
-The Compose example uses `network_mode: none`; services exchange files through a volume. Default Compose networking still requires service DNS and aliases. See the exact [Compose verification matrix](docs/COMPOSE.md) before adapting another stack.
+The shared-volume example above uses `network_mode: none`. For service-to-service HTTP over a default Compose network:
+
+```sh
+docker compose -p dockair-dns -f examples/compose-dns/compose.yaml up -d --wait
+docker compose -p dockair-dns -f examples/compose-dns/compose.yaml exec -T reader wget -qO- http://api.internal:8080/
+docker compose -p dockair-dns -f examples/compose-dns/compose.yaml down
+```
+
+DockAir-created networks resolve container names, short IDs and aliases, including shared aliases. Each used network starts one additional 256 MiB, one-vCPU CoreDNS helper VM; removing the network removes its helper. New records converge within a few seconds. Helpers survive gateway shutdown with their last published records and recover after restart. See [service DNS behavior and limits](docs/SERVICE_DNS.md) and the exact [Compose verification matrix](docs/COMPOSE.md).
 
 ## Shared volumes
 
@@ -173,11 +181,11 @@ DOCKAIR_TEST_RUNTIME="$(command -v container)" DOCKAIR_TEST_BUILD=1 \
   make test-native
 ```
 
-Default tests use a fixture runtime and exercise the real Docker CLI when installed. Full Xcode is needed for Swift Testing; `make` selects `/Applications/Xcode.app` when available without changing your global developer setting. Native tests create temporary containers and networks and clean them up; pulled Alpine and Python images remain cached. Tests need permission to bind local Unix sockets. See [verification results](docs/VERIFICATION.md) and [implementation architecture](docs/IMPLEMENTATION.md).
+Default tests use a fixture runtime and exercise the real Docker CLI when installed. Full Xcode is needed for Swift Testing; `make` selects `/Applications/Xcode.app` when available without changing your global developer setting. Native tests create temporary containers and networks and clean them up; pulled Alpine, Python and CoreDNS images remain cached. Tests need permission to bind local Unix sockets. See [verification results](docs/VERIFICATION.md) and [implementation architecture](docs/IMPLEMENTATION.md).
 
 ## Next milestones
 
-1. Add network aliases and service DNS, then expand the verified Compose matrix beyond isolated-network workloads.
+1. Investigate intermittent native startup/exit-observation timing under concurrent load; expand Compose coverage to network connect/disconnect and multiple networks.
 2. BuildKit session proxying, archive transfer, Testcontainers and Dev Containers verification.
 3. Optional host inference integration, filesystem notifications and measured VM resource management.
 

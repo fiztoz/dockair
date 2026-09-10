@@ -97,7 +97,10 @@ extension Gateway {
         emit("network", "create", id, labels: q["Labels"])
         return try Response(
             201,
-            json: ["Id": .string(id), "Warning": "Network aliases and Docker Compose service DNS are not supported."])
+            json: [
+                "Id": .string(id),
+                "Warning": "Service DNS starts one 256 MiB helper VM when the network is first used.",
+            ])
     }
     func networkRoute(_ request: Request, ref: String) async throws -> Response {
         var name = "default"
@@ -120,8 +123,13 @@ extension Gateway {
             }) {
                 throw conflict("network \(name) is in use")
             }
+            try await removeServiceDNS(record)
             do { try await runtime.deleteNetwork(name) } catch { if runtimeError(error).status != 404 { throw error } }
             try store.update { $0.networks.removeValue(forKey: record["ID"].string) }
+            if record["ServiceDNS"].bool {
+                let directory = try serviceDNSDirectory(id)
+                try? FileManager.default.removeItem(atPath: directory)
+            }
             emit("network", "destroy", record["ID"].string, labels: record["Labels"])
             return Response()
         }

@@ -1,5 +1,6 @@
 import Darwin
 import Foundation
+import SystemPackage
 
 func validateCreate(_ q: JSON) throws {
     try checkFields(
@@ -76,7 +77,15 @@ func validateCreate(_ q: JSON) throws {
     for endpoint in networking["EndpointsConfig"].object.values {
         try checkFields(endpoint, allowed: ["Aliases", "NetworkID", "IPAMConfig"])
         try validateTypes(endpoint, strings: ["NetworkID"], maps: ["IPAMConfig"], stringArrays: ["Aliases"])
-        if !endpoint["Aliases"].isEmpty { throw unsupported("network aliases and Compose service DNS") }
+        guard endpoint["Aliases"].array.count <= 128 else { throw invalid("at most 128 network aliases are supported") }
+        for alias in endpoint["Aliases"].strings {
+            guard discoveryName(alias) != nil,
+                alias.lowercased().trimmingCharacters(in: CharacterSet(charactersIn: "."))
+                    != "dockair-dns-ready.invalid"
+            else {
+                throw invalid("invalid or reserved network alias: \(alias)")
+            }
+        }
         if !endpoint["IPAMConfig"].isEmpty { throw unsupported("static container IP addresses") }
     }
 }
@@ -161,6 +170,50 @@ func nativeNetwork(_ name: String) throws -> String {
     return name
 }
 
+func resolveContainerNetwork(_ config: inout JSON, networks: [String: JSON]) throws -> String {
+    func resolve(_ reference: String) throws -> String {
+        try nativeNetwork(networks[reference]?["Name"].string ?? reference)
+    }
+    let hostMode = config["HostConfig"]["NetworkMode"].string
+    var network = try resolve(hostMode)
+    let endpoints = config["NetworkingConfig"]["EndpointsConfig"].object
+    for (reference, endpoint) in endpoints {
+        let selected = try resolve(reference)
+        guard hostMode.isEmpty || network == selected else {
+            throw unsupported("mismatched NetworkMode and EndpointsConfig")
+        }
+        network = selected
+        let owned = networks.values.first { $0["Name"].string == selected }
+        if !endpoint["NetworkID"].isEmpty {
+            guard
+                endpoint["NetworkID"].string == owned?["ID"].string
+                    || (selected == "default" && endpoint["NetworkID"].string == "dockair-default")
+            else {
+                throw invalid("endpoint NetworkID does not match the selected network")
+            }
+        }
+        if !endpoint["Aliases"].isEmpty && owned == nil {
+            throw unsupported("aliases require a DockAir-created network")
+        }
+        var networking = config["NetworkingConfig"]
+        networking["EndpointsConfig"] = .object([selected == "default" ? "bridge" : selected: endpoint])
+        config["NetworkingConfig"] = networking
+    }
+    var host = config["HostConfig"]
+    host["NetworkMode"] = .string(network == "default" ? "bridge" : network)
+    config["HostConfig"] = host
+    if networks.values.contains(where: { $0["Name"].string == network }) {
+        if !host["Dns"].isEmpty { throw unsupported("custom DNS servers on a service DNS network") }
+        for target in host["Tmpfs"].object.keys {
+            if ["/", "/etc", "/etc/resolv.conf"].contains(FilePath(target).lexicallyNormalized().string) {
+                throw unsupported("tmpfs mounts over the managed resolver file")
+            }
+        }
+        _ = try resolverContents("127.0.0.1", config: config)
+    }
+    return network
+}
+
 func containerState(_ native: JSON) -> String {
     switch native["status"]["state"].string {
     case "running", "stopping": "running"
@@ -227,6 +280,19 @@ func networkSettings(_ record: ContainerRecord, _ native: JSON?, networks: [Stri
     var connections: [String: JSON] = [:]
     var address = ""
     var gateway = ""
+    if record.serviceDNSPath != nil {
+        for network in networks.values
+        where containerNetworkNames(record).isSubset(of: [network["ID"].string, network["Name"].string]) {
+            let name = network["Name"].string
+            let aliases = record.config["NetworkingConfig"]["EndpointsConfig"][name]["Aliases"].strings
+            connections[name] = [
+                "NetworkID": network["ID"], "EndpointID": .string(record.id), "IPAddress": "", "Gateway": "",
+                "IPPrefixLen": 0,
+                "Aliases": .strings(aliases),
+                "DNSNames": .strings(Array(Set([record.name, String(record.id.prefix(12))] + aliases)).sorted()),
+            ]
+        }
+    }
     for attachment in native?["status"]["networks"].array ?? [] {
         var name = attachment["network"].string
         var id = name
@@ -239,11 +305,13 @@ func networkSettings(_ record: ContainerRecord, _ native: JSON?, networks: [Stri
         let parts = attachment["ipv4Address"].string.split(separator: "/")
         address = parts.first.map(String.init) ?? ""
         gateway = attachment["ipv4Gateway"].string
-        connections[name] = [
+        var connection = connections[name] ?? [:]
+        for (key, value) in JSON.object([
             "NetworkID": .string(id), "EndpointID": .string(record.id), "Gateway": .string(gateway),
             "IPAddress": .string(address), "IPPrefixLen": .integer(parts.count > 1 ? Int64(parts[1]) ?? 0 : 0),
             "MacAddress": attachment["macAddress"],
-        ]
+        ]).object { connection[key] = value }
+        connections[name] = connection
     }
     return [
         "Networks": .object(connections), "Ports": dockerPorts(record).1, "IPAddress": .string(address),
