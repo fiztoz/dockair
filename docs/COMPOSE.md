@@ -1,6 +1,6 @@
 # Compose verification matrix
 
-Verified on 2026-09-10 with DockAir **0.6.0**, Docker CLI **29.8.0**, Compose **5.5.1** and Apple Container **1.3.1**. DockAir targets a defined Compose subset. The example at [examples/compose-dockair](../examples/compose-dockair/README.md) has two Alpine services, a shared named volume and a health dependency. Both services use `network_mode: none`; their communication is through files.
+Verified on 2026-09-10 with DockAir **0.6.1**, Docker CLI **29.8.0**, Compose **5.5.1** and Apple Container **1.3.1**. DockAir targets a defined Compose subset. The example at [examples/compose-dockair](../examples/compose-dockair/README.md) has two Alpine services, a shared named volume and a health dependency. Both services use `network_mode: none`; their communication is through files.
 
 ## Tested lifecycle
 
@@ -40,6 +40,8 @@ Each used managed network adds a 256 MiB, one-vCPU DNS VM. Record updates take a
 ## Outside this matrix
 
 Multiple networks, dynamic port allocation, network connect/disconnect, Docker Buildx sessions, `docker update`, `compose watch`, Swarm deployment options and arbitrary existing Compose stacks are not certified by these tests. The Opossum example is a separate native integration.
+
+Adding the optional four-gateway stress workload to the complete suite exposed intermittent health and terminal-test failures; see the [timing verification record](VERIFICATION.md#061-early-exit-observation-and-native-timing-coverage). This matrix reflects the normal native-enabled suite.
 
 ## Reproduce
 

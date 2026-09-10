@@ -2,7 +2,7 @@
 
 A working Docker Engine API gateway for **Apple Container 1.3.x** on Apple Silicon. DockAir exposes a private Unix socket, translates supported Docker operations through Apple’s public Swift/XPC clients, and brokers named volumes as shared host directories.
 
-This repository started as [research](docs/README.md). Version **0.6.0** adds network aliases and service DNS, including a verified default-network Compose example. It retains restart policies, health checks, terminal recovery and clean HTTP shutdown. The research's full Docker/Compose/Buildx parity, GPU proxy, guest filesystem agent and memory ballooning remain roadmap items. The [compatibility contract](docs/COMPATIBILITY.md) is the source of truth for shipped behavior.
+This repository started as [research](docs/README.md). Version **0.6.1** fixes exit observation for short-lived workloads by registering the native wait before starting the guest. It retains network aliases, service DNS, restart policies, health checks, terminal recovery and clean HTTP shutdown. The research's full Docker/Compose/Buildx parity, GPU proxy, guest filesystem agent and memory ballooning remain roadmap items. The [compatibility contract](docs/COMPATIBILITY.md) is the source of truth for shipped behavior.
 
 ## Quick start
 
@@ -179,13 +179,17 @@ DOCKAIR_TEST_RUNTIME="$(command -v container)" \
 # Also exercise a real Dockerfile build (starts Apple's builder VM):
 DOCKAIR_TEST_RUNTIME="$(command -v container)" DOCKAIR_TEST_BUILD=1 \
   make test-native
+
+# Check 48 immediate-exit guests across four concurrent private gateways:
+DOCKAIR_TEST_RUNTIME="$(command -v container)" DOCKAIR_TEST_STRESS=1 \
+  make check FILTER=nativeConcurrentShortRuns
 ```
 
 Default tests use a fixture runtime and exercise the real Docker CLI when installed. Full Xcode is needed for Swift Testing; `make` selects `/Applications/Xcode.app` when available without changing your global developer setting. Native tests create temporary containers and networks and clean them up; pulled Alpine, Python and CoreDNS images remain cached. Tests need permission to bind local Unix sockets. See [verification results](docs/VERIFICATION.md) and [implementation architecture](docs/IMPLEMENTATION.md).
 
 ## Next milestones
 
-1. Investigate intermittent native startup/exit-observation timing under concurrent load; expand Compose coverage to network connect/disconnect and multiple networks.
+1. Investigate the additional health/terminal failures found with the optional stress workload; expand Compose coverage to network connect/disconnect and multiple networks. See the [verification record](docs/VERIFICATION.md#061-early-exit-observation-and-native-timing-coverage).
 2. BuildKit session proxying, archive transfer, Testcontainers and Dev Containers verification.
 3. Optional host inference integration, filesystem notifications and measured VM resource management.
 

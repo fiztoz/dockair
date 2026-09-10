@@ -70,9 +70,10 @@ extension NativeRuntime {
             id: name, stdio: xpcTransferStdio([nil, stdout.fileHandleForWriting, stderr.fileHandleForWriting]))
         try stdout.fileHandleForWriting.close()
         try stderr.fileHandleForWriting.close()
+        let observed = NativeProcess(containerID: name, processID: process.id)
         return try await withTaskCancellationHandler {
             try Task.checkCancellation()
-            try await process.start()
+            try await observed.start()
             if Task.isCancelled {
                 try? await signalNativeProcess(container: name, process: process.id)
                 throw CancellationError()
@@ -86,7 +87,7 @@ extension NativeRuntime {
                     try await pump(stderr.fileHandleForReading) { try await output(2, $0) }
                     return nil
                 }
-                group.addTask { try await process.wait() }
+                group.addTask { try await observed.wait() }
                 var code: Int32 = -1
                 do { for try await value in group { if let value { code = value } } } catch {
                     try? await signalNativeProcess(container: name, process: process.id)

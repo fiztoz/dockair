@@ -12,30 +12,33 @@ func nativeSandboxCancellation() async throws {
     try Data("import time\nprint('sandbox-started', flush=True)\ntime.sleep(60)\n".utf8)
         .write(to: URL(fileURLWithPath: file))
     let runtime = try await NativeRuntime()
-    // Warm image preparation so the short deadline exercises a running guest.
+    // Cache the image, but allow the deadline to expire during VM startup:
+    // the execution budget includes creation and native calls can finish after cancellation.
     try await runtime.pull("python:3.12-alpine", platform: "linux/arm64")
     let before = Set(try await runtime.containers().map { $0["id"].string })
-    let started = Mutex(false)
     let begin = ContinuousClock.now
     await #expect(throws: DeadlineExceeded.self) {
         _ = try await runtime.sandbox(
             file: file, image: "python:3.12-alpine", memory: 268_435_456, cpus: 1, timeout: .seconds(2)
-        ) { _, data in
-            if String(decoding: data, as: UTF8.self).contains("sandbox-started") {
-                started.withLock { $0 = true }
-            }
-        }
+        ) { _, _ in }
     }
-    #expect(started.withLock { $0 }, "pre-pull python:3.12-alpine so this check reaches guest execution")
     #expect(ContinuousClock.now - begin < .seconds(10))
+    let afterDeadline = Set(try await runtime.containers().map { $0["id"].string })
+    #expect(afterDeadline.subtracting(before).filter { $0.hasPrefix("dockair-sandbox-") }.isEmpty)
 
+    // Separately prove cancellation of a running guest by waiting for its output.
     let (ready, continuation) = AsyncStream.makeStream(of: Bool.self, bufferingPolicy: .bufferingOldest(1))
+    let output = Mutex(Data())
     let execution = Task {
         defer { continuation.finish() }
         return try await runtime.sandbox(
             file: file, image: "python:3.12-alpine", memory: 268_435_456, cpus: 1, timeout: .seconds(30)
         ) { _, data in
-            if String(decoding: data, as: UTF8.self).contains("sandbox-started") {
+            let started = output.withLock {
+                $0.append(data)
+                return String(decoding: $0, as: UTF8.self).contains("sandbox-started")
+            }
+            if started {
                 continuation.yield(true)
             }
         }

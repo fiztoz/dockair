@@ -99,7 +99,9 @@ func nativeSupervisionAndCompose() async throws {
         let timedOut = try await runHealthProbe(runtime: runtime, name: healthName, options: timeoutProbe)
         #expect(timedOut["ExitCode"].int == -1 && timedOut["Output"].string.contains("timeout"))
         #expect(try await call(["inspect", "-f", "{{.State.Running}}", healthName]) == "true")
-        #expect(try await call(["ps", "--filter", "health=healthy", "--format", "{{.Names}}"]) == healthName)
+        let healthyNames = try await call(["ps", "--filter", "health=healthy", "--format", "{{.Names}}"])
+        let healthDiagnostic = try await call(["inspect", "-f", "{{json .State.Health}}", healthName])
+        #expect(healthyNames == healthName, "Health at the filtered-list check: \(healthDiagnostic)")
         _ = try await call(["rm", "-f", healthName])
 
         if ProcessInfo.processInfo.environment["DOCKAIR_TEST_BUILD"] == "1" {
@@ -129,6 +131,11 @@ func nativeSupervisionAndCompose() async throws {
         }
         await cleanup()
     } catch {
+        for record in store.snapshot().containers.values {
+            let result = try? await docker.run(
+                ["inspect", "-f", "{{.Name}} {{json .State.Health}}", record.id], timeout: .seconds(5))
+            if let result { FileHandle.standardError.write(result.stdout + result.stderr) }
+        }
         await cleanup()
         throw error
     }

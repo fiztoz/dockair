@@ -150,8 +150,9 @@ public struct NativeRuntime: ContainerRuntime {
 
     public func start(_ name: String, stdin: FileHandle?) async throws -> any RuntimeProcess {
         let process = try await client.bootstrap(id: name, stdio: xpcTransferStdio([stdin, nil, nil]))
-        try await process.start()
-        return NativeProcess(containerID: name, processID: process.id)
+        let observed = NativeProcess(containerID: name, processID: process.id)
+        try await observed.start()
+        return observed
     }
     public func reconnect(_ name: String) async throws -> any RuntimeProcess {
         guard try await client.get(id: name).status == .running else {
@@ -210,10 +211,11 @@ public struct NativeRuntime: ContainerRuntime {
             ]))
         try stdout.fileHandleForWriting.close()
         try stderr.fileHandleForWriting.close()
+        let observed = NativeProcess(containerID: name, processID: process.id)
         return try await withTaskCancellationHandler {
             try Task.checkCancellation()
-            try await process.start()
-            await started(NativeProcess(containerID: name, processID: process.id))
+            try await observed.start()
+            await started(observed)
             if Task.isCancelled {
                 try? await signalNativeProcess(container: name, process: process.id)
                 throw CancellationError()
@@ -231,7 +233,7 @@ public struct NativeRuntime: ContainerRuntime {
                     }
                     return nil
                 }
-                group.addTask { try await process.wait() }
+                group.addTask { try await observed.wait() }
                 var code: Int32 = -1
                 do { for try await result in group { if let result { code = result } } } catch {
                     try? await signalNativeProcess(container: name, process: process.id)
@@ -324,22 +326,16 @@ public struct NativeRuntime: ContainerRuntime {
 struct NativeProcess: RuntimeProcess {
     let containerID: String
     let processID: String
-    func wait() async throws -> Int32 {
-        // A dedicated connection lets shutdown cancel observation without killing
-        // the guest or closing another operation's XPC connection.
-        let client = XPCClient(service: "com.apple.container.apiserver")
-        return try await withTaskCancellationHandler {
-            try Task.checkCancellation()
-            let request = XPCMessage(route: .containerWait)
-            request.set(key: .id, value: containerID)
-            request.set(key: .processIdentifier, value: processID)
-            let response = try await client.send(request)
-            try Task.checkCancellation()
-            return Int32(response.int64(key: .exitCode))
-        } onCancel: {
-            client.close()
-        }
+    private let observation: NativeExitObservation
+
+    init(containerID: String, processID: String) {
+        self.containerID = containerID
+        self.processID = processID
+        observation = NativeExitObservation(containerID: containerID, processID: processID)
     }
+
+    func start() async throws { try await observation.start(containerID: containerID, processID: processID) }
+    func wait() async throws -> Int32 { try await observation.wait() }
     func kill() async throws { try await signalNativeProcess(container: containerID, process: processID) }
     func resize(height: UInt16, width: UInt16) async throws {
         let request = XPCMessage(route: .containerResize)

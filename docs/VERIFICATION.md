@@ -1,5 +1,45 @@
 # Swift verification record
 
+## 0.6.1: early exit observation and native timing coverage
+
+Investigated on **2026-09-10–11**, using the same host and runtime versions as 0.6.0 below.
+
+The standard native-enabled `make check SWIFTNIO_STRICT=1 DOCKAIR_TEST_RUNTIME=/usr/local/bin/container DOCKAIR_TEST_BUILD=1` passes strict formatting and **70 executed tests**, including **eight native suites** and both Dockerfile builds, in **45.654 seconds** excluding compilation. Swift Testing reports 71 registered tests with the extra stress test skipped. No SwiftNIO late-shutdown diagnostic occurred.
+
+The final focused check on **2026-09-11**, selecting `native(ConcurrentShortRuns|ExitObservationSurvivesDelayedConsumer)` with the native and stress opt-ins, passes all **48 immediate-exit runs** plus the delayed-consumer regression in **32.538 seconds**. `make build` succeeds; `bin/dockair --version` reports **0.6.1**.
+
+Concurrent stress reproduced the short-run Docker wait EOF. The captured native state was `stopped`, with no saved exit code and an observation error of `no runtime client exists: container is stopped`. DockAir previously registered its native wait only after start, terminal setup, inspection and metadata persistence. Apple can tear down the runtime during that gap, leaving no client from which to obtain the exit code.
+
+The adapter now submits the native wait before start on the same dedicated XPC connection and retains the reply for later consumers. Container starts, exec and sandbox execution share this path. Recovered runs submit observation when their process handle is acquired. Cancelling or dropping observation closes only its connection; it does not kill the guest. No exit status is inferred from a stopped snapshot.
+
+`nativeExitObservationSurvivesDelayedConsumer` makes the failure deterministic by withholding consumption until Apple's snapshot reports the VM stopped. It failed before the fix with the same native error in 2.976s, then passed in 2.883s, returning **37** twice from the retained result. The concurrent stress test also passed all 48 immediate exits after the fix. Existing gateway recovery checks cover graceful shutdown and SIGKILL while a TTY remains alive.
+
+The two-second sandbox test incorrectly required guest output before timeout. Its budget covers image preparation, VM creation, bootstrap and process start. Pre-pulling an image does not bound those native operations. The existing cancellation path can therefore correctly return `DeadlineExceeded` without delivering output.
+
+| Experiment | Result |
+| --- | --- |
+| Original complete concurrent suite | Reproduced the missing-marker assertion; all other tests, including both builds, passed |
+| Isolated sandbox with temporary phase timing | Process start returned at 0.624s, complete marker arrived at 0.634s, deadline returned at 2.144s; cancellation and cleanup passed |
+| Concurrent suite plus 48 immediate-exit guests, same phase timing | Process start returned at 2.815s with cancellation already set; deadline returned at 5.594s after cancellation work. The missing-marker assertion reproduced |
+| Separate ready-then-cancel sandbox under that load | Complete marker arrived at 5.311s; explicit cancellation and cleanup passed |
+| Four independent gateways, twelve immediate exits each | All 48 runs returned the expected 0, 7 or 23 through Docker wait and inspection, retained their output, and were removed |
+
+macOS denied debugger attachment, so phase timing and the native source path supplied the differential. The cancelled start path intentionally skips output pumping and kills the guest. The timing probes were removed after identifying the test assumption. The deadline check now permits expiration during startup and verifies cleanup immediately afterward. A separate check still requires guest readiness before cancellation; it accumulates output across callback boundaries.
+
+`nativeConcurrentShortRuns` retains the bounded opt-in stress regression with native-state and observation-failure diagnostics. Run it alone, or alongside the complete concurrent suite:
+
+```sh
+make check FILTER=nativeConcurrentShortRuns \
+  DOCKAIR_TEST_RUNTIME=/usr/local/bin/container DOCKAIR_TEST_STRESS=1
+
+make check SWIFTNIO_STRICT=1 DOCKAIR_TEST_RUNTIME=/usr/local/bin/container \
+  DOCKAIR_TEST_BUILD=1 DOCKAIR_TEST_STRESS=1
+```
+
+The stress test starts four independent private gateways and up to four additional workload VMs concurrently. Each case removes its resources; pulled images remain cached. It is disabled unless both native runtime and stress opt-ins are supplied. These observations establish no fixed startup or cleanup latency guarantee.
+
+The combined full-suite-plus-stress configuration is **not a clean verification gate yet**. Two post-fix runs passed all **96 short-run cases**, but one failed the existing Compose worker health dependency and the other timed out waiting for the terminal harness's resize marker. A pre-fix stress run also observed a healthy-filter assertion change after an earlier healthy inspection. Their causes remain unconfirmed; no health or terminal fix is claimed. Probe-history diagnostics now accompany supervision failures. The normal full suite passes with the original health and terminal settings. These additional load-sensitive checks remain a follow-up investigation.
+
 ## 0.6.0: service DNS and network aliases
 
 Verified on **2026-09-10** with Apple Container **1.3.1**, Docker CLI **29.8.0**, Compose **5.5.1**, macOS **26.6.2** and Xcode Swift **6.3.3**. The complete `make check SWIFTNIO_STRICT=1 DOCKAIR_TEST_RUNTIME=/usr/local/bin/container DOCKAIR_TEST_BUILD=1` run passes strict formatting and **69 Swift tests**, including **seven native suites** and both Dockerfile builds, in **43.632 seconds** excluding compilation after the final mount-path correction. No SwiftNIO late-shutdown diagnostic occurred. `make build` succeeds and `bin/dockair --version` reports **0.6.0**.
@@ -16,6 +56,8 @@ The implementation uses one **256 MiB, one-vCPU CoreDNS 1.14.7 VM per used manag
 The final run logged a transient helper-readiness timeout; retry recovered service and the DNS suite completed successfully.
 
 The first expanded concurrent run also hit a sandbox startup assertion (the two-second deadline expired before its output marker) and an EOF while waiting for a short-lived built container. Both tests then passed together, and the complete concurrent rerun passed all 69 tests. Their causes remain unconfirmed; no lifecycle fix is claimed. Native failure diagnostics were retained for follow-up investigation under concurrent load.
+
+Those two follow-ups are investigated and corrected in **0.6.1** above.
 
 ## 0.5.1: HTTP shutdown drainage
 

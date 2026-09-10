@@ -1,4 +1,4 @@
-# DockAir 0.6.0 compatibility contract
+# DockAir 0.6.1 compatibility contract
 
 Target: Apple Container **1.3.x**, Docker Engine API **1.41–1.45**, macOS 26+ on Apple Silicon. The Swift adapter links Apple Container 1.3.1 and checks the running service version through XPC before starting. Newer runtime APIs require verification before changing this guard.
 
