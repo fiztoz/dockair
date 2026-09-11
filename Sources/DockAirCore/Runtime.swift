@@ -32,6 +32,9 @@ public protocol ContainerRuntime: Sendable {
     func kill(_ name: String, signal: String) async throws
     func delete(_ name: String, force: Bool) async throws
     func logs(_ name: String) async throws -> FileHandle
+    /// Notify `started` once execution begins, before forwarding output. Health
+    /// checks start their command deadline at this notification. On cancellation,
+    /// stop the exec and await its cleanup before returning.
     func execute(
         _ name: String, request: JSON, stdin: FileHandle?,
         started: @escaping @Sendable (any RuntimeProcess) async -> Void,

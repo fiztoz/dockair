@@ -78,6 +78,41 @@ import Testing
     #expect(binary["Output"].string.utf8.count <= 4096)
 }
 
+@Test func healthProbeTimeoutBeginsAfterExecStarts() async throws {
+    let runtime = FixtureRuntime()
+    let options = try #require(HealthOptions(["Healthcheck": ["Test": ["CMD", "probe"], "Timeout": 50_000_000]]))
+    // Startup exceeds the probe budget, but the command itself succeeds immediately.
+    await runtime.probe(code: 0, output: Data("ready".utf8), startDelay: .milliseconds(200))
+    let result = try await runHealthProbe(runtime: runtime, name: "fixture", options: options)
+    #expect(result["ExitCode"].int == 0 && result["Output"].string == "ready")
+    #expect(await runtime.cancelledExecutions == 0)
+}
+
+@Test func healthProbeStartupTimeoutCancelsPendingExec() async throws {
+    let runtime = FixtureRuntime()
+    let options = try #require(HealthOptions(["Healthcheck": ["Test": ["CMD", "probe"]]]))
+    await runtime.probe(code: 0, startDelay: .seconds(30))
+    let result = try await runHealthProbe(
+        runtime: runtime, name: "fixture", options: options, startTimeout: .milliseconds(20))
+    #expect(result["ExitCode"].int == -1)
+    #expect(result["Output"].string.hasPrefix("Health check timed out starting exec"))
+    #expect(await runtime.startedExecutions == 0)
+    #expect(await runtime.cancelledExecutions == 1)
+}
+
+@Test(arguments: [false, true]) func healthProbeCancellationDrainsExec(afterStart: Bool) async throws {
+    let runtime = FixtureRuntime()
+    let options = try #require(HealthOptions(["Healthcheck": ["Test": ["CMD", "probe"]]]))
+    await runtime.probe(code: 0, delay: .seconds(30), startDelay: afterStart ? .zero : .seconds(30))
+    let probe = Task { try await runHealthProbe(runtime: runtime, name: "fixture", options: options) }
+    defer { probe.cancel() }
+    try await eventually { await runtime.executionCount == 1 }
+    if afterStart { try await eventually { await runtime.startedExecutions == 1 } }
+    probe.cancel()
+    await #expect(throws: CancellationError.self) { try await probe.value }
+    #expect(await runtime.cancelledExecutions == 1)
+}
+
 private func supervisedContainer(
     _ gateway: Gateway, name: String, policy: String, retries: Int64 = 0, health: JSON = .null
 ) async throws -> String {

@@ -15,18 +15,21 @@ actor FixtureRuntime: ContainerRuntime {
     var reconnectCount = 0
     var startCount = 0
     var executionCount = 0
+    var startedExecutions = 0
     var healthCode: Int32 = 0
     var healthOutput = Data()
     var healthDelay: Duration = .zero
+    var healthStartDelay: Duration = .zero
     var cancelledExecutions = 0
     var failStarts = false
     var deleteRequiresStopped = false
     func requireStoppedForDeletion() { deleteRequiresStopped = true }
     func setStartFailure(_ value: Bool) { failStarts = value }
-    func probe(code: Int32, output: Data = Data(), delay: Duration = .zero) {
+    func probe(code: Int32, output: Data = Data(), delay: Duration = .zero, startDelay: Duration = .zero) {
         healthCode = code
         healthOutput = output
         healthDelay = delay
+        healthStartDelay = startDelay
     }
     func holdProcess(_ process: ControlledProcess) { heldProcess = process }
     func replaceSnapshot(_ name: String, with snapshot: JSON) { records[name] = snapshot }
@@ -107,9 +110,13 @@ actor FixtureRuntime: ContainerRuntime {
         guard request["Cmd"].strings == ["fixture-echo"], let stdin else {
             executionCount += 1
             let code = healthCode
-            await started(FixtureProcess())
-            try await output(1, healthOutput)
-            do { try await Task.sleep(for: healthDelay) } catch {
+            do {
+                try await Task.sleep(for: healthStartDelay)
+                await started(FixtureProcess())
+                startedExecutions += 1
+                try await output(1, healthOutput)
+                try await Task.sleep(for: healthDelay)
+            } catch {
                 cancelledExecutions += 1
                 throw error
             }

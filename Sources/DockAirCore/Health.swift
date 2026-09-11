@@ -104,27 +104,66 @@ private final class HealthOutput: Sendable {
     var text: String { bytes.withLock { String(decoding: $0, as: UTF8.self) } }
 }
 
-/// Cancellation kills only the exec probe. Await its cleanup before starting another.
-func runHealthProbe(runtime: any ContainerRuntime, name: String, options: HealthOptions) async throws -> JSON {
+private enum HealthProbeEvent: Sendable {
+    case started(ContinuousClock.Instant)
+    case completed(Int32)
+    case startupTimeout
+    case timeout
+}
+
+/// Budget exec startup separately from the command, as Docker does. Cancellation
+/// kills only the exec probe; await its cleanup before starting another.
+func runHealthProbe(
+    runtime: any ContainerRuntime, name: String, options: HealthOptions, startTimeout: Duration = .seconds(30)
+) async throws -> JSON {
     let start = Date()
     let output = HealthOutput()
     var code: Int32 = -1
     var message = ""
     do {
-        let result = try await withThrowingTaskGroup(of: Int32?.self) { group in
+        let (starts, continuation) = AsyncStream<ContinuousClock.Instant>.makeStream(
+            bufferingPolicy: .bufferingOldest(1))
+        defer { continuation.finish() }
+        code = try await withThrowingTaskGroup(of: HealthProbeEvent.self, returning: Int32.self) { group in
             group.addTask {
-                try await runtime.execute(
+                let result = try await runtime.execute(
                     name, request: ["Cmd": .strings(options.command), "AttachStdout": true, "AttachStderr": true],
-                    stdin: nil, started: { _ in }, output: { _, bytes in output.append(bytes) })
+                    stdin: nil, started: { _ in continuation.yield(ContinuousClock.now) },
+                    output: { _, bytes in output.append(bytes) })
+                return .completed(result)
             }
             group.addTask {
-                try await Task.sleep(for: .nanoseconds(options.timeout))
-                return nil
+                guard let instant = await starts.first(where: { _ in true }) else { throw CancellationError() }
+                return .started(instant)
+            }
+            group.addTask {
+                try await Task.sleep(for: startTimeout)
+                return .startupTimeout
             }
             defer { group.cancelAll() }
-            return try await group.next()!
+            var running = false
+            while let event = try await group.next() {
+                switch event {
+                case .started(let instant):
+                    running = true
+                    group.addTask {
+                        try await Task.sleep(
+                            until: instant.advanced(by: .nanoseconds(options.timeout)), clock: .continuous)
+                        return .timeout
+                    }
+                case .completed(let result): return result
+                case .startupTimeout:
+                    if !running {
+                        message = "Health check timed out starting exec. "
+                        return -1
+                    }
+                case .timeout:
+                    message = "Health check exceeded timeout. "
+                    return -1
+                }
+            }
+            throw CancellationError()
         }
-        if let result { code = result } else { message = "Health check exceeded timeout. " }
     } catch {
         try Task.checkCancellation()
         message = "Health check failed: \(error). "

@@ -1,5 +1,30 @@
 # Swift verification record
 
+## 0.6.2: health timeouts and terminal timing
+
+Investigated on **2026-09-11**, using Docker CLI **29.8.0** (build `88096ef005`), Apple Container **1.3.1** and the same host/toolchain as 0.6.0 below.
+
+The final **0.6.2** `make check SWIFTNIO_STRICT=1 DOCKAIR_TEST_RUNTIME=/usr/local/bin/container DOCKAIR_TEST_BUILD=1 DOCKAIR_TEST_STRESS=1` passes strict formatting and **all 74 tests** in **73.023s**, excluding compilation. This includes **nine native suites**, both Dockerfile builds and all **48 immediate-exit guests**. The terminal suite passes in **34.936s**, supervision/Compose in **62.020s**, and recovery in **32.423s**. No SwiftNIO late-shutdown diagnostic occurred. One transient DNS helper-readiness timeout recovered before its suite passed.
+
+`make build` succeeds in **43.34s** and `bin/dockair --version` reports **0.6.2**.
+
+DockAir previously charged native exec setup and launch against `Healthcheck.Timeout`. A fixture with **200ms startup**, an immediately successful command and a **50ms probe timeout** failed in **0.058s**, cancelling the exec before it started. The existing execution-timeout control passed. This reproduces a timing-contract error independently of native VM load or health filtering.
+
+Health checks now use a separate **30s exec-start deadline**, then measure the configured command timeout from the runtime's started notification using a monotonic clock. This follows [Docker's health-check implementation](https://github.com/moby/moby/blob/v28.5.2/daemon/health.go#L99-L120). Startup timeout, command timeout and external cancellation all await exec cleanup. The startup budget is distinct from `StartPeriod`, which still controls failure accounting. The delayed-start regression passes in **0.215s**; focused checks also cover startup timeout, cancellation in both phases, bounded output and command timeout.
+
+The original terminal failure was reproduced by temporarily holding the initial **24×80 resize HTTP response for three seconds**. Docker's [`MonitorTtySize`](https://github.com/docker/cli/blob/master/cli/command/container/tty.go) sends that initial request before subscribing to `SIGWINCH`; a prompt can already be visible during this gap. The harness changed its host PTY to **37×111** and sent its only notification before the subscription existed.
+
+| Terminal experiment | Result |
+| --- | --- |
+| Twenty alternating resizes without injected delay | Passes in 9.995s |
+| Held initial response, original notification behavior | Fails in 20.733s with the same cursor-query/wrapped-command/resize-marker timeout as 0.6.1 |
+| Guest inspection after failure | Both `/dev/pts/0` and `/dev/console` remain 24×80; the shell is executing its size-wait loop |
+| Same held response, repeat notification until guest acknowledgment | Passes in 21.427s, retaining the original 15s acknowledgment deadline |
+
+The guest evidence rules out corrupted shell input in the controlled failure. The harness now repeats `SIGWINCH` while awaiting the size marker and exercises three alternating sizes. The same handling covers interactive exec. Cursor-position queries remain unanswered; they were a symptom in the recorded output, not the cause of this reproduction. Guest process and PTY-size diagnostics accompany future terminal timeouts. The temporary response delay was removed; no terminal runtime behavior changed. Docker clients can still miss a window change during their initial resize; another window change sends a fresh notification.
+
+The initial unmodified full stress run passed all 71 tests in 78.834s, and a focused supervision/terminal/stress run passed in 39.702s. An earlier complete run after the health fix also passed all **74 tests** in **71.397s**, with the examples' original one-second health timeouts. Native health failures did not recur during this investigation: the fixture proves the timeout mismatch, but does not establish that every historical unhealthy result had that cause.
+
 ## 0.6.1: early exit observation and native timing coverage
 
 Investigated on **2026-09-10–11**, using the same host and runtime versions as 0.6.0 below.
@@ -39,6 +64,8 @@ make check SWIFTNIO_STRICT=1 DOCKAIR_TEST_RUNTIME=/usr/local/bin/container \
 The stress test starts four independent private gateways and up to four additional workload VMs concurrently. Each case removes its resources; pulled images remain cached. It is disabled unless both native runtime and stress opt-ins are supplied. These observations establish no fixed startup or cleanup latency guarantee.
 
 The combined full-suite-plus-stress configuration is **not a clean verification gate yet**. Two post-fix runs passed all **96 short-run cases**, but one failed the existing Compose worker health dependency and the other timed out waiting for the terminal harness's resize marker. A pre-fix stress run also observed a healthy-filter assertion change after an earlier healthy inspection. Their causes remain unconfirmed; no health or terminal fix is claimed. Probe-history diagnostics now accompany supervision failures. The normal full suite passes with the original health and terminal settings. These additional load-sensitive checks remain a follow-up investigation.
+
+The follow-up investigation and changes are recorded in **0.6.2** above.
 
 ## 0.6.0: service DNS and network aliases
 

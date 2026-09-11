@@ -44,12 +44,17 @@ func nativeInteractiveDockerCLI() async throws {
                 clients.append(self)
             def send(self, value):
                 os.write(self.master, value)
-            def expect(self, value, timeout=15):
+            def expect(self, value, timeout=15, retry_resize=False):
                 until = time.monotonic() + timeout
                 while value not in self.buffer:
                     if time.monotonic() >= until:
                         state = subprocess.run(['ps', '-o', 'stat=,wchan=,comm=', '-p', str(self.process.pid)], capture_output=True)
+                        for name in resources:
+                            detail = subprocess.run(['docker', 'exec', name, 'sh', '-c', 'ps; for t in /dev/pts/[0-9]* /dev/console; do echo "$t"; stty -F "$t" size; done'], capture_output=True, timeout=10)
+                            print(name, detail.stdout, detail.stderr, flush=True)
                         raise AssertionError(('terminal timeout', value, self.buffer, self.process.poll(), state.stdout))
+                    if retry_resize:
+                        os.kill(self.process.pid, signal.SIGWINCH)
                     readable, _, _ = select.select([self.master], [], [], .1)
                     if readable:
                         try:
@@ -65,7 +70,10 @@ func nativeInteractiveDockerCLI() async throws {
                 fcntl.ioctl(self.master, termios.TIOCSWINSZ, struct.pack('HHHH', rows, columns, 0, 0))
                 os.kill(self.process.pid, signal.SIGWINCH)
                 self.send(('while [ "$(stty size)" != "%d %d" ]; do sleep .05; done; printf "resize-%%s\\n" ok\n' % (rows, columns)).encode())
-                self.expect(b'\r\nresize-ok\r\n')
+                # Docker's initial resize can still be awaiting its HTTP reply when
+                # the prompt arrives, before it subscribes to SIGWINCH. Repeat the
+                # notification until the guest confirms the size within our deadline.
+                self.expect(b'\r\nresize-ok\r\n', retry_resize=True)
                 self.expect(b'# ')
             def wait(self, code):
                 actual = self.process.wait(timeout=15)
@@ -96,7 +104,8 @@ func nativeInteractiveDockerCLI() async throws {
             terminal.send(b'printf "terminal-%s\\n" ok\n')
             terminal.expect(b'\r\nterminal-ok\r\n')
             terminal.expect(b'# ')
-            terminal.resize(37, 111)
+            for rows, columns in [(37, 111), (24, 80), (37, 111)]:
+                terminal.resize(rows, columns)
             terminal.send(b'sh -c \'printf "sleep-%s\\n" ready; exec sleep 30\'\n')
             terminal.expect(b'\r\nsleep-ready\r\n')
             terminal.send(b'\x03')
