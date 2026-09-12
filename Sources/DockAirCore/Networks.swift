@@ -1,6 +1,19 @@
 import Foundation
 
 extension Gateway {
+    /// Secondary attachments need the same ownership check as the DNS-serving primary.
+    func verifyMultipleNetworkOwnership(_ names: Set<String>) async throws {
+        guard names.count > 1 else { return }
+        let stored = store.snapshot().networks.values
+        let live = Dictionary(grouping: try await runtime.networks(), by: { $0["id"].string })
+        for name in names {
+            let owned = stored.filter { $0["Name"].string == name }
+            guard owned.count == 1, let candidates = live[name], candidates.count == 1,
+                candidates[0]["configuration"]["labels"]["io.dockair.id"].string == owned[0]["ID"].string
+            else { throw conflict("container network is missing or its ownership changed: \(name)") }
+        }
+    }
+
     func createVolume(_ request: Request) throws -> Response {
         let q = try request.json()
         try checkFields(q, allowed: ["Name", "Driver", "DriverOpts", "Labels"])

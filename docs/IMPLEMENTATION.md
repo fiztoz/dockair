@@ -1,6 +1,6 @@
 # Implementation architecture
 
-DockAir 0.6 is a Swift package. The CLI uses Swift Argument Parser, the Docker HTTP server uses SwiftNIO, and the runtime adapter links Apple Container 1.3.1 and Containerization 0.42.0. Package.resolved locks the full dependency graph.
+DockAir 0.7 is a Swift package. The CLI uses Swift Argument Parser, the Docker HTTP server uses SwiftNIO, and the runtime adapter links Apple Container 1.3.1 and Containerization 0.42.0. Package.resolved locks the full dependency graph.
 
 ```text
 Docker CLI / compatible API client
@@ -86,7 +86,9 @@ Apple's typed OCI image configuration drops Docker extension fields. Image looku
 
 ## Service discovery
 
-Managed networks lazily create a CoreDNS 1.14.7 microVM through the same native Swift adapter. Its configuration is generated from matching network/container ownership and current run state. The gateway refreshes network-scoped records during reconciliation; duplicate aliases produce multiple addresses. Infrastructure helpers stay outside the Docker container store and survive gateway shutdown. Removing a network deletes only a helper with both matching ownership labels.
+Managed networks selected as a workload's primary lazily create a CoreDNS 1.14.7 microVM through the same native Swift adapter. Its configuration is generated from matching network/container ownership and current run state. Creation normalizes up to four managed endpoints, preserves endpoint aliases, and passes the primary attachment first followed by the remaining names in lexical order. All network ownership labels are checked before creating or starting a multi-network workload. Apple 1.3.1 exposes creation-time attachments but no public update operation; connect/disconnect requests return a specific unsupported error.
+
+Reconciliation builds ordinary per-network records and source-address views for verified multi-network clients. A view combines records only from that client's complete, owned native attachment set. Equivalent membership sets share a CoreDNS view; filtered blocks precede the ordinary network block. Conflicting source-address memberships receive no combined view. Duplicate aliases produce all matching addresses. Infrastructure helpers stay outside the Docker container store and survive gateway shutdown. Removing a network deletes only a helper with both matching ownership labels; every configured attachment keeps its network in use.
 
 Each workload's optional `ServiceDNSPath` extends schema 1 with a backward-compatible default. Native creation disables automatic DNS-file generation and mounts that file read-only. Helper restarts can change its IPv4 address, so reconciliation writes new resolver contents without replacing the inode. Atomic replacement invalidates a native single-file virtiofs export. Files use a fixed-length address-plus-comment section, a single bounded write and fsync, with ownership/link checks. CoreDNS configuration is shared as a directory and can be replaced atomically. See [service DNS](SERVICE_DNS.md) for timing, cost and recovery limits.
 

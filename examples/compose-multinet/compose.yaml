@@ -1,0 +1,48 @@
+services:
+  web:
+    image: python:3.12-alpine
+    mem_limit: 256m
+    cpus: 1
+    command: [sh, -c, "mkdir -p /www; echo frontend-ready > /www/index.html; exec python3 -m http.server 8080 --directory /www"]
+    networks:
+      front:
+        aliases: [frontend.internal, shared.internal]
+    healthcheck:
+      test: [CMD, wget, -q, --spider, http://127.0.0.1:8080/]
+      interval: 1s
+      timeout: 2s
+      retries: 10
+  api:
+    image: python:3.12-alpine
+    mem_limit: 256m
+    cpus: 1
+    command: [sh, -c, "mkdir -p /www; echo backend-ready > /www/index.html; exec python3 -m http.server 8080 --directory /www"]
+    networks:
+      back:
+        aliases: [backend.internal, shared.internal]
+    healthcheck:
+      test: [CMD, wget, -q, --spider, http://127.0.0.1:8080/]
+      interval: 1s
+      timeout: 2s
+      retries: 10
+  client:
+    image: alpine:3.22
+    mem_limit: 256m
+    cpus: 1
+    command: [sleep, "300"]
+    networks: [front, back]
+    depends_on:
+      web:
+        condition: service_healthy
+      api:
+        condition: service_healthy
+    healthcheck:
+      test: [CMD-SHELL, "wget -qO- http://frontend.internal:8080/ && wget -qO- http://backend.internal:8080/"]
+      interval: 1s
+      timeout: 2s
+      retries: 10
+      start_period: 10s
+      start_interval: 500ms
+networks:
+  front:
+  back:

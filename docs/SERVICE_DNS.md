@@ -1,10 +1,10 @@
 # Service DNS
 
-DockAir 0.6 adds container names, short container IDs and network aliases on DockAir-created networks. The [Compose DNS example](../examples/compose-dns/README.md) demonstrates a service reaching another service by name without published ports.
+DockAir resolves container names, short container IDs and network aliases on DockAir-created networks. Version 0.7 adds DNS visibility across a container's multiple attachments. The [Compose DNS example](../examples/compose-dns/README.md) uses one network; the [multiple-network example](../examples/compose-multinet/README.md) connects a client to frontend and backend services.
 
 ## Runtime and cost
 
-The first container on a managed network starts one **256 MiB, one-vCPU CoreDNS helper VM**. DockAir pulls the pinned `coredns/coredns:1.14.7` image through Apple Container. The gateway remains unprivileged; it does not bind host port 53 or install a system DNS service. Default `bridge`, `network_mode: none` and native networks not created by DockAir retain their previous DNS behavior.
+The first container selecting a managed network as its primary starts one **256 MiB, one-vCPU CoreDNS helper VM** on that network. A container's secondary attachments do not require additional helpers. DockAir pulls the pinned `coredns/coredns:1.14.7` image through Apple Container. The gateway remains unprivileged; it does not bind host port 53 or install a system DNS service. Default `bridge`, `network_mode: none` and native networks not created by DockAir retain their previous DNS behavior.
 
 Helpers are infrastructure resources: they appear in native `container list`, but not in Docker container lists, counts or network membership. Each carries both the network ownership ID and a service-DNS label. Network deletion checks managed workload references, removes only the matching helper, then removes the network and its generated files. A stopped workload still keeps its network in use.
 
@@ -12,13 +12,17 @@ Helpers are infrastructure resources: they appear in native `container list`, bu
 
 `ServiceDiscovery` constructs each network's address table from persisted metadata and current native snapshots. Both network and container ownership must match. Missing, ambiguous, replaced and stopped containers are excluded; an observed exit overrides a native snapshot still marked running during teardown.
 
-Aliases are case-insensitive DNS names, including dotted names and Docker's underscore convention. Names are limited to 253 bytes, labels to 63 bytes and requests to 128 aliases. Several running containers may share an alias; the reply includes their IPv4 addresses in shuffled order. A name on one network does not contribute addresses to another network. Known names absent locally receive NXDOMAIN instead of being forwarded. Other queries go to the helper's native upstream resolver. Local names have A records; AAAA queries for them return an empty successful response.
+Aliases are case-insensitive DNS names, including dotted names and Docker's underscore convention. Names are limited to 253 bytes, labels to 63 bytes and each endpoint to 128 aliases. Several running containers may share an alias; the reply includes their IPv4 addresses in shuffled order. Each endpoint publishes its own aliases on its own network. Known names outside the caller's scope receive NXDOMAIN instead of being forwarded. Other queries go to the helper's native upstream resolver. Local names have A records; AAAA queries for them return an empty successful response.
+
+For a verified multi-network container, CoreDNS [views](https://coredns.io/plugins/view/) match its source IPv4 address on the receiving network and serve the union of records from all its attachments. Callers with the same memberships share a view. Single-network or unknown callers receive the receiving network's ordinary table. Every declared attachment must match a unique live attachment on an owned network; incomplete or replaced memberships do not create broader views. Ambiguous source addresses also fall back to the ordinary table. Shared names can resolve to several reachable addresses, with no preference between networks.
+
+These are discovery scopes, not access controls. DNS does not prevent IP spoofing, forwarding by a multi-network guest, direct IP connections or stale cached answers. View updates have the same convergence and offline limits as other records.
 
 Records update on the one-second reconciliation loop and CoreDNS's two-second configuration reload with one second of jitter. Changes normally converge within a few seconds; answers have a one-second TTL. Applications must tolerate this discovery delay and may apply their own DNS caching policies.
 
 ## Recovery and resolver files
 
-Native helper IPv4 addresses change after restart. Each managed workload receives a read-only host-file mount at `/etc/resolv.conf`. DockAir updates that file when the helper moves, preserving its inode and length. Atomic replacement breaks Apple's single-file virtiofs export, so this derived file uses one in-place write followed by `fsync`. The separate CoreDNS configuration is shared as a directory and is replaced atomically.
+Native helper IPv4 addresses change after restart. Each managed workload receives a read-only host-file mount at `/etc/resolv.conf`, pointing to its primary network's helper. The primary remains stable across restart; secondary networks never overwrite this file. DockAir updates it when the primary helper moves, preserving its inode and length. Atomic replacement breaks Apple's single-file virtiofs export, so this derived file uses one in-place write followed by `fsync`. The separate CoreDNS configuration is shared as a directory and is replaced atomically.
 
 Resolver files are readable by non-root guest users. Their host parent directories remain private, and writers reject symlinks, hard links, wrong ownership and unexpected file sizes. The original Docker DNS options and search domains determine each workload's resolver contents. The internal mount is not reported as a user-created Docker mount.
 
@@ -28,7 +32,7 @@ Gateway shutdown preserves helpers and their last published records. While the g
 
 ## Limits
 
-- One network per workload; no network connect/disconnect or static workload IPs.
+- Up to four DockAir-created networks selected at creation; no network connect/disconnect, static workload IPs or gateway-priority control. Multiple attachments cannot mix managed networks with built-in or unowned networks.
 - Custom `HostConfig.Dns` servers and mounts over `/etc` or `/etc/resolv.conf` are rejected on managed DNS networks. DNS search domains and options remain configurable.
 - No DNS service on the built-in bridge and no host `host.docker.internal` synthesis.
 - Helpers stay running until their network is removed, including while the gateway is stopped.
@@ -36,7 +40,7 @@ Gateway shutdown preserves helpers and their last published records. While the g
 
 ## Verification and references
 
-`nativeServiceDNSAndCompose` covers default Compose networking, dotted aliases, shared aliases, two-network separation, stop/start and deletion updates, helper IP changes, read-only resolver files, gateway recovery, UDP/TCP queries, AAAA NODATA and external forwarding. `nativeServiceDNSResolverFileRecovery` covers resolver updates in a running non-root workload with a read-only root filesystem. Unit tests cover membership validation, alias validation and file identity protections.
+`nativeServiceDNSAndCompose` covers default Compose networking, dotted aliases, shared aliases, two-network separation, stop/start and deletion updates, helper IP changes, read-only resolver files, gateway recovery, UDP/TCP queries, AAAA NODATA and external forwarding. `nativeMultipleNetworksAndCompose` covers combined views, endpoint aliases, single-network scope, repeated Compose up, lifecycle recovery and rejected attachment updates. `nativeServiceDNSResolverFileRecovery` covers resolver updates in a running non-root workload with a read-only root filesystem. Unit tests cover membership validation, alias validation and file identity protections.
 
 The transport experiments ruled out an unprivileged host port-53 listener (macOS returned EACCES) and immediate use of native IPv6 addresses (guest SLAAC readiness lags process start). A native regression demonstrates why resolver-file replacement must preserve the exported inode.
 

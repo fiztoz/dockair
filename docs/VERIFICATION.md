@@ -1,5 +1,25 @@
 # Swift verification record
 
+## 0.7.0: multiple networks and caller-scoped DNS
+
+Verified on **2026-09-11** with Docker CLI **29.8.0**, Compose **5.5.1**, Apple Container **1.3.1**, and the same host/toolchain as 0.6.0 below.
+
+The final `make check SWIFTNIO_STRICT=1 DOCKAIR_TEST_RUNTIME=/usr/local/bin/container DOCKAIR_TEST_BUILD=1 DOCKAIR_TEST_STRESS=1` passes strict formatting and **all 78 tests** in **74.400s**, excluding compilation. This includes **ten native suites**, both Dockerfile builds and all **48 immediate-exit guests**. The multi-network suite passes in **74.400s**, the existing DNS/Compose suite in **74.145s**, supervision/Compose in **63.489s**, terminal coverage in **39.312s**, and gateway recovery in **35.486s**. No SwiftNIO late-shutdown diagnostic occurred. Two transient helper-readiness timeouts recovered before their DNS suites passed.
+
+`make build` succeeds in **21.18s** and `bin/dockair --version` reports **0.7.0**. The existing user gateway was not restarted.
+
+The focused `make check FILTER='nativeMultipleNetworks|multipleNetwork|serviceDiscovery' DOCKAIR_TEST_RUNTIME=/usr/local/bin/container` run passes all **eight tests** in **30.800s**, excluding compilation. The new native suite passes in **30.799s**.
+
+- The [multiple-network Compose example](../examples/compose-multinet/README.md) starts two HTTP services on separate networks and a client attached to both. Client health reaches both endpoint aliases; each single-network service receives NXDOMAIN for the other service's alias. A shared alias returns both addresses to the dual-network client and only the local address to a single-network caller.
+- Inspection matches both native attachments. Repeated `compose up` keeps workload IDs; helper restart, gateway recovery, Compose stop/start and down pass. Resolver files and helpers are removed with their owned resources.
+- A separate workload starts with **four distinct native network interfaces**. A request for five endpoints is rejected before creating workload or helper resources or changing persisted state.
+- Fixture checks cover names and full network IDs, explicit and deterministic default primary selection, endpoint aliases, duplicate and mismatched references, mixed managed/built-in networks, replaced secondary-network ownership, and in-use network deletion. DNS checks reject incomplete, replaced or ambiguous memberships from combined views.
+- `docker network connect` and `disconnect` return explicit `501` errors without changing attachments. Apple Container 1.3.1's public client exposes attachment configuration at creation but no attachment-update operation; changing the list requires recreation.
+
+The initial eight-interface boundary test failed during native bootstrap with `VZErrorDomain Code=2`: the number of network devices exceeded the supported maximum. A direct native control, without managed DNS or Compose, repeated that failure at eight and five interfaces; three and four started successfully with matching inspected counts. The controls completed in **3.205s** and removed their resources. DockAir now caps creation at four, the verified boundary for this runtime. The failure reaches `VZVirtualMachineInstance.toVZ`, which maps each attachment to a network device before calling `validate()`. Apple's [network-device documentation](https://developer.apple.com/documentation/virtualization/vznetworkdevice) requires validation against host capabilities; the public SDK does not expose a network-device-count limit getter.
+
+The new DNS behavior uses CoreDNS source-address views, with one helper per network selected as a workload's primary. Discovery scopes do not enforce network traffic isolation, and updates retain the existing convergence and offline limits. See [SERVICE_DNS.md](SERVICE_DNS.md) and the [Compose matrix](COMPOSE.md).
+
 ## 0.6.2: health timeouts and terminal timing
 
 Investigated on **2026-09-11**, using Docker CLI **29.8.0** (build `88096ef005`), Apple Container **1.3.1** and the same host/toolchain as 0.6.0 below.

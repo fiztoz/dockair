@@ -59,6 +59,7 @@ extension Gateway {
         for target in imageConfig["Volumes"].object.keys { volumes[target] = [:] }
         config["Volumes"] = .object(volumes)
         let network = try resolveContainerNetwork(&config, networks: snapshot.networks)
+        try await verifyMultipleNetworkOwnership(Set(config["NetworkingConfig"]["EndpointsConfig"].object.keys))
         let (mounts, created) = try store.resolveMounts(config)
         var record = ContainerRecord(
             id: id, name: String(name), runtimeName: String(name), created: nowString(),
@@ -230,9 +231,7 @@ extension Gateway {
         }
         try store.update { $0.containers.removeValue(forKey: record.id) }
         if let path = record.serviceDNSPath,
-            let network = store.snapshot().networks.values.first(where: {
-                containerNetworkNames(record).isSubset(of: [$0["ID"].string, $0["Name"].string])
-            }),
+            let network = primaryServiceDNSNetwork(record, networks: store.snapshot().networks),
             path == (try? serviceDNSDirectory(network["ID"].string)).map({ $0 + "/" + record.id + ".resolv" })
         {
             try? FileManager.default.removeItem(atPath: path)

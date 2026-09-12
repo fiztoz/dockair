@@ -2,7 +2,7 @@
 
 A working Docker Engine API gateway for **Apple Container 1.3.x** on Apple Silicon. DockAir exposes a private Unix socket, translates supported Docker operations through Apple’s public Swift/XPC clients, and brokers named volumes as shared host directories.
 
-This repository started as [research](docs/README.md). Version **0.6.2** gives health-check exec startup its own budget so launch delays do not consume the command timeout. It retains early exit observation, network aliases, service DNS, restart policies, terminal recovery and clean HTTP shutdown. The research's full Docker/Compose/Buildx parity, GPU proxy, guest filesystem agent and memory ballooning remain roadmap items. The [compatibility contract](docs/COMPATIBILITY.md) is the source of truth for shipped behavior.
+This repository started as [research](docs/README.md). Version **0.7.0** supports multiple networks at container creation, with DNS replies scoped to each caller's attached networks and a verified Compose example. It retains early exit observation, health checks, restart policies, terminal recovery and clean HTTP shutdown. The research's full Docker/Compose/Buildx parity, GPU proxy, guest filesystem agent and memory ballooning remain roadmap items. The [compatibility contract](docs/COMPATIBILITY.md) is the source of truth for shipped behavior.
 
 ## Quick start
 
@@ -131,7 +131,17 @@ docker compose -p dockair-dns -f examples/compose-dns/compose.yaml exec -T reade
 docker compose -p dockair-dns -f examples/compose-dns/compose.yaml down
 ```
 
-DockAir-created networks resolve container names, short IDs and aliases, including shared aliases. Each used network starts one additional 256 MiB, one-vCPU CoreDNS helper VM; removing the network removes its helper. New records converge within a few seconds. Helpers survive gateway shutdown with their last published records and recover after restart. See [service DNS behavior and limits](docs/SERVICE_DNS.md) and the exact [Compose verification matrix](docs/COMPOSE.md).
+DockAir-created networks resolve container names, short IDs and aliases, including shared aliases. Each network used as a workload's primary DNS network starts one additional 256 MiB, one-vCPU CoreDNS helper VM; removing the network removes its helper. New records converge within a few seconds. Helpers survive gateway shutdown with their last published records and recover after restart. See [service DNS behavior and limits](docs/SERVICE_DNS.md) and the exact [Compose verification matrix](docs/COMPOSE.md).
+
+The [two-network example](examples/compose-multinet/README.md) connects one client to frontend and backend services:
+
+```sh
+docker compose -p dockair-multi -f examples/compose-multinet/compose.yaml up -d --wait
+docker compose -p dockair-multi -f examples/compose-multinet/compose.yaml exec -T client wget -qO- http://backend.internal:8080/
+docker compose -p dockair-multi -f examples/compose-multinet/compose.yaml down --timeout 1
+```
+
+Up to four DockAir-created networks can be selected at creation. Each endpoint keeps its own aliases. Apple Container 1.3.1 has no public attachment-update API, so `docker network connect` and `disconnect` return `501`; recreate the container to change its networks.
 
 ## Shared volumes
 
@@ -189,8 +199,8 @@ Default tests use a fixture runtime and exercise the real Docker CLI when instal
 
 ## Next milestones
 
-1. Expand Compose coverage to network connect/disconnect and multiple networks.
-2. BuildKit session proxying, archive transfer, Testcontainers and Dev Containers verification.
+1. BuildKit session proxying, archive transfer, Testcontainers and Dev Containers verification.
+2. Network connect/disconnect when Apple exposes a supported attachment-update API.
 3. Optional host inference integration, filesystem notifications and measured VM resource management.
 
 No claim of complete Docker compatibility, zero memory use, fixed boot latency or unbreakable sandboxing is made by this implementation.

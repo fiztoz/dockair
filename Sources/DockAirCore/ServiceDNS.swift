@@ -29,7 +29,10 @@ extension Gateway {
             do {
                 let address = try await ensureServiceDNS(network)
                 for record in store.snapshot().containers.values where record.serviceDNSPath != nil {
-                    guard containerNetworkNames(record).isSubset(of: [id, network["Name"].string]) else { continue }
+                    guard primaryServiceDNSNetwork(record, networks: store.snapshot().networks)?["ID"].string == id
+                    else {
+                        continue
+                    }
                     let expected = try serviceDNSDirectory(id) + "/" + record.id + ".resolv"
                     guard record.serviceDNSPath == expected else { throw invalid("unexpected service DNS file path") }
                     try writeResolverFile(expected, contents: resolverContents(address, config: record.config))
@@ -137,13 +140,33 @@ func serviceDNSRecord(_ network: JSON, directory: String) -> ContainerRecord {
 }
 
 func serviceDNSCorefile(_ discovery: ServiceDiscovery, networkID: String) -> String {
-    let addresses = discovery.networks[networkID]?.addresses ?? [:]
+    let clients = discovery.networks[networkID]?.clientNetworks ?? [:]
+    let groups = Dictionary(grouping: clients.filter { $0.value.count > 1 }, by: { $0.value.joined(separator: ",") })
+    var blocks: [String] = []
+    for (index, group) in groups.sorted(by: { $0.key < $1.key }).enumerated() {
+        let addresses = group.value.map(\.key).sorted()
+        guard let first = addresses.first else { continue }
+        let expression = addresses.map { "'\($0)'" }.joined(separator: ", ")
+        blocks.append(
+            serviceDNSBlock(
+                discovery, addresses: discovery.records(networkID: networkID, clientAddress: first),
+                view: ["  view clients\(index) {", "    expr client_ip() in [\(expression)]", "  }"]))
+    }
+    // Filtered blocks must precede the default network-scoped answer.
+    blocks.append(serviceDNSBlock(discovery, addresses: discovery.records(networkID: networkID)))
+    return blocks.joined(separator: "\n")
+}
+
+private func serviceDNSBlock(_ discovery: ServiceDiscovery, addresses: [String: [String]], view: [String] = [])
+    -> String
+{
     // CoreDNS executes template before hosts. Reserve only names absent locally.
     // Match exact names so an alias never claims every subdomain beneath it.
-    var lines = [
-        ". {", "  errors", "  reload 2s 1s", "  loadbalance", "  hosts /dev/null {",
-        "    127.0.0.1 \(serviceDNSReadyName)",
-    ]
+    var lines =
+        [". {"] + view + [
+            "  errors", "  reload 2s 1s", "  loadbalance", "  hosts /dev/null {",
+            "    127.0.0.1 \(serviceDNSReadyName)",
+        ]
     for (name, values) in addresses.sorted(by: { $0.key < $1.key }) where name != serviceDNSReadyName {
         for address in values { lines.append("    \(address) \(name)") }
     }

@@ -73,7 +73,10 @@ func validateCreate(_ q: JSON) throws {
     let networking = q["NetworkingConfig"]
     try checkFields(networking, allowed: ["EndpointsConfig"])
     try validateTypes(networking, maps: ["EndpointsConfig"])
-    if networking["EndpointsConfig"].object.count > 1 { throw unsupported("multiple container networks") }
+    // The supported Apple VM configuration accepts four network devices; five fails bootstrap.
+    if networking["EndpointsConfig"].object.count > 4 {
+        throw invalid("at most four container networks are supported")
+    }
     for endpoint in networking["EndpointsConfig"].object.values {
         try checkFields(endpoint, allowed: ["Aliases", "NetworkID", "IPAMConfig"])
         try validateTypes(endpoint, strings: ["NetworkID"], maps: ["IPAMConfig"], stringArrays: ["Aliases"])
@@ -177,13 +180,16 @@ func resolveContainerNetwork(_ config: inout JSON, networks: [String: JSON]) thr
     let hostMode = config["HostConfig"]["NetworkMode"].string
     var network = try resolve(hostMode)
     let endpoints = config["NetworkingConfig"]["EndpointsConfig"].object
-    for (reference, endpoint) in endpoints {
+    var normalized: [String: JSON] = [:]
+    for (reference, endpoint) in endpoints.sorted(by: { $0.key < $1.key }) {
         let selected = try resolve(reference)
-        guard hostMode.isEmpty || network == selected else {
-            throw unsupported("mismatched NetworkMode and EndpointsConfig")
-        }
-        network = selected
+        if selected == "none" { throw unsupported("network endpoints with network mode none") }
+        let key = selected == "default" ? "bridge" : selected
+        guard normalized[key] == nil else { throw invalid("duplicate container network: \(selected)") }
         let owned = networks.values.first { $0["Name"].string == selected }
+        if endpoints.count > 1 && owned == nil {
+            throw unsupported("multiple networks require DockAir-created networks")
+        }
         if !endpoint["NetworkID"].isEmpty {
             guard
                 endpoint["NetworkID"].string == owned?["ID"].string
@@ -195,8 +201,16 @@ func resolveContainerNetwork(_ config: inout JSON, networks: [String: JSON]) thr
         if !endpoint["Aliases"].isEmpty && owned == nil {
             throw unsupported("aliases require a DockAir-created network")
         }
+        normalized[key] = endpoint
+    }
+    if !normalized.isEmpty {
+        if hostMode.isEmpty {
+            network = try nativeNetwork(normalized.keys.sorted()[0])
+        } else if normalized[network == "default" ? "bridge" : network] == nil {
+            throw unsupported("mismatched NetworkMode and EndpointsConfig")
+        }
         var networking = config["NetworkingConfig"]
-        networking["EndpointsConfig"] = .object([selected == "default" ? "bridge" : selected: endpoint])
+        networking["EndpointsConfig"] = .object(normalized)
         config["NetworkingConfig"] = networking
     }
     var host = config["HostConfig"]
@@ -247,6 +261,19 @@ func containerNetworkNames(_ record: ContainerRecord) -> Set<String> {
     return names
 }
 
+/// Keep the selected primary interface first; JSON object order is not significant.
+func containerNetworkOrder(_ record: ContainerRecord, primary: String) -> [String] {
+    let additional = record.config["NetworkingConfig"]["EndpointsConfig"].object.keys.map {
+        ["bridge", "default"].contains($0) ? "default" : $0
+    }
+    return [primary] + Set(additional).subtracting([primary]).sorted()
+}
+
+func primaryServiceDNSNetwork(_ record: ContainerRecord, networks: [String: JSON]) -> JSON? {
+    let primary = record.config["HostConfig"]["NetworkMode"].string
+    return networks[primary] ?? networks.values.first { $0["Name"].string == primary }
+}
+
 func processFields(_ record: ContainerRecord, _ native: JSON?) -> (executable: JSON, arguments: JSON, environment: JSON)
 {
     if let process = native?["configuration"]["initProcess"], process["executable"] != .null {
@@ -282,7 +309,7 @@ func networkSettings(_ record: ContainerRecord, _ native: JSON?, networks: [Stri
     var gateway = ""
     if record.serviceDNSPath != nil {
         for network in networks.values
-        where containerNetworkNames(record).isSubset(of: [network["ID"].string, network["Name"].string]) {
+        where !containerNetworkNames(record).isDisjoint(with: [network["ID"].string, network["Name"].string]) {
             let name = network["Name"].string
             let aliases = record.config["NetworkingConfig"]["EndpointsConfig"][name]["Aliases"].strings
             connections[name] = [
@@ -303,12 +330,17 @@ func networkSettings(_ record: ContainerRecord, _ native: JSON?, networks: [Stri
             id = network["ID"].string
         }
         let parts = attachment["ipv4Address"].string.split(separator: "/")
-        address = parts.first.map(String.init) ?? ""
-        gateway = attachment["ipv4Gateway"].string
+        let attachmentAddress = parts.first.map(String.init) ?? ""
+        let attachmentGateway = attachment["ipv4Gateway"].string
+        if address.isEmpty || name == record.config["HostConfig"]["NetworkMode"].string {
+            address = attachmentAddress
+            gateway = attachmentGateway
+        }
         var connection = connections[name] ?? [:]
         for (key, value) in JSON.object([
-            "NetworkID": .string(id), "EndpointID": .string(record.id), "Gateway": .string(gateway),
-            "IPAddress": .string(address), "IPPrefixLen": .integer(parts.count > 1 ? Int64(parts[1]) ?? 0 : 0),
+            "NetworkID": .string(id), "EndpointID": .string(record.id), "Gateway": .string(attachmentGateway),
+            "IPAddress": .string(attachmentAddress),
+            "IPPrefixLen": .integer(parts.count > 1 ? Int64(parts[1]) ?? 0 : 0),
             "MacAddress": attachment["macAddress"],
         ]).object { connection[key] = value }
         connections[name] = connection

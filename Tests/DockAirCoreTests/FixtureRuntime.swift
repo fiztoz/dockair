@@ -33,6 +33,7 @@ actor FixtureRuntime: ContainerRuntime {
     }
     func holdProcess(_ process: ControlledProcess) { heldProcess = process }
     func replaceSnapshot(_ name: String, with snapshot: JSON) { records[name] = snapshot }
+    func replaceNetwork(_ name: String, with snapshot: JSON) { networkRecords[name] = snapshot }
     func useLog(_ path: String) { logPath = path }
     func health() -> JSON { ["apiServerVersion": "1.3.1"] }
     func containers() -> [JSON] { Array(records.values) }
@@ -50,8 +51,15 @@ actor FixtureRuntime: ContainerRuntime {
             "id": .string(record.runtimeName),
             "status": [
                 "state": "stopped",
-                "networks": network == "none"
-                    ? [] : [["network": .string(network), "ipv4Address": .string("10.0.0.\(createCount + 1)/24")]],
+                "networks": .array(
+                    network == "none"
+                        ? []
+                        : containerNetworkOrder(record, primary: network).enumerated().map {
+                            [
+                                "network": .string($0.element),
+                                "ipv4Address": .string("10.0.\($0.offset).\(createCount + 1)/24"),
+                            ]
+                        }),
             ],
             "configuration": [
                 "labels": labels,

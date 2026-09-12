@@ -123,7 +123,8 @@ public struct NativeRuntime: ContainerRuntime {
             labels: q["Labels"].stringMap.sorted { $0.key < $1.key }.map { "\($0.key)=\($0.value)" } + [
                 "io.dockair.id=\(record.id)"
             ],
-            maskedPaths: [], mounts: [], name: record.runtimeName, networks: [network], os: "linux",
+            maskedPaths: [], mounts: [], name: record.runtimeName,
+            networks: containerNetworkOrder(record, primary: network), os: "linux",
             platform: record.platform.isEmpty ? nil : record.platform, publishPorts: try publishedPorts(h),
             publishSockets: [], readOnly: h["ReadonlyRootfs"].bool, readonlyPaths: [], remove: false,
             rosetta: linuxVMArch(record.platform).rosetta, runtime: nil, ssh: false,

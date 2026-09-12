@@ -2,10 +2,11 @@ import Darwin
 import Foundation
 
 /// An immutable view built from one native listing and one persisted snapshot.
-/// The transport chooses a network; names never fall back to another network.
+/// Answers include only networks verified for the requesting container.
 struct ServiceDiscovery: Sendable {
     struct Network: Sendable, Equatable {
         var addresses: [String: [String]] = [:]
+        var clientNetworks: [String: [String]] = [:]
     }
 
     let networks: [String: Network]
@@ -14,6 +15,12 @@ struct ServiceDiscovery: Sendable {
     init(snapshot: Snapshot, containers: [JSON], nativeNetworks: [JSON]) {
         let liveNetworks = Dictionary(grouping: nativeNetworks, by: { $0["id"].string })
         let liveContainers = Dictionary(grouping: containers, by: { $0["id"].string })
+        let ownedNetworks = snapshot.networks.filter { id, network in
+            let live = liveNetworks[network["Name"].string] ?? []
+            return network["ID"].string == id && live.count == 1
+                && live[0]["configuration"]["labels"]["io.dockair.id"].string == id
+        }
+        let byName = Dictionary(grouping: ownedNetworks.values, by: { $0["Name"].string })
         var result: [String: Network] = [:]
         var reserved: Set<String> = []
         for record in snapshot.containers.values {
@@ -23,15 +30,15 @@ struct ServiceDiscovery: Sendable {
                 reserved.formUnion(endpoint["Aliases"].strings.compactMap(discoveryName))
             }
         }
-        for (id, network) in snapshot.networks {
+        for (id, network) in ownedNetworks {
             let name = network["Name"].string
-            guard network["ID"].string == id, let live = liveNetworks[name], live.count == 1,
-                live[0]["configuration"]["labels"]["io.dockair.id"].string == id
-            else { continue }
+            guard byName[name]?.count == 1 else { continue }
             var entries: [String: Set<String>] = [:]
+            var clients: [String: [String]] = [:]
+            var ambiguousClients: Set<String> = []
             for record in snapshot.containers.values {
-                let configured = containerNetworkNames(record)
-                guard !configured.isEmpty, configured.isSubset(of: [id, name]),
+                let configured = Set(containerNetworkNames(record).map { snapshot.networks[$0]?["Name"].string ?? $0 })
+                guard configured.contains(name), configured.allSatisfy({ byName[$0]?.count == 1 }),
                     let candidates = liveContainers[record.runtimeName], candidates.count == 1
                 else { continue }
                 let native = candidates[0]
@@ -39,9 +46,15 @@ struct ServiceDiscovery: Sendable {
                     dockerContainerState(record, native) == "running"
                 else { continue }
                 let attachments = native["status"]["networks"].array
-                guard attachments.count == 1, attachments[0]["network"].string == name,
-                    let address = discoveryIPv4(attachments[0]["ipv4Address"].string)
+                guard attachments.count == configured.count,
+                    Set(attachments.map { $0["network"].string }) == configured,
+                    attachments.allSatisfy({ discoveryIPv4($0["ipv4Address"].string) != nil }),
+                    let attachment = attachments.first(where: { $0["network"].string == name }),
+                    let address = discoveryIPv4(attachment["ipv4Address"].string)
                 else { continue }
+                let membership = configured.compactMap { byName[$0]?.first?["ID"].string }.sorted()
+                if let previous = clients[address], previous != membership { ambiguousClients.insert(address) }
+                clients[address] = membership
                 var names = Set([record.name, String(record.id.prefix(12))].compactMap(discoveryName))
                 for (reference, endpoint) in record.config["NetworkingConfig"]["EndpointsConfig"].object
                 where reference == id || reference == name {
@@ -49,15 +62,31 @@ struct ServiceDiscovery: Sendable {
                 }
                 for alias in names { entries[alias, default: []].insert(address) }
             }
-            result[id] = Network(addresses: entries.mapValues { $0.sorted() })
+            result[id] = Network(
+                addresses: entries.mapValues { $0.sorted() },
+                clientNetworks: clients.filter { !ambiguousClients.contains($0.key) })
         }
         networks = result
         reservedNames = reserved
     }
 
-    func addresses(for name: String, networkID: String) -> [String] {
+    func records(networkID: String, clientAddress: String? = nil) -> [String: [String]] {
+        guard let network = networks[networkID] else { return [:] }
+        guard let clientAddress, let membership = network.clientNetworks[clientAddress], membership.count > 1 else {
+            return network.addresses
+        }
+        var combined: [String: Set<String>] = [:]
+        for id in membership {
+            for (name, addresses) in networks[id]?.addresses ?? [:] {
+                combined[name, default: []].formUnion(addresses)
+            }
+        }
+        return combined.mapValues { $0.sorted() }
+    }
+
+    func addresses(for name: String, networkID: String, clientAddress: String? = nil) -> [String] {
         guard let name = discoveryName(name) else { return [] }
-        return networks[networkID]?.addresses[name] ?? []
+        return records(networkID: networkID, clientAddress: clientAddress)[name] ?? []
     }
 }
 

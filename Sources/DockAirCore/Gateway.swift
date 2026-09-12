@@ -126,6 +126,13 @@ public actor Gateway {
         default: break
         }
         let parts = path.split(separator: "/").map(String.init)
+        if parts.count == 3, parts[0] == "networks", request.method == "POST",
+            ["connect", "disconnect"].contains(parts[2])
+        {
+            throw unsupported(
+                "network connect/disconnect in Apple Container 1.3.1; recreate the container with all required networks"
+            )
+        }
         if parts.count >= 2 && parts[0] == "containers" {
             if parts.count == 2 && request.method == "DELETE" {
                 return try await deleteContainer(request, ref: parts[1])

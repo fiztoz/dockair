@@ -109,15 +109,14 @@ extension Gateway {
     }
 
     func startContainer(_ record: ContainerRecord, automatic: Bool = false) async throws {
+        try await verifyMultipleNetworkOwnership(containerNetworkNames(record))
         let runID = newID()
         let console = try await consoleForStart(record)
         let process: any RuntimeProcess
         do {
             if let path = record.serviceDNSPath {
                 guard
-                    let network = store.snapshot().networks.values.first(where: {
-                        containerNetworkNames(record).isSubset(of: [$0["ID"].string, $0["Name"].string])
-                    })
+                    let network = primaryServiceDNSNetwork(record, networks: store.snapshot().networks)
                 else { throw conflict("service DNS network is missing") }
                 guard path == (try serviceDNSDirectory(network["ID"].string)) + "/" + record.id + ".resolv" else {
                     throw invalid("unexpected service DNS file path")

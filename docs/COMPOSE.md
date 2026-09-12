@@ -1,6 +1,6 @@
 # Compose verification matrix
 
-Verified on 2026-09-11 with DockAir **0.6.2**, Docker CLI **29.8.0**, Compose **5.5.1** and Apple Container **1.3.1**. DockAir targets a defined Compose subset. The example at [examples/compose-dockair](../examples/compose-dockair/README.md) has two Alpine services, a shared named volume and a health dependency. Both services use `network_mode: none`; their communication is through files.
+Verified on 2026-09-11 with DockAir **0.7.0**, Docker CLI **29.8.0**, Compose **5.5.1** and Apple Container **1.3.1**. DockAir targets a defined Compose subset. The example at [examples/compose-dockair](../examples/compose-dockair/README.md) has two Alpine services, a shared named volume and a health dependency. Both services use `network_mode: none`; their communication is through files.
 
 ## Tested lifecycle
 
@@ -35,11 +35,29 @@ The additional [compose-dns example](../examples/compose-dns/README.md) uses a d
 | DNS transport | UDP, TCP, empty successful AAAA replies for local names, and upstream resolution of `example.com` |
 | `compose stop/start`, `down` | Restores healthy services, then removes workloads, networks and helpers |
 
-Each used managed network adds a 256 MiB, one-vCPU DNS VM. Record updates take a few seconds. See [service DNS](SERVICE_DNS.md) for old-container migration, offline behavior and resolver limitations.
+Each managed network selected as a workload's primary adds a 256 MiB, one-vCPU DNS VM. Record updates take a few seconds. See [service DNS](SERVICE_DNS.md) for old-container migration, offline behavior and resolver limitations.
+
+## Multiple-network matrix
+
+The [compose-multinet example](../examples/compose-multinet/README.md) has a frontend HTTP service, a backend HTTP service and a client attached to both networks. `nativeMultipleNetworksAndCompose` verifies:
+
+| Workflow | Coverage |
+| --- | --- |
+| `compose up -d --wait` | Client health reaches both services through their endpoint aliases |
+| Container inspection | Reports both native attachments with their network IDs and IPv4 addresses |
+| DNS membership | The dual-network client resolves both services; each single-network service receives NXDOMAIN for the other service's alias |
+| Shared alias | The dual-network client receives both addresses; a single-network caller receives only its own network's address |
+| Repeated `up` | Keeps the same workload IDs |
+| Gateway and DNS helper restart | Retains the existing helper on gateway restart, then recovers both service lookups after stopping that helper |
+| `compose stop/start`, `down` | Returns to healthy service, then removes workloads, resolver files, networks and helpers |
+| Network changes | `connect` and `disconnect` fail explicitly without changing attachments; removing an attached network fails as in use |
+| Attachment boundary | A separate workload starts with four distinct native interfaces; five endpoints fail before creating workload or helper resources |
+
+All attachments must be selected at container creation. Apple Container 1.3.1 has no public attachment-update operation, so a changed network list requires recreation. DNS visibility follows verified memberships; it does not enforce network traffic isolation.
 
 ## Outside this matrix
 
-Multiple networks, dynamic port allocation, network connect/disconnect, Docker Buildx sessions, `docker update`, `compose watch`, Swarm deployment options and arbitrary existing Compose stacks are not certified by these tests. The Opossum example is a separate native integration.
+Dynamic port allocation, network connect/disconnect, gateway priorities, Docker Buildx sessions, `docker update`, `compose watch`, Swarm deployment options and arbitrary existing Compose stacks are not supported by this matrix. The Opossum example is a separate native integration.
 
 The 0.6.2 verification also exercises this matrix alongside the optional four-gateway stress workload, retaining the examples' original health settings. Exec startup now has a separate budget, and the terminal harness retries notifications during Docker's initial resize. See the [timing verification record](VERIFICATION.md#062-health-timeouts-and-terminal-timing).
 
@@ -50,6 +68,9 @@ make check DOCKAIR_TEST_RUNTIME=/usr/local/bin/container
 
 # Focused DNS and Compose verification:
 make check FILTER=nativeServiceDNS DOCKAIR_TEST_RUNTIME=/usr/local/bin/container
+
+# Multiple attachments, scoped DNS and Compose recovery:
+make check FILTER=nativeMultipleNetworks DOCKAIR_TEST_RUNTIME=/usr/local/bin/container
 
 # Focused Compose + supervision run, also testing inherited image HEALTHCHECK:
 make check FILTER=nativeSupervisionAndCompose \
