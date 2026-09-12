@@ -21,6 +21,15 @@ actor FixtureRuntime: ContainerRuntime {
     var healthDelay: Duration = .zero
     var healthStartDelay: Duration = .zero
     var cancelledExecutions = 0
+    private var holdExecStartup = false
+    private var execStartupContinuation: CheckedContinuation<Void, Never>?
+    var execStartupPending: Bool { execStartupContinuation != nil }
+    func pauseExecStartup() { holdExecStartup = true }
+    func releaseExecStartup() {
+        holdExecStartup = false
+        execStartupContinuation?.resume()
+        execStartupContinuation = nil
+    }
     var failStarts = false
     var deleteRequiresStopped = false
     func requireStoppedForDeletion() { deleteRequiresStopped = true }
@@ -119,6 +128,7 @@ actor FixtureRuntime: ContainerRuntime {
             executionCount += 1
             let code = healthCode
             do {
+                if holdExecStartup { await withCheckedContinuation { execStartupContinuation = $0 } }
                 try await Task.sleep(for: healthStartDelay)
                 await started(FixtureProcess())
                 startedExecutions += 1

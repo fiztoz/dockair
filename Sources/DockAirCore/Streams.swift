@@ -3,7 +3,7 @@ import Foundation
 struct ExecSession: Sendable {
     let id: String, containerID: String, runtimeName: String, request: JSON
     let console: ConsoleSession
-    var started = false, running = false
+    var started = false, running = false, completed = false
     var exitCode: Int32 = -1
 }
 
@@ -95,8 +95,11 @@ extension Gateway {
         try validateEnvironment(q["Env"].strings, workingDirectory: q["WorkingDir"].string)
         let (record, native) = try await lookup(ref)
         guard containerState(native) == "running" else { throw conflict("container is not running") }
+        guard native?["configuration"]["labels"]["io.dockair.id"].string == record.id else {
+            throw conflict("exec container ownership changed")
+        }
         if execs.count >= 1024 {
-            execs = execs.filter { !$0.value.started || $0.value.running }
+            execs = execs.filter { !$0.value.completed }
             guard execs.count < 1024 else { throw APIError(503, "too many pending exec sessions") }
         }
         let id = newID()
@@ -139,6 +142,7 @@ extension Gateway {
             }
         }
         if session.started { throw conflict("exec session has already started") }
+        try await verifyExecContainer(session)
         session.started = true
         execs[id] = session
         let current = session
@@ -147,7 +151,7 @@ extension Gateway {
             try Task.checkCancellation()
             let (stream, continuation) = AsyncThrowingStream.makeStream(
                 of: ExecFrame.self, bufferingPolicy: .bufferingOldest(64))
-            await self.beginExec(current, continuation: continuation)
+            try await self.beginExec(current, continuation: continuation)
             try await connection.bridge(
                 console: current.request["AttachStdin"].bool ? current.console : nil,
                 detachKeys: current.request["Tty"].bool ? keys : [], closeStdin: true,
@@ -163,17 +167,47 @@ extension Gateway {
             }
         })
     }
-    private func beginExec(_ current: ExecSession, continuation: AsyncThrowingStream<ExecFrame, any Error>.Continuation)
+    private func verifyExecContainer(_ session: ExecSession) async throws {
+        guard let record = store.snapshot().containers[session.containerID], record.runtimeName == session.runtimeName
+        else { throw missing("container", session.containerID) }
+        let native = try await runtime.container(record.runtimeName)
+        guard native["configuration"]["labels"]["io.dockair.id"].string == record.id else {
+            throw conflict("exec container ownership changed")
+        }
+        guard containerState(native) == "running" else { throw conflict("container is not running") }
+    }
+
+    /// Revalidate after the HTTP upgrade and serialize native startup with
+    /// deletion. The long-running exec releases the gate once startup completes.
+    func beginExec(_ current: ExecSession, continuation: AsyncThrowingStream<ExecFrame, any Error>.Continuation)
+        async throws
     {
+        await mutations.acquire()
+        defer { mutations.release() }
+        try Task.checkCancellation()
+        guard !closing else { throw APIError(503, "gateway is stopping") }
+        guard let session = execs[current.id] else { throw missing("exec", current.id) }
+        guard session.started, !session.running, !session.completed else {
+            throw conflict("exec session cannot be started")
+        }
+        try await verifyExecContainer(current)
         execs[current.id]?.running = true
         emit("container", "exec_start", current.containerID)
         let runtime = runtime
-        execTasks[current.id] = Task {
+        let (starts, started) = AsyncStream<Void>.makeStream(bufferingPolicy: .bufferingOldest(1))
+        // This task retains the startup wait even if the HTTP client disconnects.
+        let startup = Task { await starts.first(where: { _ in true }) }
+        let task = Task {
+            defer { started.finish() }
             let code: Int32
             do {
                 code = try await runtime.execute(
                     current.runtimeName, request: current.request, stdin: current.console.stdin,
-                    started: { await current.console.connected($0) }
+                    started: {
+                        await current.console.connected($0)
+                        started.yield(())
+                        started.finish()
+                    }
                 ) { stream, data in
                     if case .dropped = continuation.yield(ExecFrame(stream: stream, data: data)) {
                         continuation.finish(throwing: APIError(503, "exec client did not consume output fast enough"))
@@ -188,6 +222,24 @@ extension Gateway {
             continuation.finish()
             self.execTasks.removeValue(forKey: current.id)
         }
+        execTasks[current.id] = task
+        await withTaskCancellationHandler {
+            _ = await startup.value
+        } onCancel: {
+            task.cancel()
+        }
+        try Task.checkCancellation()
+    }
+
+    /// Called under the mutation gate after native deletion. Drain cancellation
+    /// before the container name can be reused by another creation request.
+    func removeExecs(container: String) async {
+        let sessions = execs.values.filter { $0.containerID == container }
+        let tasks = sessions.compactMap { execTasks.removeValue(forKey: $0.id) }
+        for session in sessions { execs.removeValue(forKey: session.id) }
+        for task in tasks { task.cancel() }
+        for session in sessions { await session.console.finish() }
+        for task in tasks { await task.value }
     }
     func resizeExec(_ request: Request, id: String) async throws -> Response {
         let size = try terminalSize(request)
@@ -199,6 +251,7 @@ extension Gateway {
     private func finishExec(_ id: String, code: Int32) {
         guard let session = execs[id] else { return }
         execs[id]?.running = false
+        execs[id]?.completed = true
         execs[id]?.exitCode = code
         var labels = store.snapshot().containers[session.containerID]?.config["Labels"] ?? [:]
         labels["exitCode"] = .string(String(code))
@@ -250,7 +303,7 @@ extension Gateway {
     private func unsubscribe(_ id: String) { subscribers.removeValue(forKey: id) }
 }
 
-private struct ExecFrame: Sendable {
+struct ExecFrame: Sendable {
     let stream: UInt8
     let data: Data
 }

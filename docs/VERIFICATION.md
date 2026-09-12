@@ -1,5 +1,17 @@
 # Swift verification record
 
+## Lifecycle cleanup follow-up (2026-09-12)
+
+The initial three regression tests failed against 0.7.0: deleting a container retained its pending exec session and console, exec start accepted replaced native ownership, and superseded exit results remained reachable after deletion. The same tests pass after the cleanup changes.
+
+Eight tests in `LifecycleCleanupTests.swift` now cover deleted-container name reuse, a delayed HTTP upgrade after deletion, ownership changes before and after exec-start acceptance, cancellation and drainage of running execs, cancellation during an unresponsive native startup, waiter retention across 1,000 later runs, first-start binding for future waiters, and release when a wait response is abandoned. Ownership restoration provides the positive execution control; existing observation-recovery tests verify that reconnect still clears an interrupted wait.
+
+`make check` passed strict formatting and all 76 enabled tests in 0.288s, excluding compilation. Swift Testing reported 86 total tests, including ten skipped native tests.
+
+`make test FILTER='nativeDockerCLI|nativeInteractiveDockerCLI|nativeGatewayRestartRecovery|nativeSupervisionAndCompose|nativeExitObservationSurvivesDelayedConsumer' DOCKAIR_TEST_RUNTIME=/usr/local/bin/container SWIFTNIO_STRICT=1` passed all five selected native suites in 22.139s, excluding compilation, against the running Apple Container 1.3.1 service. This checks real Docker exec streams and TTYs, gateway recovery, Compose and restart-policy waits, health transitions, and delayed consumption of short-lived exit results. Native suites cleaned up their temporary workloads; the existing user gateway was not restarted. Optional Dockerfile builds and the four-gateway stress suite were not enabled for this follow-up.
+
+`make build` succeeded in 19.83s and refreshed `bin/dockair`. A running gateway must be restarted to load the updated executable.
+
 ## 0.7.0: multiple networks and caller-scoped DNS
 
 Verified on **2026-09-11** with Docker CLI **29.8.0**, Compose **5.5.1**, Apple Container **1.3.1**, and the same host/toolchain as 0.6.0 below.

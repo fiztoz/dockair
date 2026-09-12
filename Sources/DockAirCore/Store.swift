@@ -233,35 +233,100 @@ final class MutationGate: Sendable {
 
 /// In-memory start/exit observations so waiters do not spin if `state.json` cannot be written.
 final class ExitObservations: Sendable {
+    private struct Run {
+        let container: String
+        var code: Int32?
+        var failure: String?
+        var waiters = 0
+    }
+    private struct Registration {
+        let container: String
+        var runID: String?
+    }
     private struct State {
         var runByContainer: [String: String] = [:]
-        var finished: [String: Int32] = [:]
-        var failures: [String: String] = [:]
+        var runs: [String: Run] = [:]
+        var registrations: [UUID: Registration] = [:]
+
+        mutating func prune(_ runID: String) {
+            guard let run = runs[runID], run.waiters == 0, runByContainer[run.container] != runID else { return }
+            runs.removeValue(forKey: runID)
+        }
+
+        mutating func select(_ runID: String?, for id: UUID) {
+            guard var registration = registrations[id], registration.runID != runID else { return }
+            let previous = registration.runID
+            registration.runID = runID
+            registrations[id] = registration
+            if let runID { runs[runID]?.waiters += 1 }
+            if let previous {
+                runs[previous]?.waiters -= 1
+                prune(previous)
+            }
+        }
     }
     private let state = Mutex(State())
 
+    /// A response owns its registration even before its stream starts. Releasing
+    /// the response (including a failed handshake) releases any historical run.
+    final class Waiter: Sendable {
+        private let observations: ExitObservations
+        private let id: UUID
+        fileprivate init(observations: ExitObservations, id: UUID) {
+            self.observations = observations
+            self.id = id
+        }
+        var runID: String? { observations.state.withLock { $0.registrations[id]?.runID } }
+        func followCurrent() {
+            observations.state.withLock { state in
+                guard let registration = state.registrations[id] else { return }
+                state.select(state.runByContainer[registration.container], for: id)
+            }
+        }
+        deinit {
+            observations.state.withLock { state in
+                state.select(nil, for: id)
+                state.registrations.removeValue(forKey: id)
+            }
+        }
+    }
+
+    func wait(container: String, nextRun: Bool = false) -> Waiter {
+        let id = UUID()
+        state.withLock { state in
+            state.registrations[id] = Registration(container: container)
+            if !nextRun { state.select(state.runByContainer[container], for: id) }
+        }
+        return Waiter(observations: self, id: id)
+    }
+
     func started(container: String, runID: String) {
-        state.withLock {
-            $0.runByContainer[container] = runID
-            $0.failures.removeValue(forKey: runID)
+        state.withLock { state in
+            let previous = state.runByContainer.updateValue(runID, forKey: container)
+            if state.runs[runID] == nil { state.runs[runID] = Run(container: container) }
+            state.runs[runID]?.failure = nil
+            for (id, registration) in state.registrations
+            where registration.container == container && registration.runID == nil {
+                state.select(runID, for: id)
+            }
+            if let previous { state.prune(previous) }
         }
     }
     func finish(_ runID: String, code: Int32) {
         state.withLock {
-            $0.finished[runID] = code
-            $0.failures.removeValue(forKey: runID)
+            $0.runs[runID]?.code = code
+            $0.runs[runID]?.failure = nil
         }
     }
-    func fail(_ runID: String, message: String) { state.withLock { $0.failures[runID] = message } }
-    func failure(_ runID: String) -> String? { state.withLock { $0.failures[runID] } }
+    func fail(_ runID: String, message: String) { state.withLock { $0.runs[runID]?.failure = message } }
+    func failure(_ runID: String) -> String? { state.withLock { $0.runs[runID]?.failure } }
     func runID(container: String) -> String? { state.withLock { $0.runByContainer[container] } }
-    func code(_ runID: String) -> Int32? { state.withLock { $0.finished[runID] } }
+    func code(_ runID: String) -> Int32? { state.withLock { $0.runs[runID]?.code } }
     func remove(container: String) {
-        state.withLock {
-            if let runID = $0.runByContainer.removeValue(forKey: container) {
-                $0.finished.removeValue(forKey: runID)
-                $0.failures.removeValue(forKey: runID)
-            }
+        state.withLock { state in
+            state.runByContainer.removeValue(forKey: container)
+            state.runs = state.runs.filter { $0.value.container != container }
+            state.registrations = state.registrations.filter { $0.value.container != container }
         }
     }
 }

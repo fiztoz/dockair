@@ -187,23 +187,19 @@ extension Gateway {
         }
         let store = store
         let observations = observedExits
-        let initialRun = observedExits.runID(container: record.id) ?? record.runID
+        let waiter = observations.wait(container: record.id, nextRun: nextExit && state != "running")
         return Response(contentType: "application/json") { output in
-            var target = nextExit && state != "running" ? nil : initialRun
             while true {
                 try Task.checkCancellation()
                 let current = try store.container(record.id)
-                let live = observations.runID(container: record.id)
-                if target == nil, let live, live != initialRun { target = live }
-                if target == nil, current.runID != initialRun { target = current.runID }
                 if !nextExit {
                     if current.restartPending {
                         try await Task.sleep(for: .milliseconds(50))
                         continue
                     }
-                    if let live, live != target { target = live }
+                    waiter.followCurrent()
                 }
-                if let target {
+                if let target = waiter.runID {
                     if let failure = observations.failure(target) { throw APIError(503, failure) }
                     if let code = observations.code(target) {
                         try await output.json(["StatusCode": .integer(Int64(code))])
@@ -229,6 +225,7 @@ extension Gateway {
         do { try await runtime.delete(record.runtimeName, force: request.flag("force")) } catch {
             if runtimeError(error).status != 404 { throw error }
         }
+        await removeExecs(container: record.id)
         try store.update { $0.containers.removeValue(forKey: record.id) }
         if let path = record.serviceDNSPath,
             let network = primaryServiceDNSNetwork(record, networks: store.snapshot().networks),
