@@ -1,6 +1,6 @@
 # Implementation architecture
 
-DockAir 0.7 is a Swift package. The CLI uses Swift Argument Parser, the Docker HTTP server uses SwiftNIO, and the runtime adapter links Apple Container 1.3.1 and Containerization 0.42.0. Package.resolved locks the full dependency graph.
+DockAir 0.8 is a Swift package. The CLI uses Swift Argument Parser, the Docker HTTP server uses SwiftNIO, and the runtime adapter links Apple Container 1.3.1 and Containerization 0.42.0. Package.resolved locks the full dependency graph.
 
 ```text
 Docker CLI / compatible API client
@@ -36,6 +36,7 @@ DockAir targets macOS and Apple's container stack. Swift lets it use public nati
 | Gateway.swift, Containers.swift | Routing, lifecycle, ownership and exit observation |
 | Runtime.swift | Apple Swift/XPC clients, native configuration, images, networks and exec |
 | NativeExitObservation.swift | Native wait submission before start, buffered exit replies and independent observation cancellation |
+| Archive.swift | Running-container path metadata, bounded archive staging, validation/repacking and native guest transfer commands |
 | JSON.swift, Translation.swift | Sendable JSON values, validation and Docker response mapping |
 | Store.swift, Volumes.swift | Atomic state, exclusive lock, shared directories and reference checks |
 | Streams.swift | Docker multiplexing, logs, interactive exec sessions and live events |
@@ -95,6 +96,14 @@ Managed networks selected as a workload's primary lazily create a CoreDNS 1.14.7
 Reconciliation builds ordinary per-network records and source-address views for verified multi-network clients. A view combines records only from that client's complete, owned native attachment set. Equivalent membership sets share a CoreDNS view; filtered blocks precede the ordinary network block. Conflicting source-address memberships receive no combined view. Duplicate aliases produce all matching addresses. Infrastructure helpers stay outside the Docker container store and survive gateway shutdown. Removing a network deletes only a helper with both matching ownership labels; every configured attachment keeps its network in use.
 
 Each workload's optional `ServiceDNSPath` extends schema 1 with a backward-compatible default. Native creation disables automatic DNS-file generation and mounts that file read-only. Helper restarts can change its IPv4 address, so reconciliation writes new resolver contents without replacing the inode. Atomic replacement invalidates a native single-file virtiofs export. Files use a fixed-length address-plus-comment section, a single bounded write and fsync, with ownership/link checks. CoreDNS configuration is shared as a directory and can be replaced atomically. See [service DNS](SERVICE_DNS.md) for timing, cost and recovery limits.
+
+## Container archive transfer
+
+`HEAD/GET/PUT /containers/{id}/archive` checks native ownership and requires a running VM. Apple 1.3.1 exposes copy operations only for running containers and has no public Docker-compatible path-stat endpoint. DockAir uses its existing native exec port to run `/bin/sh` with GNU/BusyBox `stat`, `find` and `tar` as guest root. Paths travel as positional arguments or manifest data, never shell source. The adapter sets the guest working directory and utility search path explicitly. Missing utilities, symlinks and special files receive explicit errors.
+
+Uploads reuse the bounded build tar validator, retaining ordinary permissions and modification times in a private staging directory. Host `tar` repacks only validated members, without ACLs, xattrs or a root directory entry that could change the destination's mode. A preflight checks existing symlink components and requested directory/file type protection before native extraction. Unknown PAX metadata is not forwarded. Staged input is pumped through `ConsoleSession`'s cancellable pipe: Apple's native `FileHandle.readabilityHandler` stream delivers bytes from regular files without an EOF callback, so passing a staged file directly would leave the guest waiting for input. UID/GID preservation is unsupported. Extraction is not a transaction against concurrent guest writes.
+
+Downloads spool guest tar output to a private file with a 512 MiB cap before publishing success. A response owns both its descriptor and workspace, so abandonment before streaming releases the same resources as completion or cancellation. Native work is bounded by a five-minute deadline and remains under the mutation gate until cleanup completes, preventing DockAir from deleting/reusing the target name mid-transfer. Client download backpressure does not retain the mutation gate. Created/stopped-container filesystem access remains separate work, so this feature does not certify pre-start Testcontainers injection.
 
 ## Failure handling
 

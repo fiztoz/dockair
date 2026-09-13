@@ -152,7 +152,10 @@ private final class HTTPHandler: ChannelInboundHandler, RemovableChannelHandler,
             }
         case .body(var buffer):
             let isBuild = head?.uri.split(separator: "?").first?.hasSuffix("/build") == true
-            let limit = isBuild ? maxBuildBytes : 1 << 20
+            let isArchive =
+                head?.method == .PUT
+                && (head?.uri.split(separator: "?", maxSplits: 1).first?.hasSuffix("/archive") == true)
+            let limit = isBuild || isArchive ? maxBuildBytes : 1 << 20
             guard body.count <= limit - buffer.readableBytes else {
                 fail(context, APIError(413, "request body exceeds \(limit) bytes"))
                 return

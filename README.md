@@ -2,7 +2,7 @@
 
 A working Docker Engine API gateway for **Apple Container 1.3.x** on Apple Silicon. DockAir exposes a private Unix socket, translates supported Docker operations through Apple’s public Swift/XPC clients, and brokers named volumes as shared host directories.
 
-This repository started as [research](docs/README.md). Version **0.7.0** supports multiple networks at container creation, with DNS replies scoped to each caller's attached networks and a verified Compose example. It retains early exit observation, health checks, restart policies, terminal recovery and clean HTTP shutdown. The research's full Docker/Compose/Buildx parity, GPU proxy, guest filesystem agent and memory ballooning remain roadmap items. The [compatibility contract](docs/COMPATIBILITY.md) is the source of truth for shipped behavior.
+This repository started as [research](docs/README.md). Version **0.8.0** adds bounded `docker cp` transfers for regular files and directories in running containers. It retains multiple networks with scoped service DNS, early exit observation, health checks, restart policies, terminal recovery and clean HTTP shutdown. The research's full Docker/Compose/Buildx parity, GPU proxy, guest filesystem agent and memory ballooning remain roadmap items. The [compatibility contract](docs/COMPATIBILITY.md) is the source of truth for shipped behavior.
 
 ## Quick start
 
@@ -159,6 +159,19 @@ docker volume rm shared
 
 Volumes live in `~/.dockair/volumes/NAME/_data`. They can be attached to multiple VMs; removal is refused while a managed container references them, including stopped containers. New volumes are empty: Docker's image-to-volume copy-up is not implemented. Host filesystem permissions, case sensitivity and database behavior need workload-specific validation.
 
+## Copying files
+
+Copy files or directories to and from a running container:
+
+```sh
+docker cp ./config.json my-container:/tmp/config.json
+docker cp my-container:/tmp/config.json ./downloaded.json
+docker cp ./assets my-container:/tmp/assets
+docker cp my-container:/tmp/assets/. ./downloaded-assets
+```
+
+The image needs `/bin/sh` and GNU/BusyBox `stat`, `find` and `tar`; Alpine is covered by the native test. Transfers run as guest root and preserve ordinary permission bits and modification times. They are capped at 512 MiB per encoded/expanded archive, 100,000 uploaded tar entries and five minutes. Uploads reject links, special files, traversal, newline filenames and permissions that make staging unreadable to the gateway user. Source symlinks (including path components), special files and upload ownership preservation (`docker cp -a`) are unsupported. Created or stopped containers return an explicit error; pre-start Testcontainers file injection is still a milestone. See the [archive contract](docs/COMPATIBILITY.md).
+
 ## Builds and sandboxing
 
 ```sh
@@ -199,7 +212,7 @@ Default tests use a fixture runtime and exercise the real Docker CLI when instal
 
 ## Next milestones
 
-1. BuildKit session proxying, archive transfer, Testcontainers and Dev Containers verification.
+1. BuildKit session proxying, stopped-container archive transfer, Testcontainers and Dev Containers verification.
 2. Network connect/disconnect when Apple exposes a supported attachment-update API.
 3. Optional host inference integration, filesystem notifications and measured VM resource management.
 

@@ -1,5 +1,17 @@
 # Swift verification record
 
+## 0.8.0: running-container archive transfer (2026-09-13)
+
+`make check` passed strict formatting and all **82 enabled tests** in **0.286s**, excluding compilation. Swift Testing reported 93 total tests, including eleven skipped native tests. Six new fixture/contract tests cover path-stat encoding, literal paths, ownership checks, unsupported and malformed archives, canonical repacking without destination-root metadata, resource cleanup when a download response is abandoned, and explicit guest/missing/stopped-container errors.
+
+`make test FILTER=nativeDockerArchiveCopy DOCKAIR_TEST_RUNTIME=/usr/local/bin/container` passed in **4.139s**, excluding compilation, against Apple Container 1.3.1 using Alpine and the real Docker CLI. It copies a 2 MiB binary payload in both directions, preserves mode `0751` and a fixed modification time, keeps `/tmp` at mode `1777`, copies nested directories, handles `/.` directory contents and filenames containing quotes and shell syntax, and rejects missing sources, directory/file replacement, symlinks and stopped-container transfers. Direct API uploads additionally verify `noOverwriteDirNonDir` and existing symlink-ancestor rejection inside guest preflight. The workload runs as UID 1000 while archive helpers explicitly use guest root. Temporary containers and staging directories are cleaned up.
+
+The first native upload stalled in the guest manifest reader. Repeating outside the sandbox reproduced the same failure. Guest process inspection located the wait in the preflight shell, and a focused macOS reproduction showed `FileHandle.readabilityHandler` delivering regular-file bytes without an EOF event; the pipe control delivered both bytes and EOF. Archive stdin now uses the existing cancellable `ConsoleSession` pipe. The complete native round-trip suite then passed in **3.839s**, excluding compilation.
+
+`make build` succeeded in **30.38s** and refreshed `bin/dockair`; `bin/dockair --version` reports **0.8.0**. The existing user gateway was not restarted and must be restarted to load the updated executable.
+
+BuildKit sessions, stopped-container copy, utility-free images, and general Testcontainers/Dev Containers compatibility remain unverified and unsupported. This follow-up does not rerun unrelated native DNS, Compose, stress or sandbox suites.
+
 ## Lifecycle cleanup follow-up (2026-09-12)
 
 The initial three regression tests failed against 0.7.0: deleting a container retained its pending exec session and console, exec start accepted replaced native ownership, and superseded exit results remained reachable after deletion. The same tests pass after the cleanup changes.

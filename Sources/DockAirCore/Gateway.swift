@@ -53,7 +53,11 @@ public actor Gateway {
         for probe in probes { await probe.value }
     }
     public func handle(_ request: Request) async -> Response {
-        let mutation = request.method == "POST" || request.method == "DELETE"
+        // Archive reads also launch guest processes. Keep the container identity
+        // stable until the transfer has finished, before releasing its response.
+        let mutation =
+            request.method == "POST" || request.method == "DELETE" || request.method == "PUT"
+            || request.path.hasSuffix("/archive")
         if mutation { await mutations.acquire() }
         defer { if mutation { mutations.release() } }
         if closing { return Response(503) }
@@ -152,6 +156,8 @@ public actor Gateway {
                 case "POST attach", "GET attach":
                     return try await attach(request, ref: parts[1])
                 case "POST resize": return try await resizeContainer(request, ref: parts[1])
+                case "HEAD archive", "GET archive", "PUT archive":
+                    return try await containerArchive(request, ref: parts[1])
                 default: break
                 }
             }

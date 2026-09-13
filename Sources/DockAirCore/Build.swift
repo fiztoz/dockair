@@ -93,17 +93,28 @@ func archivePath(_ name: String) throws -> String {
 }
 
 /// A bounded tar reader. It never materializes links or special files.
-func extractBuild(_ input: Data, to directory: String, limit: Int = maxBuildBytes) throws {
+func extractBuild(
+    _ input: Data, to directory: String, limit: Int = maxBuildBytes, preserveMetadata: Bool = false
+) throws {
     guard input.count <= limit else { throw invalid("build context exceeds byte limit") }
     let data = input.starts(with: [0x1f, 0x8b]) ? try gunzip(input, limit: limit) : input
     var offset = 0
     var total = 0
     var entries = 0
     var pax: [String: String] = [:]
+    var directories: [(String, Int, Date)] = []
     while offset + 512 <= data.count {
+        try Task.checkCancellation()
         let header = data.subdata(in: offset..<offset + 512)
         offset += 512
-        if header.allSatisfy({ $0 == 0 }) { return }
+        if header.allSatisfy({ $0 == 0 }) {
+            // Apply directory metadata last so read-only directories can contain files.
+            for (path, mode, modified) in directories.reversed() {
+                try FileManager.default.setAttributes(
+                    [.posixPermissions: mode, .modificationDate: modified], ofItemAtPath: path)
+            }
+            return
+        }
         entries += 1
         guard entries <= 100_000 else { throw invalid("build context exceeds entry limit") }
         func string(_ range: Range<Int>) throws -> String {
@@ -145,6 +156,15 @@ func extractBuild(_ input: Data, to directory: String, limit: Int = maxBuildByte
         let prefix = try string(345..<500)
         let filename = try string(0..<100)
         let path = try archivePath(pax["path"] ?? (prefix.isEmpty ? filename : prefix + "/" + filename))
+        let mode = try octal(100..<108) & 0o777
+        let modified: Date
+        if preserveMetadata {
+            let seconds = try pax["mtime"].flatMap(Double.init) ?? Double(octal(136..<148))
+            guard seconds.isFinite else { throw invalid("invalid archive modification time") }
+            modified = Date(timeIntervalSince1970: seconds)
+        } else {
+            modified = Date()
+        }
         pax = [:]
         if path.isEmpty {
             guard type == 53 else { throw invalid("empty archive file path") }
@@ -156,15 +176,20 @@ func extractBuild(_ input: Data, to directory: String, limit: Int = maxBuildByte
             guard size == 0 else { throw invalid("tar directory has a body") }
             try FileManager.default.createDirectory(
                 atPath: target, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o755])
+            if preserveMetadata { directories.append((target, mode, modified)) }
         case 0, 48:
             try FileManager.default.createDirectory(
                 atPath: URL(fileURLWithPath: target).deletingLastPathComponent().path,
                 withIntermediateDirectories: true, attributes: [.posixPermissions: 0o755])
-            let fd = open(target, O_CREAT | O_EXCL | O_WRONLY | O_NOFOLLOW, mode_t(try octal(100..<108)) & 0o777)
+            let fd = open(target, O_CREAT | O_EXCL | O_WRONLY | O_NOFOLLOW, mode_t(mode))
             guard fd >= 0 else { throw invalid("duplicate or invalid archive entry: \(path)") }
             let handle = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
             try handle.write(contentsOf: content)
             try handle.close()
+            if preserveMetadata {
+                try FileManager.default.setAttributes(
+                    [.posixPermissions: mode, .modificationDate: modified], ofItemAtPath: target)
+            }
         default: throw unsupported("archive links and special files (entry type \(type))")
         }
     }

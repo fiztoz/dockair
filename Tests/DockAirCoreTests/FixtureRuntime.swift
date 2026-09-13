@@ -21,6 +21,12 @@ actor FixtureRuntime: ContainerRuntime {
     var healthDelay: Duration = .zero
     var healthStartDelay: Duration = .zero
     var cancelledExecutions = 0
+    var archiveResults: [String: CommandResult] = [:]
+    var archiveRequests: [JSON] = []
+    var archiveUploads: [Data] = []
+    func archiveResult(_ operation: String, data: Data = Data(), code: Int32 = 0) {
+        archiveResults["dockair-archive-" + operation] = CommandResult(code: code, stdout: data, stderr: Data())
+    }
     private var holdExecStartup = false
     private var execStartupContinuation: CheckedContinuation<Void, Never>?
     var execStartupPending: Bool { execStartupContinuation != nil }
@@ -124,6 +130,14 @@ actor FixtureRuntime: ContainerRuntime {
     )
         async throws -> Int32
     {
+        let command = request["Cmd"].strings
+        if command.count > 3, let result = archiveResults[command[3]] {
+            archiveRequests.append(request)
+            if let stdin { archiveUploads.append(try stdin.readToEnd() ?? Data()) }
+            await started(FixtureProcess())
+            try await output(1, result.stdout)
+            return result.code
+        }
         guard request["Cmd"].strings == ["fixture-echo"], let stdin else {
             executionCount += 1
             let code = healthCode
