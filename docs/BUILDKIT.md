@@ -1,6 +1,6 @@
 # Buildx through Apple's native BuildKit
 
-DockAir 0.9 adds a private Unix socket for the [Buildx remote driver](https://docs.docker.com/build/builders/drivers/remote/). Apple's builder continues to own the BuildKit daemon and cache. DockAir forwards the connection through native exec using `buildctl dial-stdio`, including BuildKit's bidirectional session traffic.
+DockAir exposes a private Unix socket for the [Buildx remote driver](https://docs.docker.com/build/builders/drivers/remote/). Apple's builder continues to own the BuildKit daemon and cache. DockAir forwards the connection through native exec using `buildctl dial-stdio`, including BuildKit's bidirectional session traffic. Version 0.10 adds image loading through the Docker HTTP gateway.
 
 ## Start the endpoint
 
@@ -24,18 +24,36 @@ The default socket is `$DOCKAIR_HOME/buildkit.sock` or `~/.dockair/buildkit.sock
 
 Use Ctrl-C to stop the proxy. Existing clients disconnect; Apple's builder and cache remain available. Reopen the same socket to reconnect subsequent builds. Native builder configuration and lifecycle remain under `container builder`.
 
-## Build and import an image
+## Build and load an image
+
+```sh
+./bin/dockair start
+eval "$(./bin/dockair env)"
+docker buildx build --builder dockair-native --load -t my-app:dev .
+docker image inspect my-app:dev
+```
+
+`--load` sends the Docker exporter archive to `POST /images/load` on the selected Docker endpoint. DockAir validates and imports it into Apple's shared image store. The Docker HTTP gateway and the separate BuildKit proxy must both be running. No global Docker context change is required; `dockair env` selects the HTTP endpoint in the current shell.
+
+To load images by default, register a remote builder with that option:
+
+```sh
+docker buildx create --name dockair-native-auto --driver remote \
+  --driver-opt default-load=true "unix://$HOME/.dockair/buildkit.sock"
+docker buildx build --builder dockair-native-auto -t my-app:dev .
+```
+
+An explicit local/OCI exporter still writes to its requested destination. Without `--load`, an output option or `default-load=true`, results stay in BuildKit's cache.
+
+OCI export and later import also work:
 
 ```sh
 docker buildx build --builder dockair-native -t my-app:dev \
   --output type=oci,dest=./my-app.oci.tar .
-container image load --input ./my-app.oci.tar
-
-# With DockAir's Docker HTTP gateway running and selected:
-docker image inspect my-app:dev
+docker image load --input ./my-app.oci.tar
 ```
 
-Buildx does not automatically add remote build results to the Apple image store. `--load` and `--driver-opt default-load=true` use Docker's image-load API, which DockAir does not implement yet. Use the OCI exporter and explicit import. With no output option, the result stays in BuildKit's cache.
+The load route supports OCI-layout tar/gzip archives, including BuildKit's Docker export, and `quiet`. Legacy Docker archives containing only `manifest.json` without `oci-layout`/`index.json`, platform selection and other query options return explicit unsupported errors. Native loading validates the image graph and digests; filesystem layers are unpacked when needed for a container. Imports can update existing tags in the shared native store. Import is not a transaction across multiple images, and a client disconnect does not guarantee rollback.
 
 ## Contexts, secrets and file output
 
@@ -47,13 +65,15 @@ docker buildx build --builder dockair-native \
 
 The Dockerfile can consume the secret using `RUN --mount=type=secret,id=token,required=true ...`. Buildx sends the context and secret through its session; the proxy does not write session payloads to staging files. Build instructions and BuildKit determine what becomes part of the output or cache.
 
-Native coverage checks Buildx inspection, a fresh Alpine build with `COPY` and a required secret mount, exact local-export content, an OCI archive export, and native image import with the requested tag. SSH agents, private registry credentials, remote cache backends and multiplatform exports are not yet certified through this endpoint. `dockair build` remains available for Apple's native CLI options.
+Native coverage checks Buildx inspection, a fresh Alpine build with `COPY` and a required secret mount, exact local-export content, OCI export and Docker CLI import, explicit `--load`, and `default-load=true`. Both loaded build results run as real containers and return the expected file content. SSH agents, private registry credentials, remote cache backends and multiplatform exports are not yet certified through this endpoint. `dockair build` remains available for Apple's native CLI options.
 
 ## Resource and lifecycle limits
 
 The socket is mode `0600` in a private directory. Access provides the full BuildKit API for Apple's shared builder, including its cache. It is intended for trusted local clients, like the Docker gateway socket.
 
 DockAir permits 32 concurrent connections, bounds queued input, and applies backpressure in both directions. There is no total archive-size or fixed session-duration limit on this endpoint: BuildKit owns context processing, build execution and exporter behavior. The classic Docker build route retains its separate archive and timeout limits. Stopping the proxy cancels its exec transports and waits for cleanup; upstream XPC calls that ignore cancellation can delay completion. An independent native build is unaffected.
+
+The HTTP image-load route buffers at most 512 MiB of uploaded archive bytes, caps expanded and repacked archives at 512 MiB, and accepts at most 100,000 tar entries. OCI control files are limited to 1 MiB each. Outer archive links, special entries, traversal, duplicate files and global PAX headers are rejected; unknown PAX and host metadata are dropped during repacking. Repacking and native import each have a five-minute deadline. Staging remains alive until native work finishes, including cancellation and gateway shutdown; cooperative XPC cancellation can delay cleanup. These image-load limits apply to `--load` and `default-load=true`, separately from the BuildKit socket's build/session limits.
 
 Docker's default Buildx `docker` driver, `/grpc`, `/session`, and builder-v2 `/build` remain unsupported. Use the separate remote endpoint or `DOCKER_BUILDKIT=0 docker build`.
 
@@ -66,7 +86,7 @@ DOCKAIR_TEST_RUNTIME="$(command -v container)" DOCKAIR_TEST_BUILD=1 \
   make test FILTER=nativeBuildKitSessions
 ```
 
-The native test isolates Docker configuration and builder registration in a temporary directory, then removes that registration and stops its proxy. Apple's builder and build cache remain available.
+The native test isolates Docker configuration and builder registrations in a temporary directory, then removes its containers, imported image tags and registrations and stops both gateways. Apple's builder and build cache remain available.
 
 ## Remaining stopped-container copy work
 

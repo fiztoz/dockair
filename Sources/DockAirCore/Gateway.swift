@@ -119,6 +119,7 @@ public actor Gateway {
         case "POST /containers/create": return try await createContainer(request)
         case "GET /images/json": return try await listImages(request)
         case "POST /images/create": return try pullImage(request)
+        case "POST /images/load": return try await loadImages(request)
         case "POST /build": return try await build(request)
         case "GET /volumes": return try listVolumes(request)
         case "POST /volumes/create": return try createVolume(request)
@@ -207,7 +208,7 @@ public actor Gateway {
             "MemTotal": .integer(Int64(ProcessInfo.processInfo.physicalMemory)),
             "Plugins": ["Volume": ["local"], "Network": ["bridge", "null"], "Log": ["apple-container"]],
             "Warnings": [
-                "Docker API subset; Buildx sessions and multiple container networks are not implemented."
+                "Docker API subset; use the separate BuildKit socket with Buildx's remote driver."
             ],
         ])
     }

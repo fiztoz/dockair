@@ -12,10 +12,14 @@ func nativeBuildKitSessions() async throws {
     defer { try? FileManager.default.removeItem(atPath: directory) }
     let runtime = try await NativeRuntime()
     let server = try await BuildKitServer.start(runtime: runtime, socket: directory + "/buildkit.sock")
+    let store = try Store(directory: directory + "/state")
+    let gateway = Gateway(store: store, runtime: runtime)
+    let dockerServer = try await GatewayServer.start(gateway: gateway, socket: directory + "/docker.sock")
     var environment = ProcessInfo.processInfo.environment.filter {
         !$0.key.hasPrefix("DOCKER_") && !$0.key.hasPrefix("BUILDX_") && $0.key != "BUILDKIT_HOST"
     }
     environment["DOCKER_CONFIG"] = directory + "/docker-config"
+    environment["DOCKER_HOST"] = "unix://" + dockerServer.socket
     try privateDirectory(environment["DOCKER_CONFIG"]!)
     // Homebrew installs Buildx through cliPluginsExtraDirs in the user's config.
     // Keep credentials and builder selection isolated while retaining that binary.
@@ -27,6 +31,9 @@ func nativeBuildKitSessions() async throws {
     let docker = ProcessRunner(binary: try executablePath("docker"), environment: environment)
     let builder = "dockair-session-" + newID().prefix(10)
     let imageTag = String(builder) + ":verification"
+    let automaticBuilder = String(builder) + "-auto"
+    let loadTag = String(builder) + ":load"
+    let automaticTag = String(builder) + ":automatic"
     @Sendable func call(_ arguments: [String]) async throws -> String {
         FileHandle.standardError.write(Data("Checking docker \(arguments.joined(separator: " "))\n".utf8))
         let result = try await docker.run(arguments, timeout: .seconds(240))
@@ -36,6 +43,24 @@ func nativeBuildKitSessions() async throws {
             )
         }
         return String(decoding: result.stdout + result.stderr, as: UTF8.self)
+    }
+    @Sendable func cleanup() async {
+        await dockerServer.stop()
+        for record in store.snapshot().containers.values { try? await runtime.delete(record.runtimeName, force: true) }
+        for tag in [imageTag, loadTag, automaticTag] { try? await runtime.deleteImage(tag) }
+        for name in [String(builder), automaticBuilder] {
+            _ = try? await docker.run(["buildx", "rm", name], timeout: .seconds(10))
+        }
+        await server.stop()
+    }
+    @Sendable func verifyRunnable(_ tag: String) async throws {
+        #expect(try await runtime.image(tag)["configuration"]["name"].string.hasSuffix(tag))
+        let result = try await call([
+            "run", "--name", String(builder), "--network", "none", "--memory", "256m", "--cpus", "1",
+            tag, "cat", "/result",
+        ])
+        #expect(result.trimmingCharacters(in: .whitespacesAndNewlines) == "session-context")
+        _ = try await call(["rm", String(builder)])
     }
     do {
         _ = try await call([
@@ -75,17 +100,29 @@ func nativeBuildKitSessions() async throws {
         let members = try await ProcessRunner(binary: "/usr/bin/tar").checked(["-tf", image])
         #expect(String(decoding: members, as: UTF8.self).contains("index.json"))
         #expect(String(decoding: members, as: UTF8.self).contains("oci-layout"))
-        let native = ProcessRunner(binary: ProcessInfo.processInfo.environment["DOCKAIR_TEST_RUNTIME"]!)
-        _ = try await native.checked(["image", "load", "--input", image], timeout: .seconds(60))
+        let loaded = try await call(["image", "load", "--input", image])
+        #expect(loaded.contains("Loaded image:"))
         #expect(try await runtime.image(imageTag)["configuration"]["name"].string.hasSuffix(imageTag))
-        try await runtime.deleteImage(imageTag)
-        _ = try await call(["buildx", "rm", String(builder)])
-        await server.stop()
+        _ = try await call([
+            "buildx", "build", "--builder", String(builder), "--progress", "plain",
+            "--secret", "id=proof,src=" + secret, "--target", "build",
+            "--load", "--tag", loadTag, context,
+        ])
+        try await verifyRunnable(loadTag)
+        _ = try await call([
+            "buildx", "create", "--name", automaticBuilder, "--driver", "remote",
+            "--driver-opt", "default-load=true", "unix://" + server.socket,
+        ])
+        _ = try await call([
+            "buildx", "build", "--builder", automaticBuilder, "--progress", "plain",
+            "--secret", "id=proof,src=" + secret, "--target", "build",
+            "--tag", automaticTag, context,
+        ])
+        try await verifyRunnable(automaticTag)
+        await cleanup()
         #expect(try await runtime.container("buildkit")["status"]["state"].string == "running")
     } catch {
-        try? await runtime.deleteImage(imageTag)
-        _ = try? await docker.run(["buildx", "rm", String(builder)], timeout: .seconds(10))
-        await server.stop()
+        await cleanup()
         throw error
     }
 }

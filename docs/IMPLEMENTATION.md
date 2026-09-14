@@ -1,6 +1,6 @@
 # Implementation architecture
 
-DockAir 0.9 is a Swift package. The CLI uses Swift Argument Parser, the Docker HTTP server uses SwiftNIO, and the runtime adapter links Apple Container 1.3.1 and Containerization 0.42.0. Package.resolved locks the full dependency graph.
+DockAir 0.10 is a Swift package. The CLI uses Swift Argument Parser, the Docker HTTP server uses SwiftNIO, and the runtime adapter links Apple Container 1.3.1 and Containerization 0.42.0. Package.resolved locks the full dependency graph.
 
 ```text
 Docker CLI / compatible API client
@@ -44,7 +44,7 @@ DockAir targets macOS and Apple's container stack. Swift lets it use public nati
 | Reconciliation.swift | Startup and periodic native-run discovery, process reconnection and stale-observer protection |
 | Supervision.swift, Health.swift | Persisted restart intent, bounded retry scheduling, cancellable guest health probes and bounded health history |
 | ServiceDiscovery.swift, ServiceDNS.swift | Network-scoped alias snapshots, CoreDNS helper ownership/recovery and resolver file updates |
-| Images.swift, Networks.swift | Docker image, network and volume routes |
+| Images.swift, ImageLoad.swift, Networks.swift | Docker image, bounded OCI-layout import, network and volume routes |
 | Build.swift, ProcessRunner.swift | Archive validation and bounded native builder invocation |
 | BuildKit.swift | Private Buildx remote socket, transparent native BuildKit sessions and connection drainage |
 | Sandbox.swift | Native disposable workload, cancellation and independent cleanup |
@@ -112,7 +112,13 @@ Downloads spool guest tar output to a private file with a 512 MiB cap before pub
 
 Reads start from `channelActive`, after registration of the accepted socket. Starting the input task in the child-channel initializer can lose the first manual read when NIO replaces selector interests during registration with `autoRead` disabled. Input uses the existing 32-chunk bounded duplex stream and cancellable console pipe, and output awaits socket writes. Input half-close signals guest EOF while output continues draining. The listener allows 32 concurrent sockets and uses the same independent socket/task tracker as HTTP. Shutdown closes sockets, cancels per-connection execs and awaits their cleanup before stopping the event loops; concurrent stop calls share one task. It never stops the builder VM or deletes its cache.
 
-The Docker HTTP socket still implements only classic builds. Remote Buildx exports remain in BuildKit's cache or at the requested exporter destination; OCI output can be imported explicitly through Apple's image command. `--load`, Docker-driver `/grpc` and `/session`, and automatic image-store integration remain follow-up work. See [BuildKit usage](BUILDKIT.md).
+The Docker HTTP socket implements classic builds and image loading. Remote Buildx can leave results in its cache, write an explicit exporter destination, or send a Docker export to the HTTP image-load route through `--load`/`default-load=true`. Docker-driver `/grpc`, `/session` and builder-v2 `/build` remain follow-up work. See [BuildKit usage](BUILDKIT.md).
+
+## Image loading
+
+`POST /images/load` accepts the `quiet` option and a tar/gzip OCI layout, including BuildKit's Docker-export format. The HTTP body, expanded archive and repacked tar are each capped at 512 MiB, with 100,000 outer entries. Off-actor validation reuses the build archive parser, rejects unsafe outer member types/paths, and checks bounded regular `oci-layout` and `index.json` controls. The host tar process canonicalizes the validated tree without host metadata before it reaches Apple's archive reader. Image blobs remain opaque; native content ingestion validates their graph and digests.
+
+The response owns its private staging workspace and calls `ContainerRuntime.loadImages` only after streaming starts. `NativeRuntime` uses `ClientImage.load(force: false)` directly over XPC and returns the imported references. Docker-compatible JSON lines carry progress, loaded references or an error; successful imports emit image-load events. Filesystem unpacking is deferred to native container preparation. The mutation gate is released for the response/import, as with pulls. Repacking and import each have a five-minute deadline. Abandoning the response before streaming deletes staging without importing, while cancellation or shutdown during a native call retains staging until that call completes. Imports affect Apple's shared store and may update existing tags; no multi-image transaction or cancellation rollback is promised. Legacy Docker archives without an OCI layout remain unsupported.
 
 ## Failure handling
 

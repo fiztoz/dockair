@@ -49,6 +49,8 @@ public protocol ContainerRuntime: Sendable {
     func tag(_ reference: String, target: String) async throws
     func push(_ reference: String) async throws
     func deleteImage(_ reference: String) async throws
+    /// Load a validated OCI-layout tar into the shared native image store.
+    func loadImages(from archive: String) async throws -> [String]
     func networks() async throws -> [JSON]
     func createNetwork(name: String, internalOnly: Bool, subnet: String, labels: [String: String]) async throws
     func deleteNetwork(_ name: String) async throws
@@ -315,6 +317,12 @@ public struct NativeRuntime: ContainerRuntime {
     public func deleteImage(_ reference: String) async throws {
         try await ClientImage.delete(
             reference: ClientImage.normalizeReference(reference, containerSystemConfig: config))
+    }
+    public func loadImages(from archive: String) async throws -> [String] {
+        try Task.checkCancellation()
+        let result = try await ClientImage.load(from: archive, force: false)
+        guard result.rejectedMembers.isEmpty else { throw invalid("native image loader rejected archive members") }
+        return result.images.map(\.reference)
     }
     public func networks() async throws -> [JSON] { try await networkClient.list().map { try JSON.encode($0) } }
     public func createNetwork(name: String, internalOnly: Bool, subnet: String, labels: [String: String]) async throws {

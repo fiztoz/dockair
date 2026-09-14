@@ -2,7 +2,7 @@
 
 A working Docker Engine API gateway for **Apple Container 1.3.x** on Apple Silicon. DockAir exposes a private Unix socket, translates supported Docker operations through Apple’s public Swift/XPC clients, and brokers named volumes as shared host directories.
 
-This repository started as [research](docs/README.md). Version **0.9.0** adds a private BuildKit socket for Buildx remote sessions, including build-context transfer, secret forwarding and local/OCI exports. It retains bounded running-container `docker cp`, multiple networks with scoped service DNS, early exit observation, health checks, restart policies, terminal recovery and clean HTTP shutdown. The research's full Docker/Compose/Buildx parity, GPU proxy, guest filesystem agent and memory ballooning remain roadmap items. The [compatibility contract](docs/COMPATIBILITY.md) is the source of truth for shipped behavior.
+This repository started as [research](docs/README.md). Version **0.10.0** adds image loading from Buildx remote builds with `--load` or `default-load=true`, plus `docker image load` for OCI-layout archives. It retains BuildKit context/secret sessions, bounded running-container `docker cp`, multiple networks with scoped service DNS, early exit observation, health checks, restart policies, terminal recovery and clean HTTP shutdown. The research's full Docker/Compose/Buildx parity, GPU proxy, guest filesystem agent and memory ballooning remain roadmap items. The [compatibility contract](docs/COMPATIBILITY.md) is the source of truth for shipped behavior.
 
 ## Quick start
 
@@ -181,15 +181,16 @@ Buildx can connect to Apple's builder through DockAir's separate BuildKit socket
 container builder start
 ./bin/dockair buildkit
 
-# In another terminal:
+# In another terminal, start and select DockAir's Docker HTTP gateway:
+./bin/dockair start
+eval "$(./bin/dockair env)"
 docker buildx create --name dockair-native --driver remote \
   "unix://$HOME/.dockair/buildkit.sock"
-docker buildx build --builder dockair-native -t my-app:dev \
-  --output type=oci,dest=./my-app.oci.tar .
-container image load --input ./my-app.oci.tar
+docker buildx build --builder dockair-native --load -t my-app:dev .
+docker image inspect my-app:dev
 ```
 
-Buildx sends its own build contexts and sessions; secret mounts and local/OCI output are covered by the native test. `--load` and automatic loading into DockAir's image store are still unsupported; import an OCI export with `container image load`. The proxy runs in the foreground and leaves Apple's builder running when stopped. See [BuildKit setup, exports and limits](docs/BUILDKIT.md).
+Buildx sends its own build contexts and sessions; secret mounts, local/OCI output, `--load` and the remote driver's `default-load=true` option have native coverage. Loaded images enter Apple's shared image store and can run through DockAir. Imports accept OCI-layout tar/gzip archives, including BuildKit's Docker export, with 512 MiB encoded/expanded/repacked limits, 100,000 entries and a five-minute native import timeout. Legacy Docker archives without an OCI layout remain unsupported. The proxy runs in the foreground and leaves Apple's builder running when stopped. See [BuildKit setup, exports and limits](docs/BUILDKIT.md).
 
 ```sh
 # Docker's classic build API, translated to Apple's BuildKit-backed builder:
@@ -230,7 +231,7 @@ Default tests use a fixture runtime and exercise the real Docker CLI when instal
 
 ## Next milestones
 
-1. Buildx image loading/Docker-driver integration, stopped-container archive transfer, Testcontainers and Dev Containers verification.
+1. Buildx Docker-driver integration, stopped-container archive transfer, Testcontainers and Dev Containers verification.
 2. Network connect/disconnect when Apple exposes a supported attachment-update API.
 3. Optional host inference integration, filesystem notifications and measured VM resource management.
 

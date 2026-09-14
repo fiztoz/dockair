@@ -1,5 +1,15 @@
 # Swift verification record
 
+## 0.10.0: Buildx image loading (2026-09-14)
+
+`make check SWIFTNIO_STRICT=1` passed strict formatting and all **90 enabled tests** in **0.306s**, excluding compilation. Swift Testing reported 102 tests including twelve skipped native suites. Four new local tests cover invalid/unsupported OCI layouts and query options, abandonment before import, the real Docker CLI loading a 2 MiB blob through the versioned HTTP route, gzip/quiet behavior, canonical archive preservation, streamed native errors, and staging lifetime during shutdown with and without an already-disconnected client. The shutdown fixture deliberately ignores cancellation and reads the archive only after release.
+
+`make check FILTER='imageLoad|nativeBuildKitSessions' DOCKAIR_TEST_RUNTIME=/usr/local/bin/container DOCKAIR_TEST_BUILD=1 SWIFTNIO_STRICT=1` passed all **five selected tests** in **8.367s**, excluding compilation. The native test uses Docker CLI **29.8.0**, Buildx **v0.37.1**, Apple Container **1.3.1**, a private Docker HTTP gateway and a separate BuildKit proxy. It retains no-cache context/secret and exact local-export coverage, loads an OCI export through `docker image load`, and verifies both explicit Buildx `--load` and remote-driver `default-load=true` with default provenance settings. Each loaded Alpine build runs as a real container and returns the expected context-derived file content.
+
+`make build` succeeded in **31.09s** and refreshed `bin/dockair`; `bin/dockair --version` reports **0.10.0**. The existing user gateway was not restarted and must be restarted to load the new image-load route.
+
+Temporary containers, imported tags, Docker configuration, builder registrations and both test gateways are cleaned up. Apple's shared builder/cache remain available; the user's Docker context and default builder were not changed. Imports are limited to OCI-layout archives, including BuildKit's Docker-export format. Legacy Docker archives without an OCI layout, Docker-driver integration, stopped-container copy and general Testcontainers/Dev Containers compatibility remain open. Unrelated native DNS, Compose, sandbox, terminal and archive suites were not rerun in this milestone.
+
 ## 0.9.0: native BuildKit remote sessions (2026-09-14)
 
 `make check` passed strict formatting and all **86 enabled tests** in **0.301s**, excluding compilation. Swift Testing reported 98 tests including twelve skipped native suites. Four new local tests cover builder readiness without starting/reconfiguring it, twelve binary sessions using four concurrent clients (more than 2 MiB each, including stdin half-close and stderr isolation), the 32-connection limit, and shutdown drainage while exec startup is suspended, with and without a disconnected client.

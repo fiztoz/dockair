@@ -155,7 +155,10 @@ private final class HTTPHandler: ChannelInboundHandler, RemovableChannelHandler,
             let isArchive =
                 head?.method == .PUT
                 && (head?.uri.split(separator: "?", maxSplits: 1).first?.hasSuffix("/archive") == true)
-            let limit = isBuild || isArchive ? maxBuildBytes : 1 << 20
+            let isImageLoad =
+                head?.method == .POST
+                && (head?.uri.split(separator: "?", maxSplits: 1).first?.hasSuffix("/images/load") == true)
+            let limit = isBuild || isArchive || isImageLoad ? maxBuildBytes : 1 << 20
             guard body.count <= limit - buffer.readableBytes else {
                 fail(context, APIError(413, "request body exceeds \(limit) bytes"))
                 return

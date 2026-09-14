@@ -26,6 +26,25 @@ actor FixtureRuntime: ContainerRuntime {
     var archiveUploads: [Data] = []
     var buildKitConnections = 0
     var buildKitFinished = 0
+    var loadedImageArchives: [Data] = []
+    var imageLoadReferences = ["docker.io/library/loaded:latest"]
+    var failImageLoad = false
+    private var holdImageLoad = false
+    private var imageLoadContinuation: CheckedContinuation<Void, Never>?
+    var imageLoadPending: Bool { imageLoadContinuation != nil }
+    func pauseImageLoad() { holdImageLoad = true }
+    func releaseImageLoad() {
+        holdImageLoad = false
+        imageLoadContinuation?.resume()
+        imageLoadContinuation = nil
+    }
+    func setImageLoadFailure() { failImageLoad = true }
+    func loadImages(from archive: String) async throws -> [String] {
+        if holdImageLoad { await withCheckedContinuation { imageLoadContinuation = $0 } }
+        loadedImageArchives.append(try Data(contentsOf: URL(fileURLWithPath: archive)))
+        if failImageLoad { throw APIError(502, "fixture image load failure") }
+        return imageLoadReferences
+    }
     func archiveResult(_ operation: String, data: Data = Data(), code: Int32 = 0) {
         archiveResults["dockair-archive-" + operation] = CommandResult(code: code, stdout: data, stderr: Data())
     }
