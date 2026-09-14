@@ -139,7 +139,7 @@ import Testing
     observations.started(container: "container", runID: "third")
     #expect(observations.failure("second") == nil)
     observations.finish("third", code: 0)
-    observations.remove(container: "container")
+    observations.retire(container: "container", exitCode: 0)
     #expect(observations.runID(container: "container") == nil)
     for run in ["first", "second", "third"] {
         #expect(observations.code(run) == nil)
@@ -167,7 +167,7 @@ import Testing
     secondWaiter = nil
     #expect(observations.code("first") == nil)
     #expect(observations.code("retry-999") == 1)
-    observations.remove(container: "container")
+    observations.retire(container: "container", exitCode: 0)
     #expect(observations.code("retry-999") == nil)
 }
 
@@ -185,10 +185,11 @@ import Testing
     #expect(waiter?.runID == "second")
     #expect(observations.code("first") == nil)
     #expect(observations.code("second") == 0)
-    observations.remove(container: "container")
-    #expect(waiter?.runID == nil)
-    #expect(observations.code("second") == nil)
+    observations.retire(container: "container", exitCode: 0)
+    #expect(waiter?.runID == "second")
+    #expect(observations.code("second") == 0)
     waiter = nil
+    #expect(observations.code("second") == nil)
     // Late observer replies must not resurrect entries after deletion.
     observations.finish("first", code: 99)
     observations.fail("second", message: "late reply")

@@ -175,10 +175,27 @@ extension Gateway {
 
     func waitContainer(_ request: Request, ref: String) async throws -> Response {
         let nextExit = request.value("condition") == "next-exit"
-        if !["", "not-running", "next-exit"].contains(request.value("condition")) {
+        if !["", "not-running", "next-exit", "removed"].contains(request.value("condition")) {
             throw unsupported("wait condition " + request.value("condition"))
         }
         let (record, native) = try await lookup(ref)
+        if request.value("condition") == "removed" {
+            let waiter = observedExits.wait(container: record.id)
+            return Response(contentType: "application/json") { output in
+                while true {
+                    try Task.checkCancellation()
+                    let removal = waiter.removal
+                    if removal.finished {
+                        guard let code = removal.code else {
+                            throw unsupported("removed container's exit status was not observed")
+                        }
+                        try await output.json(["StatusCode": .integer(Int64(code))])
+                        return
+                    }
+                    try await Task.sleep(for: .milliseconds(50))
+                }
+            }
+        }
         let state = dockerContainerState(record, native)
         let running = ["running", "restarting"].contains(state)
         if state == "running", let started = native?["status"]["startedDate"].optionalString,
@@ -206,6 +223,15 @@ extension Gateway {
         return Response(contentType: "application/json") { output in
             while true {
                 try Task.checkCancellation()
+                // AutoRemove can retire metadata before this response starts
+                // streaming. Its registration keeps the completed exit alive.
+                if record.config["HostConfig"]["AutoRemove"].bool, let target = waiter.runID {
+                    if let code = observations.code(target) {
+                        try await output.json(["StatusCode": .integer(Int64(code))])
+                        return
+                    }
+                    if let failure = observations.failure(target) { throw APIError(503, failure) }
+                }
                 let current = try store.container(record.id)
                 if !nextExit {
                     if current.restartPending {
@@ -230,10 +256,24 @@ extension Gateway {
         }
     }
 
-    func deleteContainer(_ request: Request, ref: String) async throws -> Response {
+    func deleteContainer(_ request: Request, ref: String, automatic: Bool = false) async throws -> Response {
         if request.flag("link") { throw unsupported("container links") }
         let record = try store.container(ref)
-        if !request.flag("force") {
+        let native: JSON?
+        do { native = try await runtime.container(record.runtimeName) } catch {
+            guard runtimeError(error).status == 404 else { throw error }
+            native = nil
+        }
+        if let native, native["configuration"]["labels"]["io.dockair.id"].string != record.id {
+            throw conflict("container ownership changed before removal")
+        }
+        if automatic {
+            guard record.config["HostConfig"]["AutoRemove"].bool, monitors[record.id] == nil,
+                native == nil
+                    || (native?["status"]["state"].string == "stopped"
+                        && native?["status"]["startedDate"].optionalString != nil)
+            else { throw conflict("container is not ready for automatic removal") }
+        } else if !request.flag("force") {
             if record.restartPending { throw conflict("container is restarting; use force to remove it") }
             if record.exitCode != nil, record.observedStart != nil { try await awaitNativeTeardown(record) }
         }
@@ -241,6 +281,19 @@ extension Gateway {
             if runtimeError(error).status != 404 { throw error }
         }
         await removeExecs(container: record.id)
+        if automatic {
+            // Retain the container record until anonymous-volume cleanup and
+            // metadata persistence succeed, so reconciliation can retry errors.
+            for mount in record.mounts where mount.anonymous {
+                let snapshot = store.snapshot()
+                guard snapshot.volumes[mount.name] != nil,
+                    !snapshot.containers.values.contains(where: {
+                        $0.id != record.id && $0.mounts.contains { $0.name == mount.name }
+                    })
+                else { continue }
+                try store.removeVolume(mount.name, ignoringContainer: record.id)
+            }
+        }
         try store.update { $0.containers.removeValue(forKey: record.id) }
         if let path = record.serviceDNSPath,
             let network = primaryServiceDNSNetwork(record, networks: store.snapshot().networks),
@@ -256,9 +309,19 @@ extension Gateway {
         restartBackoff.removeValue(forKey: record.id)
         monitorRunIDs.removeValue(forKey: record.id)
         monitorStarts.removeValue(forKey: record.id)
-        observedExits.remove(container: record.id)
+        let removalCode: Int32?
+        if let native, native["status"]["startedDate"].optionalString == nil {
+            removalCode = 0
+        } else if native == nil || record.observedStart == native?["status"]["startedDate"].optionalString {
+            removalCode = record.exitCode ?? observedExits.code(observedExits.runID(container: record.id) ?? "")
+        } else {
+            removalCode = nil
+        }
+        observedExits.retire(container: record.id, exitCode: removalCode)
         ConsoleInput.remove(directory: store.directory, id: record.terminalID)
-        if request.flag("v") { for mount in record.mounts where mount.anonymous { try store.removeVolume(mount.name) } }
+        if request.flag("v") && !automatic {
+            for mount in record.mounts where mount.anonymous { try store.removeVolume(mount.name) }
+        }
         var eventLabels = record.config["Labels"]
         eventLabels["name"] = .string(record.name)
         emit("container", "destroy", record.id, labels: eventLabels)

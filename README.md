@@ -2,7 +2,7 @@
 
 A working Docker Engine API gateway for **Apple Container 1.3.x** on Apple Silicon. DockAir exposes a private Unix socket, translates supported Docker operations through Apple’s public Swift/XPC clients, and brokers named volumes as shared host directories.
 
-This repository started as [research](docs/README.md). Version **0.13.0** adds file copying before first start and after a container exits, including Node.js Testcontainers pre-start injection. Filesystem helpers leave the target workload, state and logs untouched; successful uploads publish only after helper shutdown. Automatic IPv4 TCP/UDP ports, Buildx image loading, multiple networks with scoped DNS, supervision and terminal recovery remain available. The research's full Docker/Compose/Buildx parity, GPU proxy, guest filesystem agent and memory ballooning remain roadmap items. The [compatibility contract](docs/COMPATIBILITY.md) is the source of truth for shipped behavior.
+This repository started as [research](docs/README.md). Version **0.14.0** adds Testcontainers Ryuk cleanup and automatic container removal (`--rm`). Native tests verify cleanup after normal Node.js exit and SIGKILL while preserving unrelated resources. Pre-start file injection, automatic IPv4 TCP/UDP ports, Buildx image loading, multiple networks with scoped DNS, supervision and terminal recovery remain available. The research's full Docker/Compose/Buildx parity, GPU proxy, guest filesystem agent and memory ballooning remain roadmap items. The [compatibility contract](docs/COMPATIBILITY.md) is the source of truth for shipped behavior.
 
 ## Quick start
 
@@ -74,7 +74,7 @@ docker rm echo-input
 docker run -it --name dockair-shell --network none alpine:3.22 sh
 ```
 
-The shell supports terminal resizing and Ctrl-C. Press Ctrl-P followed by Ctrl-Q to detach while keeping it running, then use `docker attach dockair-shell` to reconnect. Type `exit` to stop it and `docker rm dockair-shell` to remove it. `docker exec -it CONTAINER sh` opens a terminal in an existing running container. Automatic removal with `--rm` remains unsupported.
+The shell supports terminal resizing and Ctrl-C. Press Ctrl-P followed by Ctrl-Q to detach while keeping it running, then use `docker attach dockair-shell` to reconnect. Type `exit` to stop it and `docker rm dockair-shell` to remove it. `docker exec -it CONTAINER sh` opens a terminal in an existing running container. Use `--rm` to request removal after exit.
 
 Foreground runs return the guest's exit status. Container output uses Apple's persistent log stream, which combines stdout and stderr; non-TTY exec preserves their separation. On Docker CLI 29.8.0, detaching from `docker attach` returns client status 1 even though the container continues running.
 
@@ -207,11 +207,13 @@ Sandbox timeout includes image preparation. Cancellation kills the guest process
 
 For private registries, use `container registry login`. Forwarding Docker's saved credentials is not implemented; use an empty `DOCKER_CONFIG` for this client if it automatically supplies registry credentials.
 
+Containers created with `--rm` are removed after exit and native VM teardown, along with unused anonymous volumes. Named volumes remain. Removal runs on the gateway's reconciliation loop; if the gateway is offline, it resumes when the same data directory is reopened. Restart policies cannot be combined with `--rm`.
+
 ## Testcontainers
 
-Node.js Testcontainers **12.1.0** has native coverage for a `GenericContainer` HTTP service with explicit and automatic TCP/UDP host ports, concurrent services, environment/resource settings, exec streams/exit codes, file injection before startup, running-container copies and explicit stop/removal. Select DockAir with `dockair env`, set `TESTCONTAINERS_HOST_OVERRIDE=127.0.0.1` and `TESTCONTAINERS_RYUK_DISABLED=true`, and use `.withExposedPorts(8080)` for an automatically assigned host port. Cleanup remains the test runner's responsibility when Ryuk is disabled.
+Node.js Testcontainers **12.1.0** has native coverage for a `GenericContainer` HTTP service with explicit and automatic TCP/UDP host ports, concurrent services, environment/resource settings, exec streams/exit codes, file injection before startup, running-container copies and explicit stop/removal. Ryuk **0.14.0** also has native coverage for cleanup after client exit or SIGKILL. Select DockAir with `dockair env`, set `TESTCONTAINERS_HOST_OVERRIDE=127.0.0.1`, and leave `TESTCONTAINERS_RYUK_DISABLED` and `TESTCONTAINERS_RYUK_PRIVILEGED` unset. Use `.withExposedPorts(8080)` for an automatically assigned host port. The gateway must remain available while Ryuk cleans up.
 
-Cleanup helpers, other language clients and general module compatibility remain open. See the [Testcontainers setup and verification matrix](docs/TESTCONTAINERS.md).
+Other language clients, general module compatibility and Dev Containers remain open. See the [Testcontainers setup and verification matrix](docs/TESTCONTAINERS.md).
 
 ## Development and verification
 
@@ -242,7 +244,7 @@ Default tests use a fixture runtime and exercise the real Docker CLI when instal
 
 ## Next milestones
 
-1. Testcontainers cleanup-helper support, followed by broader module and Dev Containers verification.
+1. Broader Testcontainers module and Dev Containers verification.
 2. Buildx Docker-driver integration, including Docker-engine exporter semantics.
 3. Network connect/disconnect when Apple exposes a supported attachment-update API.
 4. Optional host inference integration, filesystem notifications and measured VM resource management.

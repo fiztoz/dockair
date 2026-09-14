@@ -36,7 +36,9 @@ func validateCreate(_ q: JSON) throws {
         // Docker includes its host terminal dimensions even for non-TTY detached runs.
         try validateConsoleSize(console)
     }
-    if h["AutoRemove"].bool { throw unsupported("automatic container removal (--rm); use docker rm after stopping") }
+    if h["AutoRemove"].bool && !["", "no"].contains(h["RestartPolicy"]["Name"].string) {
+        throw invalid("automatic removal cannot be combined with a restart policy")
+    }
     if h["Privileged"].bool { throw unsupported("privileged containers") }
     try validateRestartPolicy(h["RestartPolicy"])
     try validateHealthcheck(q["Healthcheck"])

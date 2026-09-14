@@ -98,6 +98,7 @@ extension Gateway {
                 continue
             }
         }
+        await removeExitedContainers(native)
         await supervise(native)
         await refreshServiceDNS()
     }

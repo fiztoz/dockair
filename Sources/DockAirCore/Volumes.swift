@@ -40,10 +40,11 @@ extension Store {
         }
     }
 
-    func removeVolume(_ name: String) throws {
+    func removeVolume(_ name: String, ignoringContainer: String? = nil) throws {
         let snapshot = snapshot()
         guard snapshot.volumes[name] != nil else { throw missing("volume", name) }
-        for record in snapshot.containers.values where record.mounts.contains(where: { $0.name == name }) {
+        for record in snapshot.containers.values
+        where record.id != ignoringContainer && record.mounts.contains(where: { $0.name == name }) {
             throw conflict("volume \(name) is in use by container \(record.name)")
         }
         try checkName(name)

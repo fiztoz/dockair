@@ -242,6 +242,8 @@ final class ExitObservations: Sendable {
     private struct Registration {
         let container: String
         var runID: String?
+        var removed = false
+        var removalCode: Int32?
     }
     private struct State {
         var runByContainer: [String: String] = [:]
@@ -277,6 +279,11 @@ final class ExitObservations: Sendable {
             self.id = id
         }
         var runID: String? { observations.state.withLock { $0.registrations[id]?.runID } }
+        var removal: (finished: Bool, code: Int32?) {
+            observations.state.withLock {
+                ($0.registrations[id]?.removed ?? false, $0.registrations[id]?.removalCode)
+            }
+        }
         func followCurrent() {
             observations.state.withLock { state in
                 guard let registration = state.registrations[id] else { return }
@@ -322,11 +329,17 @@ final class ExitObservations: Sendable {
     func failure(_ runID: String) -> String? { state.withLock { $0.runs[runID]?.failure } }
     func runID(container: String) -> String? { state.withLock { $0.runByContainer[container] } }
     func code(_ runID: String) -> Int32? { state.withLock { $0.runs[runID]?.code } }
-    func remove(container: String) {
+    /// Removal retires the container while already registered wait
+    /// responses retain their result. Their last release prunes the run.
+    func retire(container: String, exitCode: Int32?) {
         state.withLock { state in
+            for (id, registration) in state.registrations where registration.container == container {
+                state.registrations[id]?.removed = true
+                state.registrations[id]?.removalCode = exitCode
+            }
             state.runByContainer.removeValue(forKey: container)
-            state.runs = state.runs.filter { $0.value.container != container }
-            state.registrations = state.registrations.filter { $0.value.container != container }
+            for (runID, run) in state.runs where run.container == container { state.prune(runID) }
         }
     }
+
 }

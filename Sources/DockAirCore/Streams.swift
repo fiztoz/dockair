@@ -18,11 +18,11 @@ extension Gateway {
             throw unsupported("stderr-only filtering; Apple Container logs combine stdout and stderr")
         }
         let tail: Int?
-        if ["", "all"].contains(request.value("tail")) {
+        if ["", "all", "-1"].contains(request.value("tail")) {
             tail = nil
         } else {
             guard let count = Int(request.value("tail")), count >= 0 else {
-                throw invalid("tail must be all or a nonnegative integer")
+                throw invalid("tail must be all, -1 or a nonnegative integer")
             }
             tail = count
         }

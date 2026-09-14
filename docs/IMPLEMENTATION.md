@@ -1,6 +1,6 @@
 # Implementation architecture
 
-DockAir 0.13 is a Swift package. The CLI uses Swift Argument Parser, the Docker HTTP server uses SwiftNIO, and the runtime adapter links Apple Container 1.3.1 and Containerization 0.42.0. Package.resolved locks the full dependency graph.
+DockAir 0.14 is a Swift package. The CLI uses Swift Argument Parser, the Docker HTTP server uses SwiftNIO, and the runtime adapter links Apple Container 1.3.1 and Containerization 0.42.0. Package.resolved locks the full dependency graph.
 
 ```text
 Docker CLI / compatible API client
@@ -34,6 +34,7 @@ DockAir targets macOS and Apple's container stack. Swift lets it use public nati
 | Sources/DockAirCLI/DockAir.swift | Background/foreground daemon, diagnostics, environment, builds and sandbox commands |
 | Sources/DockAirCore/HTTP.swift, HTTPConnections.swift | Private Unix sockets, bounded HTTP requests, response streams, connection/task drainage and local client |
 | Gateway.swift, Containers.swift | Routing, lifecycle, ownership and exit observation |
+| AutoRemove.swift | Reconciled removal after native teardown, anonymous-volume cleanup and persistence retries |
 | Runtime.swift | Apple Swift/XPC clients, native configuration, images, networks and exec |
 | NativeExitObservation.swift | Native wait submission before start, buffered exit replies and independent observation cancellation |
 | Archive.swift | Path metadata, bounded archive staging, validation/repacking and native guest transfer commands |
@@ -80,7 +81,7 @@ Apple's 1.3.1 XPC serializer closes supplied stdio descriptors with POSIX close 
 
 After bootstrap, the adapter submits a native wait synchronously before sending start on the same dedicated XPC connection. Apple's service removes the runtime client during teardown, so waiting only after terminal setup, inspection and metadata persistence can lose a short-lived run's exit. A buffered reply survives those delays and repeated consumption. Exec and sandbox execution use the same observer. Cancelling or dropping observation closes that connection without killing the container. Results carry a run identifier and native start timestamp. The gateway registers its monitor even if inspecting or persisting the new run fails. Waiters also observe an in-memory completion/failure table, so a state-save failure cannot hang `/wait` and an interrupted observation reports an error. Native wait can complete before VM teardown updates the snapshot: a confirmed exit for that exact start takes precedence in Docker inspection, listing and counts.
 
-The completion table retains each container's current run plus historical runs referenced by live wait responses. A response registers before its stream starts; `next-exit` waits registered before a start bind to the first new run even if several runs finish before the stream resumes. Ordinary waits advance across automatic retries. Advancing or releasing a response prunes an unreferenced historical run, including when a client abandons the HTTP handshake. Container deletion clears all of its registrations and results; late replies cannot recreate those entries.
+The completion table retains each container's current run plus historical runs referenced by live wait responses. A response registers before its stream starts; `next-exit` waits registered before a start bind to the first new run even if several runs finish before the stream resumes. Ordinary waits advance across automatic retries. Advancing or releasing a response prunes an unreferenced historical run, including when a client abandons the HTTP handshake. Container removal retires its current-run mapping and marks pending removal waits complete. Runs referenced by existing wait responses remain until those responses finish or are abandoned; unreferenced results are pruned immediately. Removal returns zero for a never-started container and reports an unknown exit explicitly when it cannot be verified. Late callbacks are rejected by the gateway's run guards.
 
 Before opening the Docker socket, and once per second thereafter, the gateway reconciles native snapshots under its mutation gate. It reconnects only persisted containers whose native ownership labels match, and checks the start timestamp again before adopting a run or saving a completion. Recovered runs regain exit observation and resizing; matching persistent TTYs also regain stdin. Newly discovered native starts emit an observational `start` event, and observed completions emit `die`. Old callbacks cannot overwrite a later run. Transient service failures retain metadata and are retried. No historical native event stream is available in the pinned runtime; runs that finish while observation is absent stay explicitly unknown. Missing native VMs remain listed and inspected as `dead` until removed.
 
@@ -91,6 +92,14 @@ Restart intent, attempt count and manual-stop state extend the existing schema w
 Each observed run owns one health task. Probes execute outside the gateway mutation gate and capture at most 4096 output bytes. Exec startup has a separate 30-second deadline; the configured probe timeout uses a monotonic deadline measured from the runtime's `started` callback. This follows [Docker's separation of launch and execution budgets](https://github.com/moby/moby/blob/v28.5.2/daemon/health.go#L99-L120). Completion or failure before the callback also ends observation. Both deadlines and external cancellation await exec cleanup before the next probe. Results recheck the native ownership label and start timestamp under the gate before updating health state and emitting a transition event. The latest five results stay in memory. Shutdown cancels probes and releases the gate before awaiting their completion.
 
 Apple's typed OCI image configuration drops Docker extension fields. Image lookup therefore reads the original configuration blob through the public content client, preserving `Healthcheck`, `Shell`, `Volumes` and other Docker metadata. Explicit health fields override inherited values; `NONE` disables execution. Image health probes run with the native container's execution context.
+
+## Automatic removal and cleanup helpers
+
+`AutoRemove` is persisted in the ordinary Docker host configuration and cannot be combined with a restart policy. Reconciliation first observes exits, then considers owned stopped containers with a native start timestamp, or missing native containers left by partial cleanup. It waits for active observers and rechecks ownership/state before deleting. The native API's automatic-removal option remains reserved for internal archive helpers: ordinary workloads stay available long enough for DockAir to retain their logs and exit observations.
+
+Unused anonymous volumes are removed before the container metadata is discarded. The volume broker ignores only the already-deleted container's own reference; other references preserve the shared volume. Keeping the record through cleanup and state persistence lets later reconciliation retry a partial failure. Named volumes remain. If DockAir is offline, cleanup resumes when its state is reopened. `condition=removed` responses register before a possible start and retain the known exit result across metadata removal. New requests for an already-removed container return 404.
+
+Ryuk runs as an ordinary unprivileged container with a published TCP control port and an explicit bind of the selected Docker socket. Apple 1.3.1 detects socket mounts and forwards them into the guest. Ryuk selects resources through the existing label-filtered list routes and removes containers before networks/volumes. Its own `AutoRemove` flag schedules gateway cleanup after it exits. The Node client uses `tail=-1` for log readiness, which now shares the existing all-log path. No timestamp filtering is fabricated. The [native scenarios](TESTCONTAINERS.md) verify normal exit, SIGKILL, unrelated resources and cleanup of a mounted volume.
 
 ## Service discovery
 
