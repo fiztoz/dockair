@@ -168,8 +168,13 @@ private final class HTTPHandler: ChannelInboundHandler, RemovableChannelHandler,
             guard let head, !handling else { return }
             handling = true
             do {
-                let headers = Dictionary(
-                    head.headers.map { ($0.name.lowercased(), $0.value) }, uniquingKeysWith: { _, new in new })
+                var headers = Dictionary(
+                    head.headers.map { ($0.name.lowercased(), $0.value) },
+                    uniquingKeysWith: { _, new in new })
+                let sessionMethods = head.headers["x-docker-expose-session-grpc-method"]
+                if !sessionMethods.isEmpty {
+                    headers["x-docker-expose-session-grpc-method"] = sessionMethods.joined(separator: ",")
+                }
                 let request = try Request(method: head.method.rawValue, uri: head.uri, headers: headers, body: body)
                 body = Data()
                 let channel = context.channel

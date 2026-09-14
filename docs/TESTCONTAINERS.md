@@ -1,6 +1,6 @@
 # Testcontainers on DockAir
 
-DockAir 0.14 supports a verified Node.js Testcontainers slice using automatic or explicit host ports, pre-start file injection, explicit cleanup and Ryuk **0.14.0**. The pinned client is **Testcontainers 12.1.0**. This does not certify arbitrary Testcontainers modules, other language clients or Dev Containers.
+DockAir 0.15 supports a verified Node.js Testcontainers slice using automatic or explicit host ports, pre-start file injection, explicit cleanup and Ryuk **0.14.0**, plus PostgreSQL and Redis module recipes with guest-local data. The pinned client and modules are **12.1.0**. This does not certify arbitrary module configurations or other language clients. A separate [Dev Containers matrix](DEVCONTAINERS.md) covers an image-based CLI workflow.
 
 ## Verified workflow
 
@@ -25,6 +25,28 @@ A separate [Node scenario](../examples/testcontainers/verify-ryuk.mjs) leaves it
 
 Ryuk's selected Docker socket is forwarded into its guest at `/var/run/docker.sock` by Apple Container. No privileged mode is needed. Its TCP control port uses the same automatic-port allocation as workloads. The [pinned reaper](https://github.com/testcontainers/moby-ryuk/tree/0.14.0) chooses resources by label and retries failed removals. Keep DockAir running during cleanup: a long gateway outage can exhaust those retries and leave resources. Docker socket access grants the helper the selected gateway's API authority, including shared image operations.
 
+## Database module recipes
+
+The [module scenario](../examples/testcontainers/verify-modules.mjs) starts PostgreSQL and Redis concurrently with Ryuk enabled and automatic host ports. Dependencies are pinned to `@testcontainers/postgresql` / `@testcontainers/redis` **12.1.0**, `pg` **8.23.0** and `redis` **6.2.1**.
+
+| Module and image | Required configuration | Verified operations |
+| --- | --- | --- |
+| PostgreSQL, `postgres:17.6-alpine` | `PGDATA=/var/lib/postgresql/dockair-data` | Default health/listening-port readiness, custom database/user/password, host SQL create/insert/select, module snapshot/restore through guest exec |
+| Redis, `redis:7.4.5-alpine` | Working directory `/tmp` | Default log readiness, password authentication, host PING/SET/GET/DEL |
+
+Both use 512 MiB and one vCPU. Their data stays on each container's guest root disk and is removed with the container. These are disposable test recipes, not persistent-volume verification:
+
+```js
+const postgres = await new PostgreSqlContainer("postgres:17.6-alpine")
+  .withEnvironment({ PGDATA: "/var/lib/postgresql/dockair-data" })
+  .start();
+const redis = await new RedisContainer("redis:7.4.5-alpine")
+  .withWorkingDir("/tmp")
+  .start();
+```
+
+**The images' default data paths fail with the current host-backed volume broker.** Both entrypoints attempt ownership changes that return `Operation not permitted`. The two path overrides avoid that filesystem boundary while retaining module startup/readiness behavior. The images' declared anonymous volumes are still created, remain unused by these recipes, and are removed by cleanup. Native Linux volume backing is separate work. PostgreSQL TLS and Redis persistence/import are unverified. The module APIs are documented upstream for [PostgreSQL](https://node.testcontainers.org/modules/postgresql/) and [Redis](https://node.testcontainers.org/modules/redis/).
+
 ## Repeat the verification
 
 Install the test-only client dependencies from the repository root:
@@ -33,7 +55,7 @@ Install the test-only client dependencies from the repository root:
 npm ci --prefix examples/testcontainers --ignore-scripts
 container system start
 DOCKAIR_TEST_RUNTIME="$(command -v container)" DOCKAIR_TEST_TESTCONTAINERS=1 \
-  make check FILTER='nativeTestcontainersRyuk|nativeDockerAutomaticRemoval|nativeTestcontainersNode'
+  make check FILTER='nativeTestcontainersModules|nativeTestcontainersRyuk|nativeDockerAutomaticRemoval|nativeTestcontainersNode'
 ```
 
 Node.js and Docker CLI with Compose must be on `PATH`; the recorded run uses Node 26.2.0. Testcontainers initializes its Compose client even for these GenericContainer workflows. The Swift native test starts its own private gateway, chooses an available port for the explicit-port control, sets the client environment and runs [the scenario](../examples/testcontainers/verify.mjs). No change to the user's default Docker context is needed. Normal `make check` skips this native test and does not require npm dependencies.
@@ -57,11 +79,11 @@ The host override chooses the client's destination. A port binding without `Host
 
 - `.withCopyContentToContainer([{ content: "ready", target: "/tmp/proof" }])` is verified before startup. Created/stopped copies require same-volume APFS cloning and boot a temporary 256 MiB Alpine helper for each archive request. Copies cover the root filesystem; mounted volumes, tmpfs and generated system paths remain unsupported. Read-only root filesystems reject uploads. See [archive limits](COMPATIBILITY.md).
 - Privileged Ryuk remains unsupported; leave `TESTCONTAINERS_RYUK_PRIVILEGED` unset. Custom Ryuk images and cleanup of labeled built images are not certified. Automatic removal is gateway-managed and resumes after gateway restart; Ryuk itself needs the gateway available to clean up other resources.
-- Network aliases that Testcontainers attaches after creation require the unsupported network-connect API. No module/network compatibility claim is made by this test.
-- Wait strategies beyond HTTP/log-message readiness, reuse, restart, custom-image builds, log consumers, other language clients and Dev Containers are not certified by this slice. Existing gateway limits still apply, including rejection of timestamp-filtered log requests.
+- Network aliases that Testcontainers attaches after creation require the unsupported network-connect API. The verified database recipes use the default network and mapped host ports; module network attachment remains unverified.
+- Wait strategies beyond the verified HTTP/log-message and PostgreSQL health/listening-port paths, container reuse/restart, custom-image builds, log consumers and other language clients are not certified by this slice. Existing gateway limits still apply, including rejection of timestamp-filtered log requests.
 
 ## Docker client request compatibility
 
 Dockerode sends `name` and `platform` in both the create query and JSON body. DockAir accepts matching string copies, removes them from persisted container configuration and rejects mismatches. Exec start accepts Dockerode's boolean `stdin` and `hijack` transport hints; `AttachStdin` from exec creation still controls guest stdin. Raw exec/attach connections return `101` when the client sends an Upgrade header and `200` otherwise, following [Docker's exec handshake](https://github.com/moby/moby/blob/v26.1.5/api/server/router/container/exec.go). Both forms preserve raw TTY output or Docker stdout/stderr frames. Inspection normalizes omitted/empty binding addresses to the actual native wildcard address, `0.0.0.0`. Unknown meaningful options continue to fail explicitly.
 
-The next milestone is broader module and Dev Containers verification. Docker's default Buildx driver remains separate work: its [build options select the `moby` exporter](https://github.com/docker/buildx/blob/v0.37.1/build/opt.go), so forwarding its transport alone would not supply Docker-engine image-store semantics.
+Further module coverage needs Linux volume ownership semantics and post-create network attachment; Dev Containers builds and Features remain open. The [Docker-driver Buildx slice](BUILDKIT.md) is available in 0.16; this does not certify Testcontainers Dockerfile builds or legacy builder-v2 REST clients.

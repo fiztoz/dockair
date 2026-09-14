@@ -5,31 +5,7 @@ extension Gateway {
     func loadImages(_ request: Request) async throws -> Response {
         for key in request.query.keys where key != "quiet" { throw unsupported("image load option \(key)") }
         let quiet = try archiveFlag(request, "quiet")
-        guard request.body.count <= maxBuildBytes else { throw APIError(413, "image archive exceeds 512 MiB") }
-        let workspace = try ArchiveWorkspace(parent: store.directory)
-        let contents = workspace.directory + "/contents"
-        try privateDirectory(contents)
-        let body = request.body
-        let preparation = Task.detached {
-            try extractBuild(body, to: contents)
-            try validateImageLayout(contents)
-        }
-        try await withTaskCancellationHandler {
-            try await preparation.value
-        } onCancel: {
-            preparation.cancel()
-        }
-        try Task.checkCancellation()
-        let archive = workspace.directory + "/image.tar"
-        // Only validated ordinary files reach Apple's archive reader. Drop unknown
-        // PAX fields, host metadata and alternate outer-tar interpretations.
-        _ = try await ProcessRunner(binary: "/usr/bin/tar").checked(
-            [
-                "--format=pax", "--no-xattrs", "--no-acls", "--no-fflags", "--no-mac-metadata",
-                "-cf", archive, "-C", contents, ".",
-            ], timeout: .seconds(300))
-        let size = try FileManager.default.attributesOfItem(atPath: archive)[.size] as? NSNumber
-        guard let size, size.intValue <= maxBuildBytes else { throw APIError(413, "image archive exceeds 512 MiB") }
+        let (workspace, archive) = try await prepareImageArchive(request.body, parent: store.directory)
         let runtime = runtime
         return Response(contentType: "application/json") { output in
             // Also releases staging when the response is abandoned before streaming.
@@ -51,6 +27,34 @@ extension Gateway {
             }
         }
     }
+}
+
+func prepareImageArchive(_ body: Data, parent: String) async throws -> (ArchiveWorkspace, String) {
+    guard body.count <= maxBuildBytes else { throw APIError(413, "image archive exceeds 512 MiB") }
+    let workspace = try ArchiveWorkspace(parent: parent)
+    let contents = workspace.directory + "/contents"
+    try privateDirectory(contents)
+    let preparation = Task.detached {
+        try extractBuild(body, to: contents)
+        try validateImageLayout(contents)
+    }
+    try await withTaskCancellationHandler {
+        try await preparation.value
+    } onCancel: {
+        preparation.cancel()
+    }
+    try Task.checkCancellation()
+    let archive = workspace.directory + "/image.tar"
+    // Only validated ordinary files reach Apple's archive reader. Drop unknown
+    // PAX fields, host metadata and alternate outer-tar interpretations.
+    _ = try await ProcessRunner(binary: "/usr/bin/tar").checked(
+        [
+            "--format=pax", "--no-xattrs", "--no-acls", "--no-fflags", "--no-mac-metadata",
+            "-cf", archive, "-C", contents, ".",
+        ], timeout: .seconds(300))
+    let size = try FileManager.default.attributesOfItem(atPath: archive)[.size] as? NSNumber
+    guard let size, size.intValue <= maxBuildBytes else { throw APIError(413, "image archive exceeds 512 MiB") }
+    return (workspace, archive)
 }
 
 /// Native loading accepts OCI layouts, including BuildKit's Docker-export tar.

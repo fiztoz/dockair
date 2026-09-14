@@ -1,0 +1,11 @@
+{
+  "name": "DockAir verification",
+  "image": "alpine:3.22",
+  "runArgs": ["--memory=256m", "--cpus=1"],
+  "updateRemoteUserUID": false,
+  "userEnvProbe": "none",
+  "containerEnv": { "DOCKAIR_CONTAINER_PROOF": "container-env-ok" },
+  "remoteEnv": { "DOCKAIR_REMOTE_PROOF": "remote-env-ok" },
+  "postCreateCommand": "printf 'created\n' >> .created-proof",
+  "postStartCommand": "printf 'started\n' >> .started-proof"
+}

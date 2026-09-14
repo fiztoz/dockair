@@ -68,10 +68,20 @@ func validateCreate(_ q: JSON) throws {
     _ = try requestedPortBindings(q)
     for mount in h["Mounts"].array {
         try checkFields(
-            mount, allowed: ["Type", "Source", "Target", "ReadOnly", "BindOptions", "VolumeOptions", "TmpfsOptions"])
+            mount,
+            allowed: [
+                "Type", "Source", "Target", "ReadOnly", "Consistency", "BindOptions", "VolumeOptions", "TmpfsOptions",
+            ])
         try validateTypes(
-            mount, strings: ["Type", "Source", "Target"], bools: ["ReadOnly"],
+            mount, strings: ["Type", "Source", "Target", "Consistency"], bools: ["ReadOnly"],
             maps: ["BindOptions", "VolumeOptions", "TmpfsOptions"])
+        // Dev Containers requests cached workspace binds. This advisory hint keeps
+        // Apple's ordinary VirtioFS behavior; it does not select a new cache policy.
+        if !mount["Consistency"].isEmpty
+            && !(mount["Type"].string == "bind" && mount["Consistency"].string == "cached")
+        {
+            throw unsupported("mount consistency \(mount["Consistency"].string) for \(mount["Type"].string)")
+        }
     }
     let networking = q["NetworkingConfig"]
     try checkFields(networking, allowed: ["EndpointsConfig"])

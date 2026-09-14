@@ -20,6 +20,7 @@ func nativeBuildKitSessions() async throws {
     }
     environment["DOCKER_CONFIG"] = directory + "/docker-config"
     environment["DOCKER_HOST"] = "unix://" + dockerServer.socket
+    environment["DOCKER_BUILDKIT"] = "1"
     try privateDirectory(environment["DOCKER_CONFIG"]!)
     // Homebrew installs Buildx through cliPluginsExtraDirs in the user's config.
     // Keep credentials and builder selection isolated while retaining that binary.
@@ -34,6 +35,8 @@ func nativeBuildKitSessions() async throws {
     let automaticBuilder = String(builder) + "-auto"
     let loadTag = String(builder) + ":load"
     let automaticTag = String(builder) + ":automatic"
+    let driverTag = String(builder) + ":docker-driver"
+    let driverLoadTag = String(builder) + ":docker-load"
     @Sendable func call(_ arguments: [String]) async throws -> String {
         FileHandle.standardError.write(Data("Checking docker \(arguments.joined(separator: " "))\n".utf8))
         let result = try await docker.run(arguments, timeout: .seconds(240))
@@ -47,7 +50,7 @@ func nativeBuildKitSessions() async throws {
     @Sendable func cleanup() async {
         await dockerServer.stop()
         for record in store.snapshot().containers.values { try? await runtime.delete(record.runtimeName, force: true) }
-        for tag in [imageTag, loadTag, automaticTag] { try? await runtime.deleteImage(tag) }
+        for tag in [imageTag, loadTag, automaticTag, driverTag, driverLoadTag] { try? await runtime.deleteImage(tag) }
         for name in [String(builder), automaticBuilder] {
             _ = try? await docker.run(["buildx", "rm", name], timeout: .seconds(10))
         }
@@ -119,6 +122,30 @@ func nativeBuildKitSessions() async throws {
             "--tag", automaticTag, context,
         ])
         try await verifyRunnable(automaticTag)
+        let driverInfo = try await call(["buildx", "inspect", "default", "--bootstrap"])
+        #expect(driverInfo.contains("docker"))
+        #expect(driverInfo.contains("running"))
+        let iidFile = directory + "/driver-iid"
+        _ = try await call([
+            "buildx", "build", "--builder", "default", "--progress", "plain", "--no-cache",
+            "--secret", "id=proof,src=" + secret, "--target", "build", "--tag", driverTag,
+            "--iidfile", iidFile, context,
+        ])
+        let iid = try String(contentsOfFile: iidFile, encoding: .utf8).trimmingCharacters(in: .whitespacesAndNewlines)
+        _ = try await call(["image", "inspect", iid])
+        try await verifyRunnable(driverTag)
+        _ = try await call([
+            "build", "--progress", "plain", "--load",
+            "--secret", "id=proof,src=" + secret, "--target", "build", "--tag", driverLoadTag, context,
+        ])
+        try await verifyRunnable(driverLoadTag)
+        let driverOutput = directory + "/driver-output"
+        _ = try await call([
+            "buildx", "build", "--builder", "default", "--progress", "plain",
+            "--secret", "id=proof,src=" + secret, "--output", "type=local,dest=" + driverOutput, context,
+        ])
+        #expect(try String(contentsOfFile: driverOutput + "/result", encoding: .utf8) == "session-context")
+        #expect(try FileManager.default.contentsOfDirectory(atPath: driverOutput) == ["result"])
         await cleanup()
         #expect(try await runtime.container("buildkit")["status"]["state"].string == "running")
     } catch {

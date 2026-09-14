@@ -3,6 +3,10 @@
   "private": true,
   "type": "module",
   "dependencies": {
+    "@testcontainers/postgresql": "12.1.0",
+    "@testcontainers/redis": "12.1.0",
+    "pg": "8.23.0",
+    "redis": "6.2.1",
     "testcontainers": "12.1.0"
   }
 }

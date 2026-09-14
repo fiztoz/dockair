@@ -5,5 +5,8 @@
 /.build/
 /.swiftpm/
 /examples/testcontainers/node_modules/
+/examples/devcontainers/node_modules/
+/examples/devcontainers/.created-proof
+/examples/devcontainers/.started-proof
 *.log
 .DS_Store

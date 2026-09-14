@@ -1,6 +1,6 @@
 # Implementation architecture
 
-DockAir 0.14 is a Swift package. The CLI uses Swift Argument Parser, the Docker HTTP server uses SwiftNIO, and the runtime adapter links Apple Container 1.3.1 and Containerization 0.42.0. Package.resolved locks the full dependency graph.
+DockAir 0.16 is a Swift package. The CLI uses Swift Argument Parser, the Docker HTTP server uses SwiftNIO, and the runtime adapter links Apple Container 1.3.1 and Containerization 0.42.0. Package.resolved locks the full dependency graph.
 
 ```text
 Docker CLI / compatible API client
@@ -49,6 +49,7 @@ DockAir targets macOS and Apple's container stack. Swift lets it use public nati
 | ServiceDiscovery.swift, ServiceDNS.swift | Network-scoped alias snapshots, CoreDNS helper ownership/recovery and resolver file updates |
 | Images.swift, ImageLoad.swift, Networks.swift | Docker image, bounded OCI-layout import, network and volume routes |
 | Build.swift, ProcessRunner.swift | Archive validation and bounded native builder invocation |
+| DockerBuildKit.swift, BuildKitTransport.swift, BuildKitWire.swift | Docker-driver HTTP/2 sessions, bounded protocol adaptation and acknowledged native image imports |
 | BuildKit.swift | Private Buildx remote socket, transparent native BuildKit sessions and connection drainage |
 | Sandbox.swift | Native disposable workload, cancellation and independent cleanup |
 | Tests/DockAirCoreTests | Swift contract tests and opt-in real Docker/microVM integration |
@@ -137,7 +138,11 @@ Helper shutdown runs in an independently awaited task, including when preparatio
 
 Reads start from `channelActive`, after registration of the accepted socket. Starting the input task in the child-channel initializer can lose the first manual read when NIO replaces selector interests during registration with `autoRead` disabled. Input uses the existing 32-chunk bounded duplex stream and cancellable console pipe, and output awaits socket writes. Input half-close signals guest EOF while output continues draining. The listener allows 32 concurrent sockets and uses the same independent socket/task tracker as HTTP. Shutdown closes sockets, cancels per-connection execs and awaits their cleanup before stopping the event loops; concurrent stop calls share one task. It never stops the builder VM or deletes its cache.
 
-The Docker HTTP socket implements classic builds and image loading. Remote Buildx can leave results in its cache, write an explicit exporter destination, or send a Docker export to the HTTP image-load route through `--load`/`default-load=true`. Docker-driver `/grpc`, `/session` and builder-v2 `/build` remain follow-up work. See [BuildKit usage](BUILDKIT.md).
+The Docker HTTP socket implements classic builds and image loading. Remote Buildx can leave results in its cache, write an explicit exporter destination, or send a Docker export to the HTTP image-load route through `--load`/`default-load=true`. The Docker driver uses `/grpc` and `/session` on the ordinary HTTP socket. Socket pairs connect the existing bounded duplex/native-exec transports to SwiftNIO HTTP/2 pipelines; accepted RPCs have independently tracked tasks and channels. The reverse HTTP/2 connection is carried inside BuildKit Control.Session `BytesMessage` frames, with all advertised client services preserved.
+
+A bounded protobuf reader changes only Control.Solve exporter fields and preserves other fields. A single `moby` exporter becomes `docker`; the reverse FileSend transfer is captured only for its registered session and exporter ID. Ordinary context, secret and local-export services are forwarded to the client. Image output reuses the HTTP loader's validation/repacking routine and native import, then reads back the actual stored descriptor before acknowledging FileSend. An independently generated per-build token refuses duplicate transfers and stale import completions. SolveResponse uses the resulting native index digest/descriptor and omits the classic config-ID alias, making `--iidfile` consistent with image inspection. Import failure is a gRPC error and cannot become build success.
+
+The Docker endpoint removes the worker snapshotter label that Buildx uses to infer Docker-engine containerd-store capabilities. The remote endpoint remains transparent. Each gateway permits 32 control/session connections, with leases retained across abandoned handshakes; duplicate reverse-session IDs fail. Inbound RPCs are bounded to 128 per connection. NIO stream backpressure complements the existing bounded raw input queues. Cancellation closes peers and drains request tasks before returning, including native exec startup or imports that ignore cancellation. Sessions do not stop Apple's builder or erase its cache. Native-store base-image resolution and legacy builder-v2 `/build` remain follow-up work. The adapter follows the upstream [Control protobuf](https://github.com/moby/buildkit/blob/v0.28.1/api/services/control/control.proto), [reverse-session framing](https://github.com/moby/buildkit/blob/v0.28.1/session/grpchijack/dial.go), [file exporter acknowledgement](https://github.com/moby/buildkit/blob/v0.28.1/session/filesync/diffcopy.go), and [Buildx Docker driver](https://github.com/docker/buildx/blob/v0.37.1/driver/docker/driver.go). See [BuildKit usage](BUILDKIT.md).
 
 ## Image loading
 
@@ -160,3 +165,11 @@ The adapter pins and corrects four upstream 1.3.1 behaviors: the package's vmini
 ## Build and CI
 
 `make check` runs Swift formatting and tests using the installed full Xcode. It does not change global xcode-select settings. `make build` produces the release binary in bin/dockair. The CI job uses GitHub's [macOS 26 runner](https://github.com/actions/runner-images), which can run the contract suite; native virtualization tests remain an explicit local check.
+
+## Client workflow verification
+
+Version 0.15 accepts the Dev Containers CLI's `Consistency: "cached"` on structured bind mounts. Validation retains ordinary type/source/target/read-only checks and rejects other nonempty consistency values or hints on volumes. The hint remains in HostConfig for inspection; resolved mounts use the existing native VirtioFS path without a separate cache policy. The CLI scenario verifies explicit host/guest reads and writes, not filesystem notifications or a synchronization deadline.
+
+Test-only Node dependencies are pinned separately for [database modules](../examples/testcontainers/package.json) and [Dev Containers](../examples/devcontainers/package.json). `NativeClientWorkflowTests` creates a private gateway and Docker configuration, invokes the real client, checks resource cleanup, and removes its own recorded native resources on failure. The Dev Containers workspace is a disposable copy. Each client checks the selected DockAir endpoint before mutations.
+
+The PostgreSQL and Redis images fail at startup with default data locations because their entrypoints call `chown` on host-backed anonymous volumes. The verified recipes move data onto the guest root filesystem through `PGDATA` and Redis's working directory; readiness and module behavior stay unchanged. This introduces no new volume backend or state schema. Supporting default persistent database volumes requires Linux ownership semantics and is tracked separately.

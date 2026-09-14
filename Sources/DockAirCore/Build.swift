@@ -13,7 +13,8 @@ extension Gateway {
         ]
         for key in request.query.keys where !allowed.contains(key) { throw unsupported("build option \(key)") }
         if request.value("version") == "2" {
-            throw unsupported("BuildKit sessions; use DOCKER_BUILDKIT=0 docker build or dockair build")
+            throw unsupported(
+                "legacy builder-v2 REST builds; use docker buildx build or DOCKER_BUILDKIT=0 docker build")
         }
         let dockerfile = request.value("dockerfile").isEmpty ? "Dockerfile" : request.value("dockerfile")
         let clean = try archivePath(dockerfile)

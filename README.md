@@ -2,7 +2,7 @@
 
 A working Docker Engine API gateway for **Apple Container 1.3.x** on Apple Silicon. DockAir exposes a private Unix socket, translates supported Docker operations through Apple’s public Swift/XPC clients, and brokers named volumes as shared host directories.
 
-This repository started as [research](docs/README.md). Version **0.14.0** adds Testcontainers Ryuk cleanup and automatic container removal (`--rm`). Native tests verify cleanup after normal Node.js exit and SIGKILL while preserving unrelated resources. Pre-start file injection, automatic IPv4 TCP/UDP ports, Buildx image loading, multiple networks with scoped DNS, supervision and terminal recovery remain available. The research's full Docker/Compose/Buildx parity, GPU proxy, guest filesystem agent and memory ballooning remain roadmap items. The [compatibility contract](docs/COMPATIBILITY.md) is the source of truth for shipped behavior.
+This repository started as [research](docs/README.md). Version **0.16.0** adds Buildx's Docker driver on the ordinary Docker socket, with context/secret sessions, automatic image loading and inspectable build IDs. PostgreSQL/Redis Testcontainers recipes, an image-based Dev Containers CLI workflow, Ryuk cleanup, automatic ports, multiple networks with scoped DNS, supervision and terminal recovery remain available. The research's full Docker/Compose/Buildx parity, GPU proxy, guest filesystem agent and memory ballooning remain roadmap items. The [compatibility contract](docs/COMPATIBILITY.md) is the source of truth for shipped behavior.
 
 ## Quick start
 
@@ -44,7 +44,7 @@ If the context already exists, skip its creation. For a custom data directory, u
 
 Published ports need Local Network access for Apple's `container-runtime-linux` helper. If macOS requests it, allow access for that helper; its setting is under Privacy & Security → Local Network.
 
-DockAir’s executable, gateway, runtime adapter and tests are Swift. SwiftNIO serves the Docker API; Apple’s `ContainerAPIClient` manages containers, images, networking and sandbox processes over XPC. Builds invoke Apple’s Swift `container build` command. Apple Container owns the microVMs. Stopping DockAir leaves running containers intact.
+DockAir’s executable, gateway, runtime adapter and tests are Swift. SwiftNIO serves the Docker API; Apple’s `ContainerAPIClient` manages containers, images, networking and sandbox processes over XPC. Classic builds invoke Apple’s Swift `container build` command; Buildx sessions connect to its native BuildKit daemon. Apple Container owns the microVMs. Stopping DockAir leaves running containers intact.
 
 ## Commands
 
@@ -175,7 +175,21 @@ Running-container copies need `/bin/sh` and GNU/BusyBox `stat`, `find` and `tar`
 
 ## Builds and sandboxing
 
-Buildx can connect to Apple's builder through DockAir's separate BuildKit socket:
+Buildx's Docker driver uses the ordinary DockAir socket and loads tagged images by default:
+
+```sh
+container builder start
+./bin/dockair start
+eval "$(./bin/dockair env)"
+docker buildx build -t my-app:dev .
+# Explicitly select BuildKit when using Docker's build alias:
+DOCKER_BUILDKIT=1 docker build -t my-app:dev .
+docker image inspect my-app:dev
+```
+
+This verifies single-platform tagged builds, context/secret transfer, `--load`, local output and `--iidfile`. Apple's builder must already be running. Images available only in Apple's image store are not synchronized back into BuildKit for use in `FROM`; use registry-resolvable base images. See [BuildKit support and limits](docs/BUILDKIT.md).
+
+The separate remote-driver endpoint remains available:
 
 ```sh
 container builder start
@@ -213,7 +227,7 @@ Containers created with `--rm` are removed after exit and native VM teardown, al
 
 Node.js Testcontainers **12.1.0** has native coverage for a `GenericContainer` HTTP service with explicit and automatic TCP/UDP host ports, concurrent services, environment/resource settings, exec streams/exit codes, file injection before startup, running-container copies and explicit stop/removal. Ryuk **0.14.0** also has native coverage for cleanup after client exit or SIGKILL. Select DockAir with `dockair env`, set `TESTCONTAINERS_HOST_OVERRIDE=127.0.0.1`, and leave `TESTCONTAINERS_RYUK_DISABLED` and `TESTCONTAINERS_RYUK_PRIVILEGED` unset. Use `.withExposedPorts(8080)` for an automatically assigned host port. The gateway must remain available while Ryuk cleans up.
 
-Other language clients, general module compatibility and Dev Containers remain open. See the [Testcontainers setup and verification matrix](docs/TESTCONTAINERS.md).
+PostgreSQL and Redis modules **12.1.0** have verified recipes with guest-local data paths. Their default data paths require ownership changes that fail on host-backed volumes. Dev Containers CLI **0.89.0** has separate coverage for image-based startup, workspace sharing, lifecycle commands, environment, exec and restart. See the [Testcontainers matrix and database settings](docs/TESTCONTAINERS.md) and [Dev Containers setup and limits](docs/DEVCONTAINERS.md).
 
 ## Development and verification
 
@@ -244,8 +258,8 @@ Default tests use a fixture runtime and exercise the real Docker CLI when instal
 
 ## Next milestones
 
-1. Broader Testcontainers module and Dev Containers verification.
-2. Buildx Docker-driver integration, including Docker-engine exporter semantics.
+1. Linux volume ownership semantics for default database images; broader Dev Containers builds, Features and IDE verification.
+2. Broader Buildx image-store integration, including local base images and legacy builder-v2 REST clients.
 3. Network connect/disconnect when Apple exposes a supported attachment-update API.
 4. Optional host inference integration, filesystem notifications and measured VM resource management.
 

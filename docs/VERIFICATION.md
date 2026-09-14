@@ -1,5 +1,48 @@
 # Swift verification record
 
+## 0.16.0: Buildx Docker-driver image loading (2026-09-14)
+
+`make check SWIFTNIO_STRICT=1` passed strict formatting and all **127 enabled tests** in **0.346s**, excluding compilation. Swift Testing reported 146 tests including nineteen skipped native suites. Eight new contract tests cover fragmented/coalesced gRPC messages, malformed protobuf and message limits, modern/legacy exporter translation with unknown-field preservation, unsupported options and concurrent session registration, worker capability adaptation, imported image IDs, connection capacity/duplicate-session release, upgrade validation before native work, stale/duplicate import completion, import acknowledgement/failure, and cancellation/disconnect drainage. Parameterized importer controls hold the native read pending and verify staging remains until completion.
+
+`make check FILTER='nativeBuildKitSessions|nativeDockerCLI|nativeInteractiveDockerCLI' DOCKAIR_TEST_RUNTIME=/usr/local/bin/container DOCKAIR_TEST_BUILD=1 SWIFTNIO_STRICT=1` passed all **three native suites** in **25.080s**, excluding compilation, using Docker CLI **29.8.0**, Buildx **0.37.1** and Apple Container **1.3.1**. The Docker-driver checks run through an isolated Docker configuration and gateway: inspect the default builder, build a fresh tagged image with `COPY` and a required secret mount, load it automatically, inspect the ID written by `--iidfile`, run it and verify exact content, use `DOCKER_BUILDKIT=1 docker build --load`, and verify exact local-export content. Existing remote local/OCI exports, HTTP image loading, explicit `--load` and `default-load=true` also pass. Docker CLI lifecycle, shared volumes, ports, classic builds and image operations, plus interactive stdin/EOF, PTYs, resize and detach/reattach pass alongside them. Unrelated Testcontainers, Dev Containers, DNS, sandbox and stopped-archive native suites were not rerun.
+
+The integration ledger exposed two contract mismatches:
+
+| Reproduction | Evidence and correction |
+| --- | --- |
+| Default Docker-driver build rejected `prefer-image-digest`. | Buildx interprets the native worker's snapshotter label as Docker-engine containerd-store support. Filtering that label on the Docker endpoint prevents unsupported capability selection and default attestations; the separate remote endpoint remains transparent. The full Docker-driver context/secret and default/explicit image-load scenario then passed. |
+| `--iidfile` output could not be inspected, first with the config digest and then the exporter manifest digest. | Buildx prefers `containerimage.config.digest`, while Apple's importer can wrap the exported manifest in a new index. The adapter now reads back the imported native descriptor before acknowledging the file transfer, returns that descriptor/ID in SolveResponse, and omits the classic config-ID alias. Native inspection of the exact iidfile value passes. |
+
+Image imports share the existing 512 MiB encoded/expanded/repacked bounds, tar validation and five-minute repack/import deadlines. A native failure cannot become a successful build, and stale completion tokens cannot publish into a reused session. Native calls that ignore cancellation still delay cleanup; imported tags are not rolled back on disconnect. The adapter does not synchronize Apple's stored images back into BuildKit for `FROM`, implement legacy builder-v2 REST builds, or advertise engine containerd-store features. See the [BuildKit matrix](BUILDKIT.md) and [compatibility contract](COMPATIBILITY.md).
+
+`make build` succeeded in **31.00s**, refreshed `bin/dockair`, and the executable reports **0.16.0**. The final native inventory contains only Apple's BuildKit builder; no test workloads remain. Strict formatting, local documentation links and `git diff --check` pass. Pulled images and builder cache remain. The existing user gateway was not restarted; restart it to load the new binary.
+
+The next roadmap task is Linux volume ownership semantics for default database images, followed by broader Dev Containers verification.
+
+## 0.15.0: database modules and Dev Containers (2026-09-14)
+
+`make check SWIFTNIO_STRICT=1` passed strict formatting and all **119 enabled tests** in **0.329s**, excluding compilation. Swift Testing reported 138 tests including nineteen skipped native suites. Two new local tests cover cached read-only/read-write workspace binds, retained source/access/configuration, and rejection of unsupported consistency values/types before native resource creation.
+
+`make check FILTER='nativeTestcontainersModules|nativeDevContainersCLI|nativeTestcontainersNode|nativeTestcontainersRyuk|nativeInteractiveDockerCLI' DOCKAIR_TEST_RUNTIME=/usr/local/bin/container DOCKAIR_TEST_TESTCONTAINERS=1 DOCKAIR_TEST_DEVCONTAINERS=1 SWIFTNIO_STRICT=1` passed all **five native suites** in **20.131s**, excluding compilation. The new database and Dev Containers suites passed alongside existing pre-start injection, explicit/concurrent automatic TCP/UDP, HTTP readiness, UDP echo, exec and explicit-cleanup checks; Ryuk normal-exit/SIGKILL cleanup and interactive Docker stdin/EOF, terminal resize, detach/reattach and exec also passed. Unrelated native BuildKit, DNS, Compose, sandbox and archive suites were not rerun.
+
+The pinned client versions are **Testcontainers 12.1.0**, its PostgreSQL/Redis modules **12.1.0**, **pg 8.23.0**, **redis 6.2.1**, **Dev Containers CLI 0.89.0**, and **Node 26.2.0**. The database images are `postgres:17.6-alpine` and `redis:7.4.5-alpine`; the Dev Containers image is `alpine:3.22`. Dependencies are test-only, installed with lifecycle scripts disabled and locked in their example directories. Sandboxed npm queries failed DNS resolution; the authorized network retry and installs succeeded.
+
+The reproduction ledger separates gateway behavior from client/test configuration:
+
+| Run | Observation and consequence |
+| --- | --- |
+| Initial native pair, 15.732s | Dev Containers failed in 1.213s because the default workspace bind sends `Consistency: cached`. Database startup returned HTTP 409 from a readiness exec after the process exited. |
+| Explicit workspace bind without a cache hint; Testcontainers debug logging, 5.144s | Dev Containers completed its real operations but exposed a test assertion error: `postStartCommand` runs twice across initial start/reuse/restart, not three times. Database guest logs showed `chmod`/`chown: Operation not permitted` at PostgreSQL's default data directory and Redis's working directory. Both failures precede readiness, ruling out a host-port or health-check translation fix. |
+| Guest-local database paths and corrected lifecycle assertion, 7.621s | Both suites passed. PostgreSQL keeps data at `/var/lib/postgresql/dockair-data`; Redis uses `/tmp`. Default module readiness is retained. SQL create/insert/select, snapshot/restore, authenticated Redis PING/SET/GET/DEL, and all Dev Containers workspace/exec/restart checks passed. |
+| Default cached workspace bind restored after validation change, debug logging removed, 7.222s | Both native suites passed again. Local bind tests exposed a fixture assertion comparing `/private/tmp` with Foundation's canonical `/tmp` spelling; the assertion now compares resolved paths. |
+| Full local suite | All 119 enabled tests passed after that assertion correction and the version update. |
+
+Swift formatting issues in the initial test additions were corrected before their respective test runs. The failed requests cross Node, Docker CLI/HTTP and native XPC process boundaries, so diagnosis used the exact client request, gateway source validation, pinned client source and guest logs. The cache-hint omission was the Dev Containers differential; moving only database data locations was the storage differential. No native-volume change or database readiness workaround was introduced.
+
+The shipped Dev Containers change accepts only the advisory `cached` hint on structured bind mounts, using the existing VirtioFS implementation. Other nonempty consistency values and hints on volumes remain unsupported. The database recipes are disposable: their default image volumes still exist but are unused and removed during cleanup. Full Linux ownership semantics for persistent volumes, arbitrary modules, Dev Containers builds/Features and IDE attachment remain open. See [Testcontainers settings](TESTCONTAINERS.md) and [Dev Containers coverage](DEVCONTAINERS.md).
+
+`make build` succeeded in **29.60s**, refreshed `bin/dockair`, and the executable reports **0.15.0**. The final native inventory contained only the pre-existing BuildKit builder; no test workloads or reapers remain. Strict formatting, documentation local-link checks and `git diff --check` pass. Pulled images remain cached. The existing user gateway was not restarted; restart it to load the new binary. The next roadmap item is Buildx Docker-driver integration.
+
 ## 0.14.0: Ryuk cleanup and automatic removal (2026-09-14)
 
 `make check SWIFTNIO_STRICT=1` passed strict formatting and all **117 enabled tests** in **0.322s**, excluding compilation. Swift Testing reported 134 tests including seventeen skipped native suites. Seven new local tests cover restart-policy rejection with `AutoRemove`, retaining never-started containers, waiting for native teardown, registered exit-result lifetime, recovery after gateway shutdown, replaced-owner rejection, state-save failure after native deletion, anonymous-volume rollback/retry and shared-volume preservation, and Testcontainers' `tail=-1` form. Existing exit-observation tests now check retirement without discarding results held by live responses.

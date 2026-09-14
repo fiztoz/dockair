@@ -1,6 +1,34 @@
 # Buildx through Apple's native BuildKit
 
-DockAir exposes a private Unix socket for the [Buildx remote driver](https://docs.docker.com/build/builders/drivers/remote/). Apple's builder continues to own the BuildKit daemon and cache. DockAir forwards the connection through native exec using `buildctl dial-stdio`, including BuildKit's bidirectional session traffic. Version 0.10 adds image loading through the Docker HTTP gateway.
+DockAir 0.16 supports Buildx's **Docker driver** through its ordinary Docker HTTP socket, and the **remote driver** through a separate private socket. Apple's builder owns the BuildKit daemon and cache in both cases.
+
+## Docker driver: build and load through one socket
+
+```sh
+container system start
+container builder start
+./bin/dockair start
+eval "$(./bin/dockair env)"
+docker buildx build -t my-app:dev .
+DOCKER_BUILDKIT=1 docker build -t my-app:dev .
+docker image inspect my-app:dev
+```
+
+Use the Docker driver associated with the selected Docker context. If another builder is selected, pass `--builder` with that context's name; the isolated native tests use `--builder default`. No separate `dockair buildkit` process or remote-builder registration is needed. Set `DOCKER_BUILDKIT=1` for the `docker build` alias: DockAir retains `Builder-Version: 1` because older builder-v2 REST clients remain unsupported.
+
+`POST /grpc` and `POST /session` upgrade to HTTP/2. DockAir forwards build contexts, secret services and ordinary RPCs through native `buildctl dial-stdio`. The Docker driver's `moby` image exporter is translated to BuildKit's Docker archive exporter. DockAir receives its OCI-layout tar through the reverse session, validates it with the ordinary image-import path, and acknowledges completion only after native import and image readback succeed. Tagged builds load by default; `--load` has the same behavior. Explicit local and cache-only output do not request this image import.
+
+Apple may wrap an imported manifest in an image index. Build responses therefore return the imported native descriptor and image ID, so `--iidfile` can be passed directly to `docker image inspect`. The classic engine configuration-digest alias is omitted. Local export still goes to the client's chosen directory; context and secret service payloads are not staged by the adapter.
+
+The verified matrix uses Docker CLI **29.8.0**, Buildx **0.37.1**, and Apple Container **1.3.1**: inspection, a fresh single-platform tagged build with `COPY` and a required secret mount, automatic loading, `DOCKER_BUILDKIT=1 docker build --load`, exact output from running both images, `--iidfile` inspection, and local output. It runs alongside all existing remote-driver checks.
+
+The Docker adapter permits 32 combined control/session connections per gateway and 128 active inbound RPC streams per connection. Duplicate reverse-session IDs are refused. NIO manages HTTP/2 flow control; raw byte queues and RPC queues are bounded. Adapted control messages are limited to 16 MiB; reverse-session/file-transfer messages to 4 MiB. Compressed messages that require adaptation return an explicit unsupported error. Image tar bytes are buffered up to 512 MiB before the shared validation/import path, with the expanded/repacked and timeout limits below. Cancellation and disconnects close transports and await active imports before releasing their staging. They do not roll back imports or tag changes.
+
+This is a defined Docker-driver slice, not a complete engine image store. Multiple exporters combined with automatic image loading, push/store/unpack exporter semantics, Docker-driver OCI/Docker file exporters, attestations, multiplatform images and external cache exports are not advertised. The worker's snapshotter capability label is filtered only on this Docker endpoint because Buildx interprets it as Docker-engine image-store support. Unrecognized `moby` exporter attributes are rejected. Builds using images available only in Apple's store as `FROM` sources remain unsupported: that store is not synchronized into the builder. SSH, private registry authentication, general build history/debugging and other clients remain unverified. Legacy `POST /build?version=2` is still unsupported; modern Buildx uses the upgraded gRPC API instead.
+
+## Remote driver
+
+The [Buildx remote driver](https://docs.docker.com/build/builders/drivers/remote/) retains a transparent connection through native exec, including BuildKit's bidirectional session traffic. Its output and capability behavior are independent of the Docker adapter.
 
 ## Start the endpoint
 
@@ -75,7 +103,7 @@ DockAir permits 32 concurrent connections, bounds queued input, and applies back
 
 The HTTP image-load route buffers at most 512 MiB of uploaded archive bytes, caps expanded and repacked archives at 512 MiB, and accepts at most 100,000 tar entries. OCI control files are limited to 1 MiB each. Outer archive links, special entries, traversal, duplicate files and global PAX headers are rejected; unknown PAX and host metadata are dropped during repacking. Repacking and native import each have a five-minute deadline. Staging remains alive until native work finishes, including cancellation and gateway shutdown; cooperative XPC cancellation can delay cleanup. These image-load limits apply to `--load` and `default-load=true`, separately from the BuildKit socket's build/session limits.
 
-Docker's default Buildx `docker` driver, `/grpc`, `/session`, and builder-v2 `/build` remain unsupported. Use the separate remote endpoint or `DOCKER_BUILDKIT=0 docker build`.
+For classic REST builds use `DOCKER_BUILDKIT=0 docker build`; builder-v2 `/build` remains unsupported. Modern Docker-driver builds use `/grpc` and `/session` as described above.
 
 ## Verification
 
@@ -87,7 +115,3 @@ DOCKAIR_TEST_RUNTIME="$(command -v container)" DOCKAIR_TEST_BUILD=1 \
 ```
 
 The native test isolates Docker configuration and builder registrations in a temporary directory, then removes its containers, imported image tags and registrations and stops both gateways. Apple's builder and build cache remain available.
-
-## Remaining stopped-container copy work
-
-Stopped-container archive transfer is a separate milestone. The pinned Apple 1.3.1 implementation can bootstrap a VM without starting its entrypoint, but that is not a safe drop-in transfer mechanism: bootstrap truncates the existing log, and API-server exit cleanup returns early for a snapshot already marked stopped. These are source observations in `RuntimeService.bootstrap`/`Bundle.createLogFile` and `ContainersService.handleContainerExit`; this milestone does not modify those upstream paths or enable stopped-container copying. Pre-start Testcontainers injection and Dev Containers verification remain open.

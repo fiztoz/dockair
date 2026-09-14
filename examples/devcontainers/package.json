@@ -1,0 +1,8 @@
+{
+  "name": "dockair-devcontainers-verification",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "@devcontainers/cli": "0.89.0"
+  }
+}
