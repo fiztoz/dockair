@@ -1,6 +1,6 @@
 # Implementation architecture
 
-DockAir 0.8 is a Swift package. The CLI uses Swift Argument Parser, the Docker HTTP server uses SwiftNIO, and the runtime adapter links Apple Container 1.3.1 and Containerization 0.42.0. Package.resolved locks the full dependency graph.
+DockAir 0.9 is a Swift package. The CLI uses Swift Argument Parser, the Docker HTTP server uses SwiftNIO, and the runtime adapter links Apple Container 1.3.1 and Containerization 0.42.0. Package.resolved locks the full dependency graph.
 
 ```text
 Docker CLI / compatible API client
@@ -25,7 +25,7 @@ POST /build → bounded tar extraction → Swift ProcessRunner
 
 ## Why Swift
 
-DockAir targets macOS and Apple's container stack. Swift lets it use public native clients and configuration types directly, including ClientProcess.wait for exit observation. It removes the separate Go runtime and the CLI JSON parsing boundary for container lifecycle operations. Builds retain Apple's command implementation because a Docker BuildKit session proxy is a separate roadmap feature. The upstream dependency graph includes C/C++ libraries; DockAir's application source and tests are Swift.
+DockAir targets macOS and Apple's container stack. Swift lets it use public native clients and configuration types directly, including ClientProcess.wait for exit observation. It removes the separate Go runtime and the CLI JSON parsing boundary for container lifecycle operations. Classic builds retain Apple's command implementation; Buildx uses a separate native stream proxy for its sessions. The upstream dependency graph includes C/C++ libraries; DockAir's application source and tests are Swift.
 
 ## Source map
 
@@ -46,6 +46,7 @@ DockAir targets macOS and Apple's container stack. Swift lets it use public nati
 | ServiceDiscovery.swift, ServiceDNS.swift | Network-scoped alias snapshots, CoreDNS helper ownership/recovery and resolver file updates |
 | Images.swift, Networks.swift | Docker image, network and volume routes |
 | Build.swift, ProcessRunner.swift | Archive validation and bounded native builder invocation |
+| BuildKit.swift | Private Buildx remote socket, transparent native BuildKit sessions and connection drainage |
 | Sandbox.swift | Native disposable workload, cancellation and independent cleanup |
 | Tests/DockAirCoreTests | Swift contract tests and opt-in real Docker/microVM integration |
 
@@ -104,6 +105,14 @@ Each workload's optional `ServiceDNSPath` extends schema 1 with a backward-compa
 Uploads reuse the bounded build tar validator, retaining ordinary permissions and modification times in a private staging directory. Host `tar` repacks only validated members, without ACLs, xattrs or a root directory entry that could change the destination's mode. A preflight checks existing symlink components and requested directory/file type protection before native extraction. Unknown PAX metadata is not forwarded. Staged input is pumped through `ConsoleSession`'s cancellable pipe: Apple's native `FileHandle.readabilityHandler` stream delivers bytes from regular files without an EOF callback, so passing a staged file directly would leave the guest waiting for input. UID/GID preservation is unsupported. Extraction is not a transaction against concurrent guest writes.
 
 Downloads spool guest tar output to a private file with a 512 MiB cap before publishing success. A response owns both its descriptor and workspace, so abandonment before streaming releases the same resources as completion or cancellation. Native work is bounded by a five-minute deadline and remains under the mutation gate until cleanup completes, preventing DockAir from deleting/reusing the target name mid-transfer. Client download backpressure does not retain the mutation gate. Created/stopped-container filesystem access remains separate work, so this feature does not certify pre-start Testcontainers injection.
+
+## BuildKit sessions
+
+`dockair buildkit` runs a separate SwiftNIO listener for Buildx's remote driver. It checks that Apple's `buildkit` container is running and that `/usr/bin/buildctl --addr unix:///run/buildkit/buildkitd.sock debug info` succeeds before opening the private socket. Each accepted connection executes `buildctl dial-stdio` through `ContainerRuntime.execute`, using a non-TTY root process and explicit working directory/address. Stdout is forwarded unchanged; stderr never enters the HTTP/2 byte stream. BuildKit handles its own gRPC, reverse session services, context files, credentials and exporters. No gRPC implementation or protocol translation is added to DockAir.
+
+Reads start from `channelActive`, after registration of the accepted socket. Starting the input task in the child-channel initializer can lose the first manual read when NIO replaces selector interests during registration with `autoRead` disabled. Input uses the existing 32-chunk bounded duplex stream and cancellable console pipe, and output awaits socket writes. Input half-close signals guest EOF while output continues draining. The listener allows 32 concurrent sockets and uses the same independent socket/task tracker as HTTP. Shutdown closes sockets, cancels per-connection execs and awaits their cleanup before stopping the event loops; concurrent stop calls share one task. It never stops the builder VM or deletes its cache.
+
+The Docker HTTP socket still implements only classic builds. Remote Buildx exports remain in BuildKit's cache or at the requested exporter destination; OCI output can be imported explicitly through Apple's image command. `--load`, Docker-driver `/grpc` and `/session`, and automatic image-store integration remain follow-up work. See [BuildKit usage](BUILDKIT.md).
 
 ## Failure handling
 

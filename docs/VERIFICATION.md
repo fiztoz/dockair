@@ -1,5 +1,17 @@
 # Swift verification record
 
+## 0.9.0: native BuildKit remote sessions (2026-09-14)
+
+`make check` passed strict formatting and all **86 enabled tests** in **0.301s**, excluding compilation. Swift Testing reported 98 tests including twelve skipped native suites. Four new local tests cover builder readiness without starting/reconfiguring it, twelve binary sessions using four concurrent clients (more than 2 MiB each, including stdin half-close and stderr isolation), the 32-connection limit, and shutdown drainage while exec startup is suspended, with and without a disconnected client.
+
+`make check FILTER='buildKit|nativeBuildKit' DOCKAIR_TEST_RUNTIME=/usr/local/bin/container DOCKAIR_TEST_BUILD=1 SWIFTNIO_STRICT=1` passed all **five selected tests** in **3.360s**, excluding compilation. The native test uses Buildx **v0.37.1**, an isolated Docker configuration, and Apple's shared builder. It verifies remote inspection; a no-cache Alpine build with context `COPY` and a required secret mount; exact local-export content; OCI export; native `container image load`; and inspection of the unique requested image tag. It removes the imported tag and temporary builder registration and stops its proxy, leaving Apple's builder/cache available.
+
+The first concurrent byte-stream test stalled before reading input. A repeat reproduced it; the real native Buildx test passed. macOS denied debugger attachment, so temporary lifecycle-only probes traced the discrepancy: the bridge started before the accepted channel was active, and logging changed the timing enough to make all transfers pass. NIO can replace selector interests during registration after an early manual read, and `autoRead=false` prevents a replacement read. Starting the bridge in `channelActive` resolved the stall; the twelve-session test, shutdown cases, full local suite and native Buildx tests all passed afterward. Diagnostic probes were removed.
+
+`make build` succeeded in **20.31s** and refreshed `bin/dockair`; `bin/dockair --version` reports **0.9.0**. The `buildkit --help` command exposes the separate socket option. No user Docker context or default Buildx builder was changed. The Apple Container service and its builder were started for native verification; the proxy itself requires an already-running builder.
+
+The new endpoint supports Buildx's remote driver. Docker-driver sessions, automatic image loading/`--load`, stopped-container copy and general Testcontainers/Dev Containers compatibility remain open. Bootstrap-only stopped-container copying was source-investigated but not enabled because the pinned upstream path truncates logs and has incomplete cleanup for an already-stopped snapshot. Unrelated native DNS, Compose, sandbox, terminal and archive suites were not rerun in this milestone.
+
 ## 0.8.0: running-container archive transfer (2026-09-13)
 
 `make check` passed strict formatting and all **82 enabled tests** in **0.286s**, excluding compilation. Swift Testing reported 93 total tests, including eleven skipped native tests. Six new fixture/contract tests cover path-stat encoding, literal paths, ownership checks, unsupported and malformed archives, canonical repacking without destination-root metadata, resource cleanup when a download response is abandoned, and explicit guest/missing/stopped-container errors.

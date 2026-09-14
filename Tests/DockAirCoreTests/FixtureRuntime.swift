@@ -24,6 +24,8 @@ actor FixtureRuntime: ContainerRuntime {
     var archiveResults: [String: CommandResult] = [:]
     var archiveRequests: [JSON] = []
     var archiveUploads: [Data] = []
+    var buildKitConnections = 0
+    var buildKitFinished = 0
     func archiveResult(_ operation: String, data: Data = Data(), code: Int32 = 0) {
         archiveResults["dockair-archive-" + operation] = CommandResult(code: code, stdout: data, stderr: Data())
     }
@@ -138,7 +140,8 @@ actor FixtureRuntime: ContainerRuntime {
             try await output(1, result.stdout)
             return result.code
         }
-        guard request["Cmd"].strings == ["fixture-echo"], let stdin else {
+        let buildKit = command.last == "dial-stdio"
+        guard command == ["fixture-echo"] || buildKit, let stdin else {
             executionCount += 1
             let code = healthCode
             do {
@@ -155,10 +158,17 @@ actor FixtureRuntime: ContainerRuntime {
             return code
         }
         let reader = FileHandle(fileDescriptor: dup(stdin.fileDescriptor), closeOnDealloc: true)
-        defer { try? reader.close() }
+        if buildKit { buildKitConnections += 1 }
+        defer {
+            try? reader.close()
+            if buildKit { buildKitFinished += 1 }
+        }
+        if buildKit, holdExecStartup { await withCheckedContinuation { execStartupContinuation = $0 } }
+        try Task.checkCancellation()
         await started(FixtureProcess())
+        if buildKit { try await output(2, Data("diagnostic-must-not-enter-protocol".utf8)) }
         try await pump(reader) { try await output(1, $0) }
-        return 7
+        return buildKit ? 0 : 7
     }
     private var holdImageListing = false
     private var imageListingContinuation: CheckedContinuation<Void, Never>?

@@ -2,7 +2,7 @@
 
 A working Docker Engine API gateway for **Apple Container 1.3.x** on Apple Silicon. DockAir exposes a private Unix socket, translates supported Docker operations through Apple’s public Swift/XPC clients, and brokers named volumes as shared host directories.
 
-This repository started as [research](docs/README.md). Version **0.8.0** adds bounded `docker cp` transfers for regular files and directories in running containers. It retains multiple networks with scoped service DNS, early exit observation, health checks, restart policies, terminal recovery and clean HTTP shutdown. The research's full Docker/Compose/Buildx parity, GPU proxy, guest filesystem agent and memory ballooning remain roadmap items. The [compatibility contract](docs/COMPATIBILITY.md) is the source of truth for shipped behavior.
+This repository started as [research](docs/README.md). Version **0.9.0** adds a private BuildKit socket for Buildx remote sessions, including build-context transfer, secret forwarding and local/OCI exports. It retains bounded running-container `docker cp`, multiple networks with scoped service DNS, early exit observation, health checks, restart policies, terminal recovery and clean HTTP shutdown. The research's full Docker/Compose/Buildx parity, GPU proxy, guest filesystem agent and memory ballooning remain roadmap items. The [compatibility contract](docs/COMPATIBILITY.md) is the source of truth for shipped behavior.
 
 ## Quick start
 
@@ -55,6 +55,7 @@ DockAir’s executable, gateway, runtime adapter and tests are Swift. SwiftNIO s
 | `dockair env` | Print the shell export for this socket |
 | `dockair doctor` | Check the host, runtime and Docker CLI |
 | `dockair build [native flags] .` | Use all build features supported by the native CLI |
+| `dockair buildkit [--socket PATH]` | Foreground Buildx remote proxy to Apple's running builder |
 | `dockair sandbox [flags] script.py` | Execute Python in a disposable VM with networking disabled |
 
 Use `--data-dir`, `--socket` and `--container-bin` with gateway commands. The environment equivalents are `DOCKAIR_HOME`, `DOCKAIR_SOCKET` and `DOCKAIR_CONTAINER`. Defaults are `~/.dockair`, `~/.dockair/docker.sock` and `container` from `PATH`. A custom socket needs a private parent directory and a path under 103 bytes on macOS. `dockair build` takes native build flags; select its runtime with `DOCKAIR_CONTAINER`.
@@ -174,6 +175,22 @@ The image needs `/bin/sh` and GNU/BusyBox `stat`, `find` and `tar`; Alpine is co
 
 ## Builds and sandboxing
 
+Buildx can connect to Apple's builder through DockAir's separate BuildKit socket:
+
+```sh
+container builder start
+./bin/dockair buildkit
+
+# In another terminal:
+docker buildx create --name dockair-native --driver remote \
+  "unix://$HOME/.dockair/buildkit.sock"
+docker buildx build --builder dockair-native -t my-app:dev \
+  --output type=oci,dest=./my-app.oci.tar .
+container image load --input ./my-app.oci.tar
+```
+
+Buildx sends its own build contexts and sessions; secret mounts and local/OCI output are covered by the native test. `--load` and automatic loading into DockAir's image store are still unsupported; import an OCI export with `container image load`. The proxy runs in the foreground and leaves Apple's builder running when stopped. See [BuildKit setup, exports and limits](docs/BUILDKIT.md).
+
 ```sh
 # Docker's classic build API, translated to Apple's BuildKit-backed builder:
 DOCKER_BUILDKIT=0 docker build -t my-app:dev .
@@ -199,7 +216,8 @@ make build          # bin/dockair
 DOCKAIR_TEST_RUNTIME="$(command -v container)" \
   make test-native
 
-# Also exercise a real Dockerfile build (starts Apple's builder VM):
+# Also exercise real Dockerfile builds and Buildx sessions:
+container builder start
 DOCKAIR_TEST_RUNTIME="$(command -v container)" DOCKAIR_TEST_BUILD=1 \
   make test-native
 
@@ -212,7 +230,7 @@ Default tests use a fixture runtime and exercise the real Docker CLI when instal
 
 ## Next milestones
 
-1. BuildKit session proxying, stopped-container archive transfer, Testcontainers and Dev Containers verification.
+1. Buildx image loading/Docker-driver integration, stopped-container archive transfer, Testcontainers and Dev Containers verification.
 2. Network connect/disconnect when Apple exposes a supported attachment-update API.
 3. Optional host inference integration, filesystem notifications and measured VM resource management.
 

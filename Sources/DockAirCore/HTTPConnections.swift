@@ -18,11 +18,14 @@ final class HTTPConnections: Sendable {
         }
     }
     private let state = Mutex(State())
+    private let maxConnections: Int
+
+    init(maxConnections: Int = .max) { self.maxConnections = maxConnections }
 
     func register(_ channel: any Channel) -> Bool {
         let id = ObjectIdentifier(channel)
         let accepted = state.withLock { state in
-            guard !state.closing else { return false }
+            guard !state.closing, state.channels.count < maxConnections else { return false }
             state.channels[id] = channel
             return true
         }

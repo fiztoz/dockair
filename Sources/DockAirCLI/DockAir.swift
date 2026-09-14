@@ -9,7 +9,7 @@ import Foundation
         version: dockAirVersion,
         subcommands: [
             Start.self, Serve.self, Stop.self, Status.self, Environment.self, Doctor.self, Build.self, Sandbox.self,
-            Version.self,
+            BuildKit.self, Version.self,
         ]
     )
 }
@@ -157,6 +157,29 @@ struct Build: AsyncParsableCommand {
             }
         }
         if code != 0 { throw ExitCode(code) }
+    }
+}
+struct BuildKit: AsyncParsableCommand {
+    static let configuration = CommandConfiguration(
+        commandName: "buildkit", abstract: "Serve Apple's running builder over a private Buildx remote socket.")
+    @Option(help: "BuildKit Unix socket. Defaults to DOCKAIR_BUILDKIT_SOCKET or DOCKAIR_HOME/buildkit.sock.")
+    var socket: String?
+    mutating func run() async throws {
+        signal(SIGPIPE, SIG_IGN)
+        let environment = ProcessInfo.processInfo.environment
+        let directory =
+            environment["DOCKAIR_HOME"] ?? FileManager.default.homeDirectoryForCurrentUser.path + "/.dockair"
+        let path = URL(
+            fileURLWithPath: socket ?? environment["DOCKAIR_BUILDKIT_SOCKET"] ?? directory + "/buildkit.sock"
+        ).standardizedFileURL.path
+        let runtime = try await NativeRuntime()
+        let server = try await cancellable { try await BuildKitServer.start(runtime: runtime, socket: path) }
+        let signals = terminationSignals { Task { await server.stop() } }
+        defer { for source in signals { source.cancel() } }
+        print("DockAir BuildKit ready: \(path)")
+        print("docker buildx create --name dockair-native --driver remote \(shellQuote("unix://" + path))")
+        try await server.wait()
+        await server.stop()
     }
 }
 struct Sandbox: AsyncParsableCommand {
