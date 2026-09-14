@@ -28,79 +28,123 @@ extension Gateway {
         for key in request.query.keys where !allowed.contains(key) { throw unsupported("archive option \(key)") }
         let path = try containerArchivePath(request.value("path"))
         if try archiveFlag(request, "copyUIDGID") { throw unsupported("archive UID/GID preservation") }
-        let noOverwrite = try archiveFlag(request, "noOverwriteDirNonDir")
+        _ = try archiveFlag(request, "noOverwriteDirNonDir")
         let (record, native) = try await lookup(ref)
         guard let native else { throw missing("native container", ref) }
         guard native["configuration"]["labels"]["io.dockair.id"].string == record.id else {
             throw conflict("archive container ownership changed")
         }
-        guard native["status"]["state"].string == "running" else {
-            throw conflict("archive transfer requires a running container in Apple Container 1.3.1")
+        let stopped = native["status"]["state"].string == "stopped"
+        guard stopped || native["status"]["state"].string == "running" else {
+            throw conflict("archive transfer requires a running or stopped container")
+        }
+        if stopped {
+            if request.method == "PUT", record.config["HostConfig"]["ReadonlyRootfs"].bool {
+                throw conflict("archive destination has a read-only root filesystem")
+            }
+            try verifyStoppedArchiveOwner(record, native: native)
+            try validateStoppedArchivePath(path, record: record, recursive: request.method == "GET")
         }
         let runtime = runtime
-        let name = record.runtimeName
         let directory = store.directory
         return try await withTimeout(.seconds(300)) {
-            let info = try await archiveStat(runtime, name: name, path: path)
-            let headers = ["X-Docker-Container-Path-Stat": try info.data().base64EncodedString()]
-            if request.method == "HEAD" { return Response(200, headers: headers) }
-            let workspace = try ArchiveWorkspace(parent: directory)
-            let archive = workspace.directory + "/payload.tar"
-            if request.method == "GET" {
-                FileManager.default.createFile(atPath: archive, contents: nil, attributes: [.posixPermissions: 0o600])
-                let writer = try FileHandle(forWritingTo: URL(fileURLWithPath: archive))
-                defer { try? writer.close() }
-                _ = try await archiveCommand(
-                    runtime, name: name, script: archiveExportScript, operation: "export", arguments: [path],
-                    stdout: writer)
-                try writer.close()
-                let reader = try FileHandle(forReadingFrom: URL(fileURLWithPath: archive))
-                return Response(contentType: "application/x-tar", headers: headers) { output in
-                    // Capturing both owners also covers responses whose stream never starts.
-                    defer {
-                        withExtendedLifetime(workspace) {}
-                        try? reader.close()
-                    }
-                    try await pump(reader) { try await output.write($0) }
+            let session =
+                stopped
+                ? try await runtime.stoppedArchive(record, directory: directory, writable: request.method == "PUT")
+                : nil
+            let result: Result<Response, any Error>
+            do {
+                result = .success(
+                    try await transferArchive(
+                        request, path: path, runtime: runtime, name: session?.containerName ?? record.runtimeName,
+                        root: session?.root ?? "", directory: directory, stoppedRecord: stopped ? record : nil))
+            } catch { result = .failure(error) }
+            if let session {
+                // Cancellation cannot bypass helper shutdown or release the
+                // mutation gate while it still has the cloned disk mounted.
+                do { try await Task.detached { try await session.close() }.value } catch {
+                    throw APIError(500, "Archive helper cleanup failed; upload was not committed: \(error)")
                 }
             }
-            guard info["mode"].int & (1 << 31) != 0 else { throw invalid("archive destination must be a directory") }
-            let context = workspace.directory + "/contents"
-            try privateDirectory(context)
-            let extraction = Task.detached {
-                try extractBuild(request.body, to: context, preserveMetadata: true)
-                return try archiveManifest(context)
-            }
-            let manifest = try await withTaskCancellationHandler {
-                try await extraction.value
-            } onCancel: {
-                extraction.cancel()
-            }
-            let manifestPath = workspace.directory + "/manifest"
-            try manifest.checks.write(to: URL(fileURLWithPath: manifestPath))
-            let pathsPath = workspace.directory + "/paths"
-            try manifest.paths.write(to: URL(fileURLWithPath: pathsPath))
-            // Repack validated files so unknown PAX metadata never reaches a guest tar implementation.
-            _ = try await ProcessRunner(binary: "/usr/bin/tar").checked(
-                [
-                    "--format=pax", "--no-xattrs", "--no-acls", "--no-fflags", "--no-mac-metadata",
-                    "-cf", archive, "-C", context, "--no-recursion", "--null", "-T", pathsPath,
-                ], timeout: .seconds(300))
-            let size = try FileManager.default.attributesOfItem(atPath: archive)[.size] as? NSNumber
-            guard let size, size.intValue <= maxBuildBytes else { throw APIError(413, "archive exceeds 512 MiB") }
-            let preflight = try FileHandle(forReadingFrom: URL(fileURLWithPath: manifestPath))
-            defer { try? preflight.close() }
-            _ = try await archiveCommand(
-                runtime, name: name, script: archivePreflightScript, operation: "preflight",
-                arguments: [path, noOverwrite ? "1" : "0"], stdin: preflight)
-            let input = try FileHandle(forReadingFrom: URL(fileURLWithPath: archive))
-            defer { try? input.close() }
-            _ = try await archiveCommand(
-                runtime, name: name, script: archiveImportScript, operation: "import", arguments: [path], stdin: input)
-            withExtendedLifetime(workspace) {}
-            return Response(200)
+            let response = try result.get()
+            try Task.checkCancellation()
+            if request.method == "PUT", let session { try await session.commit() }
+            return response
         }
     }
+}
+
+private func transferArchive(
+    _ request: Request, path: String, runtime: any ContainerRuntime, name: String, root: String,
+    directory: String, stoppedRecord: ContainerRecord?
+) async throws -> Response {
+    let guestPath = root + (path == "/" && !root.isEmpty ? "/." : path)
+    let data = try await archiveCommand(
+        runtime, name: name, script: archiveStatScript, operation: "stat", arguments: [guestPath])
+    let info = try dockerArchiveStat(data, path: path)
+    let headers = ["X-Docker-Container-Path-Stat": try info.data().base64EncodedString()]
+    if request.method == "HEAD" { return Response(200, headers: headers) }
+    let workspace = try ArchiveWorkspace(parent: directory)
+    let archive = workspace.directory + "/payload.tar"
+    if request.method == "GET" {
+        FileManager.default.createFile(atPath: archive, contents: nil, attributes: [.posixPermissions: 0o600])
+        let writer = try FileHandle(forWritingTo: URL(fileURLWithPath: archive))
+        defer { try? writer.close() }
+        _ = try await archiveCommand(
+            runtime, name: name, script: archiveExportScript, operation: "export", arguments: [guestPath],
+            stdout: writer)
+        try writer.close()
+        let reader = try FileHandle(forReadingFrom: URL(fileURLWithPath: archive))
+        return Response(contentType: "application/x-tar", headers: headers) { output in
+            // Capturing both owners also covers responses whose stream never starts.
+            defer {
+                withExtendedLifetime(workspace) {}
+                try? reader.close()
+            }
+            try await pump(reader) { try await output.write($0) }
+        }
+    }
+    guard info["mode"].int & (1 << 31) != 0 else { throw invalid("archive destination must be a directory") }
+    let context = workspace.directory + "/contents"
+    try privateDirectory(context)
+    let extraction = Task.detached {
+        try extractBuild(request.body, to: context, preserveMetadata: true)
+        return try archiveManifest(context)
+    }
+    let manifest = try await withTaskCancellationHandler {
+        try await extraction.value
+    } onCancel: {
+        extraction.cancel()
+    }
+    if let record = stoppedRecord {
+        for relative in manifest.paths.split(separator: 0) {
+            let entry = String(decoding: relative, as: UTF8.self)
+            try validateStoppedArchivePath(path + "/" + entry, record: record, recursive: true)
+        }
+    }
+    let manifestPath = workspace.directory + "/manifest"
+    try manifest.checks.write(to: URL(fileURLWithPath: manifestPath))
+    let pathsPath = workspace.directory + "/paths"
+    try manifest.paths.write(to: URL(fileURLWithPath: pathsPath))
+    // Repack validated files so unknown PAX metadata never reaches a guest tar implementation.
+    _ = try await ProcessRunner(binary: "/usr/bin/tar").checked(
+        [
+            "--format=pax", "--no-xattrs", "--no-acls", "--no-fflags", "--no-mac-metadata",
+            "-cf", archive, "-C", context, "--no-recursion", "--null", "-T", pathsPath,
+        ], timeout: .seconds(300))
+    let size = try FileManager.default.attributesOfItem(atPath: archive)[.size] as? NSNumber
+    guard let size, size.intValue <= maxBuildBytes else { throw APIError(413, "archive exceeds 512 MiB") }
+    let preflight = try FileHandle(forReadingFrom: URL(fileURLWithPath: manifestPath))
+    defer { try? preflight.close() }
+    _ = try await archiveCommand(
+        runtime, name: name, script: archivePreflightScript, operation: "preflight",
+        arguments: [guestPath, try archiveFlag(request, "noOverwriteDirNonDir") ? "1" : "0"], stdin: preflight)
+    let input = try FileHandle(forReadingFrom: URL(fileURLWithPath: archive))
+    defer { try? input.close() }
+    _ = try await archiveCommand(
+        runtime, name: name, script: archiveImportScript, operation: "import", arguments: [guestPath], stdin: input)
+    withExtendedLifetime(workspace) {}
+    return Response(200)
 }
 
 func archiveFlag(_ request: Request, _ key: String) throws -> Bool {

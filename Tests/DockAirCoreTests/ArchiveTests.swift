@@ -125,7 +125,7 @@ func archiveFixture(_ directory: String) async throws -> (Gateway, FixtureRuntim
     var native = try await runtime.container("archive")
     native["status"]["state"] = "stopped"
     await runtime.replaceSnapshot("archive", with: native)
-    #expect(await gateway.handle(request).status == 409)
+    #expect(await gateway.handle(request).status == 501)
     try await runtime.delete("archive", force: true)
     #expect(await gateway.handle(request).status == 404)
 }

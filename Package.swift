@@ -25,6 +25,7 @@ let package = Package(
                 .product(name: "ContainerXPC", package: "container"),
                 .product(name: "TerminalProgress", package: "container"),
                 .product(name: "ContainerResource", package: "container"),
+                .product(name: "ContainerRuntimeClient", package: "container"),
                 .product(name: "ContainerPersistence", package: "container"),
                 .product(name: "Containerization", package: "containerization"),
                 .product(name: "ContainerizationOCI", package: "containerization"),

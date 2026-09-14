@@ -55,9 +55,25 @@ public protocol ContainerRuntime: Sendable {
     func createNetwork(name: String, internalOnly: Bool, subnet: String, labels: [String: String]) async throws
     func deleteNetwork(_ name: String) async throws
     func checkDNSResolver(_ address: String) async -> Bool
+    /// Isolated filesystem access for a stopped owned container. Closing the
+    /// session stops its helper; commit publishes a successful upload afterward.
+    func stoppedArchive(_ record: ContainerRecord, directory: String, writable: Bool) async throws
+        -> any RuntimeArchiveSession
+}
+
+public protocol RuntimeArchiveSession: Sendable {
+    var containerName: String { get }
+    var root: String { get }
+    func close() async throws
+    func commit() async throws
 }
 
 extension ContainerRuntime {
+    public func stoppedArchive(_ record: ContainerRecord, directory: String, writable: Bool) async throws
+        -> any RuntimeArchiveSession
+    {
+        throw unsupported("stopped-container archive access in this runtime")
+    }
     public func reconnect(_ name: String) async throws -> any RuntimeProcess {
         throw unsupported("runtime process reconnection")
     }
@@ -102,6 +118,10 @@ public struct NativeRuntime: ContainerRuntime {
     }
 
     public func create(_ record: ContainerRecord, network: String) async throws {
+        try await create(record, network: network, archiveFilesystem: nil)
+    }
+
+    func create(_ record: ContainerRecord, network: String, archiveFilesystem: Filesystem?) async throws {
         let q = record.config
         let h = q["HostConfig"]
         let explicitCommand =
@@ -143,15 +163,19 @@ public struct NativeRuntime: ContainerRuntime {
         let resource = Flags.Resource(
             cpus: h["NanoCpus"].int > 0 ? h["NanoCpus"].int / 1_000_000_000 : nil,
             memory: h["Memory"].int > 0 ? String(h["Memory"].int) : nil)
-        let (native, kernel, initImage) = try await Utility.containerConfigFromFlags(
+        let (base, kernel, initImage) = try await Utility.containerConfigFromFlags(
             id: record.runtimeName, image: q["Image"].string,
             arguments: explicitCommand.map { Array($0.dropFirst()) } ?? q["Cmd"].strings,
             process: process, management: management, resource: resource, registry: .init(scheme: "https"),
             imageFetch: .init(maxConcurrentDownloads: 3), containerSystemConfig: config, progressUpdate: { _ in },
             log: logger
         )
+        var native = base
+        if let archiveFilesystem { native.mounts.append(archiveFilesystem) }
         try Task.checkCancellation()
-        try await client.create(configuration: native, kernel: kernel, initImage: initImage)
+        try await client.create(
+            configuration: native, options: .init(autoRemove: archiveFilesystem != nil), kernel: kernel,
+            initImage: initImage)
     }
 
     public func start(_ name: String, stdin: FileHandle?) async throws -> any RuntimeProcess {

@@ -21,6 +21,16 @@ actor FixtureRuntime: ContainerRuntime {
     var healthDelay: Duration = .zero
     var healthStartDelay: Duration = .zero
     var cancelledExecutions = 0
+    var stoppedArchiveSession: FixtureArchiveSession?
+    var stoppedArchiveCount = 0
+    func useStoppedArchive(_ session: FixtureArchiveSession) { stoppedArchiveSession = session }
+    func stoppedArchive(_ record: ContainerRecord, directory: String, writable: Bool) async throws
+        -> any RuntimeArchiveSession
+    {
+        guard let stoppedArchiveSession else { throw unsupported("fixture stopped archives") }
+        stoppedArchiveCount += 1
+        return stoppedArchiveSession
+    }
     var archiveResults: [String: CommandResult] = [:]
     var archiveRequests: [JSON] = []
     var archiveUploads: [Data] = []
@@ -57,6 +67,19 @@ actor FixtureRuntime: ContainerRuntime {
         execStartupContinuation?.resume()
         execStartupContinuation = nil
     }
+    private var holdCreate = false
+    private var failCreate = false
+    private var createContinuation: CheckedContinuation<Void, Never>?
+    var createPending: Bool { createContinuation != nil }
+    func pauseCreate(failing: Bool) {
+        holdCreate = true
+        failCreate = failing
+    }
+    func releaseCreate() {
+        holdCreate = false
+        createContinuation?.resume()
+        createContinuation = nil
+    }
     var failStarts = false
     var deleteRequiresStopped = false
     func requireStoppedForDeletion() { deleteRequiresStopped = true }
@@ -80,6 +103,8 @@ actor FixtureRuntime: ContainerRuntime {
     func create(_ record: ContainerRecord, network: String) async throws {
         createCount += 1
         lastRecord = record
+        if holdCreate { await withCheckedContinuation { createContinuation = $0 } }
+        if failCreate { throw APIError(502, "fixture create failure") }
         try await Task.sleep(for: .milliseconds(30))
         var labels = record.config["Labels"]
         labels["io.dockair.id"] = .string(record.id)

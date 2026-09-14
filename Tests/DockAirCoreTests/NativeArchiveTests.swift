@@ -82,7 +82,8 @@ func nativeDockerArchiveCopy() async throws {
                 body: tarEntry(name: "link/child", content: "must-not-follow-link")))
         #expect(linkedParent.status == 501)
         _ = try await call(["stop", "--time", "1", String(name)])
-        _ = try await call(["cp", "\(name):/tmp/renamed", directory + "/stopped"], code: 1)
+        _ = try await call(["cp", "\(name):/tmp/renamed", directory + "/stopped"])
+        #expect(try Data(contentsOf: URL(fileURLWithPath: directory + "/stopped")) == payload)
         #expect(
             try FileManager.default.contentsOfDirectory(atPath: store.directory).allSatisfy {
                 !$0.hasPrefix("archive-")

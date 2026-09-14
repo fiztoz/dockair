@@ -2,7 +2,7 @@
 
 A working Docker Engine API gateway for **Apple Container 1.3.x** on Apple Silicon. DockAir exposes a private Unix socket, translates supported Docker operations through Apple’s public Swift/XPC clients, and brokers named volumes as shared host directories.
 
-This repository started as [research](docs/README.md). Version **0.11.0** adds a verified Node.js Testcontainers workflow with explicit ports, HTTP readiness, exec, file copying after startup and explicit cleanup. It fixes Dockerode request compatibility, port inspection and raw HTTP stream negotiation. Buildx image loading, bounded `docker cp`, multiple networks with scoped DNS, supervision and terminal recovery remain available. The research's full Docker/Compose/Buildx parity, GPU proxy, guest filesystem agent and memory ballooning remain roadmap items. The [compatibility contract](docs/COMPATIBILITY.md) is the source of truth for shipped behavior.
+This repository started as [research](docs/README.md). Version **0.13.0** adds file copying before first start and after a container exits, including Node.js Testcontainers pre-start injection. Filesystem helpers leave the target workload, state and logs untouched; successful uploads publish only after helper shutdown. Automatic IPv4 TCP/UDP ports, Buildx image loading, multiple networks with scoped DNS, supervision and terminal recovery remain available. The research's full Docker/Compose/Buildx parity, GPU proxy, guest filesystem agent and memory ballooning remain roadmap items. The [compatibility contract](docs/COMPATIBILITY.md) is the source of truth for shipped behavior.
 
 ## Quick start
 
@@ -162,7 +162,7 @@ Volumes live in `~/.dockair/volumes/NAME/_data`. They can be attached to multipl
 
 ## Copying files
 
-Copy files or directories to and from a running container:
+Copy files or directories to and from a running, created or stopped container:
 
 ```sh
 docker cp ./config.json my-container:/tmp/config.json
@@ -171,7 +171,7 @@ docker cp ./assets my-container:/tmp/assets
 docker cp my-container:/tmp/assets/. ./downloaded-assets
 ```
 
-The image needs `/bin/sh` and GNU/BusyBox `stat`, `find` and `tar`; Alpine is covered by the native test. Transfers run as guest root and preserve ordinary permission bits and modification times. They are capped at 512 MiB per encoded/expanded archive, 100,000 uploaded tar entries and five minutes. Uploads reject links, special files, traversal, newline filenames and permissions that make staging unreadable to the gateway user. Source symlinks (including path components), special files and upload ownership preservation (`docker cp -a`) are unsupported. Created or stopped containers return an explicit error; pre-start Testcontainers file injection is still a milestone. See the [archive contract](docs/COMPATIBILITY.md).
+Running-container copies need `/bin/sh` and GNU/BusyBox `stat`, `find` and `tar` in the image; Alpine is covered by the native test. Transfers run as guest root and preserve ordinary permission bits and modification times. They are capped at 512 MiB per encoded/expanded archive, 100,000 uploaded tar entries and five minutes. Uploads reject links, special files, traversal, newline filenames and permissions that make staging unreadable to the gateway user. Source symlinks (including path components), special files and upload ownership preservation (`docker cp -a`) are unsupported. Created/stopped copies use a temporary 256 MiB Alpine helper and require same-volume APFS cloning between DockAir state and native storage. They cover the image/root filesystem only: mounted volumes, tmpfs and generated system paths are excluded, and read-only root filesystems reject uploads. The target stays stopped and keeps its logs and exit history. See the [archive contract](docs/COMPATIBILITY.md).
 
 ## Builds and sandboxing
 
@@ -209,9 +209,9 @@ For private registries, use `container registry login`. Forwarding Docker's save
 
 ## Testcontainers
 
-Node.js Testcontainers **12.1.0** has native coverage for a `GenericContainer` HTTP service with fixed host ports, environment/resource settings, exec streams/exit codes, running-container file copying and explicit stop/removal. Select DockAir with `dockair env`, set `TESTCONTAINERS_HOST_OVERRIDE=127.0.0.1` and `TESTCONTAINERS_RYUK_DISABLED=true`, and supply an explicit host port. Cleanup remains the test runner's responsibility when Ryuk is disabled.
+Node.js Testcontainers **12.1.0** has native coverage for a `GenericContainer` HTTP service with explicit and automatic TCP/UDP host ports, concurrent services, environment/resource settings, exec streams/exit codes, file injection before startup, running-container copies and explicit stop/removal. Select DockAir with `dockair env`, set `TESTCONTAINERS_HOST_OVERRIDE=127.0.0.1` and `TESTCONTAINERS_RYUK_DISABLED=true`, and use `.withExposedPorts(8080)` for an automatically assigned host port. Cleanup remains the test runner's responsibility when Ryuk is disabled.
 
-Dynamic ports, pre-start file injection, cleanup helpers, other language clients and general module compatibility remain open. See the [Testcontainers setup and verification matrix](docs/TESTCONTAINERS.md).
+Cleanup helpers, other language clients and general module compatibility remain open. See the [Testcontainers setup and verification matrix](docs/TESTCONTAINERS.md).
 
 ## Development and verification
 
@@ -242,7 +242,7 @@ Default tests use a fixture runtime and exercise the real Docker CLI when instal
 
 ## Next milestones
 
-1. Testcontainers dynamic ports, pre-start/stopped-container archive transfer and cleanup-helper support; Dev Containers verification.
+1. Testcontainers cleanup-helper support, followed by broader module and Dev Containers verification.
 2. Buildx Docker-driver integration, including Docker-engine exporter semantics.
 3. Network connect/disconnect when Apple exposes a supported attachment-update API.
 4. Optional host inference integration, filesystem notifications and measured VM resource management.

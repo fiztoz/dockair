@@ -21,12 +21,13 @@ func validateCreate(_ q: JSON) throws {
     try checkFields(
         h,
         allowed: [
-            "Binds", "Mounts", "PortBindings", "NetworkMode", "Memory", "MemorySwappiness", "NanoCpus",
+            "Binds", "Mounts", "PortBindings", "PublishAllPorts", "NetworkMode", "Memory", "MemorySwappiness",
+            "NanoCpus",
             "ReadonlyRootfs", "AutoRemove", "Privileged", "CapAdd", "CapDrop", "Dns", "DnsSearch", "DnsOptions",
             "Tmpfs", "ShmSize", "Init", "RestartPolicy", "LogConfig", "ConsoleSize",
         ])
     try validateTypes(
-        h, strings: ["NetworkMode"], bools: ["ReadonlyRootfs", "AutoRemove", "Privileged", "Init"],
+        h, strings: ["NetworkMode"], bools: ["ReadonlyRootfs", "AutoRemove", "Privileged", "Init", "PublishAllPorts"],
         ints: ["Memory", "MemorySwappiness", "NanoCpus", "ShmSize"], arrays: ["Mounts", "ConsoleSize"],
         maps: ["PortBindings", "RestartPolicy", "LogConfig"],
         stringArrays: ["Binds", "CapAdd", "CapDrop", "Dns", "DnsSearch", "DnsOptions"], stringMaps: ["Tmpfs"])
@@ -62,7 +63,7 @@ func validateCreate(_ q: JSON) throws {
             throw invalid("invalid tmpfs destination")
         }
     }
-    _ = try publishedPorts(h)
+    _ = try requestedPortBindings(q)
     for mount in h["Mounts"].array {
         try checkFields(
             mount, allowed: ["Type", "Source", "Target", "ReadOnly", "BindOptions", "VolumeOptions", "TmpfsOptions"])
@@ -94,9 +95,9 @@ func validateCreate(_ q: JSON) throws {
 }
 
 func mergeImageConfig(_ config: inout JSON, image: JSON) {
-    if config["ExposedPorts"].isEmpty, !image["ExposedPorts"].isEmpty {
-        config["ExposedPorts"] = image["ExposedPorts"]
-    }
+    var exposed = image["ExposedPorts"].object
+    exposed.merge(config["ExposedPorts"].object, uniquingKeysWith: { _, new in new })
+    if !exposed.isEmpty { config["ExposedPorts"] = .object(exposed) }
     if config["WorkingDir"].isEmpty, !image["WorkingDir"].isEmpty { config["WorkingDir"] = image["WorkingDir"] }
     if config["User"].isEmpty, !image["User"].isEmpty { config["User"] = image["User"] }
     if !image["Env"].isEmpty {
@@ -141,28 +142,6 @@ func validateEnvironment(_ environment: [String], workingDirectory: String) thro
             throw invalid("environment entries must use NAME=value; host environment inheritance is not supported")
         }
     }
-}
-
-func publishedPorts(_ h: JSON) throws -> [String] {
-    var result: [String] = []
-    for (key, values) in h["PortBindings"].object.sorted(by: { $0.key < $1.key }) {
-        let parts = key.split(separator: "/")
-        guard parts.count == 2, let port = Int(parts[0]), (1...65535).contains(port), ["tcp", "udp"].contains(parts[1])
-        else { throw invalid("port must be NUMBER/tcp or NUMBER/udp") }
-        if values != .null { guard case .array = values else { throw invalid("port bindings must be an array") } }
-        for binding in values.array {
-            try checkFields(binding, allowed: ["HostIp", "HostPort"])
-            try validateTypes(binding, strings: ["HostIp", "HostPort"])
-            guard let host = Int(binding["HostPort"].string), (1...65535).contains(host) else {
-                throw unsupported("automatic or ranged host port allocation; specify an explicit host port")
-            }
-            let ip = binding["HostIp"].optionalString ?? "0.0.0.0"
-            var address = in_addr()
-            guard inet_pton(AF_INET, ip, &address) == 1 else { throw unsupported("IPv6 host port bindings") }
-            result.append("\(ip):\(host):\(key)")
-        }
-    }
-    return result
 }
 
 func nativeNetwork(_ name: String) throws -> String {

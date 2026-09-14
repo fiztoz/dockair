@@ -68,6 +68,13 @@ extension Gateway {
         config["Volumes"] = .object(volumes)
         let network = try resolveContainerNetwork(&config, networks: snapshot.networks)
         try await verifyMultipleNetworkOwnership(Set(config["NetworkingConfig"]["EndpointsConfig"].object.keys))
+        let bindings = try requestedPortBindings(config)
+        let hasDynamicPorts = bindings.contains { $0.hostPort == 0 }
+        if hasDynamicPorts && network == "none" { throw unsupported("automatic ports with network mode none") }
+        let nativePorts = hasDynamicPorts ? try await runtime.containers() : []
+        let reservations = try allocatePublishedPorts(
+            &config, bindings: bindings, excluding: reservedHostPorts(snapshot: snapshot, native: nativePorts))
+        defer { reservations.release() }
         let (mounts, created) = try store.resolveMounts(config)
         var record = ContainerRecord(
             id: id, name: String(name), runtimeName: String(name), created: nowString(),

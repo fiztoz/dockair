@@ -32,7 +32,7 @@ func temporaryDirectory() throws -> String {
         ["Privileged": true], ["MemorySwappiness": 0], ["NanoCpus": 500_000_000], ["AutoRemove": true],
         ["SecurityOpt": ["seccomp=unconfined"]], ["Memory": "256m"], ["NanoCPUs": 1_000_000_000],
         ["Mounts": [["Type": "volume", "Target": "/data", "Consistency": "cached"]]],
-        ["RestartPolicy": ["Name": "invalid"]], ["PortBindings": ["80/tcp": [["HostPort": "0"]]]],
+        ["RestartPolicy": ["Name": "invalid"]], ["PortBindings": ["80/tcp": [["HostPort": "1-10"]]]],
     ]
     for host in cases {
         config["HostConfig"] = host
