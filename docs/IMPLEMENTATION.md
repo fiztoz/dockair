@@ -1,6 +1,6 @@
 # Implementation architecture
 
-DockAir 0.10 is a Swift package. The CLI uses Swift Argument Parser, the Docker HTTP server uses SwiftNIO, and the runtime adapter links Apple Container 1.3.1 and Containerization 0.42.0. Package.resolved locks the full dependency graph.
+DockAir 0.11 is a Swift package. The CLI uses Swift Argument Parser, the Docker HTTP server uses SwiftNIO, and the runtime adapter links Apple Container 1.3.1 and Containerization 0.42.0. Package.resolved locks the full dependency graph.
 
 ```text
 Docker CLI / compatible API client
@@ -64,7 +64,7 @@ The HTTP server tracks accepted sockets and response tasks independently. Discon
 
 ## Interactive streams
 
-NIO removes its HTTP decoder and encoder after the upgrade handshake and forwards any already received stdin bytes to a bounded raw-input stream. Reads follow the stdin consumer; writes await socket completion. EOF on the input half of the socket does not end output delivery. Terminals use raw output; ordinary exec uses Docker stdout/stderr frames.
+NIO switches from HTTP decoding/encoding to a bounded raw-input stream for exec and attach. Clients requesting Upgrade receive HTTP 101, including forwarding already-received stdin; legacy clients receive an unframed HTTP 200 and must wait for headers before sending raw stdin. Reads follow the stdin consumer; writes await socket completion. EOF on the input half of the socket does not end output delivery. Terminals use raw output; ordinary exec uses Docker stdout/stderr frames.
 
 A per-run ConsoleSession owns stdin and the native process used for resizing. Attach can register before start, so short foreground workloads retain their output and exit status. Container output follows Apple's persistent log, which remains available independently of the attachment and combines stdout/stderr. Each attachment owns a separate log cursor. Exec output uses pipes and a bounded subscription; disconnecting a client detaches its reader while the exec task continues draining. Slow exec readers are disconnected rather than silently losing bytes. Gateway shutdown cancels its exec tasks and disconnects attachments.
 
@@ -121,6 +121,8 @@ The Docker HTTP socket implements classic builds and image loading. Remote Build
 The response owns its private staging workspace and calls `ContainerRuntime.loadImages` only after streaming starts. `NativeRuntime` uses `ClientImage.load(force: false)` directly over XPC and returns the imported references. Docker-compatible JSON lines carry progress, loaded references or an error; successful imports emit image-load events. Filesystem unpacking is deferred to native container preparation. The mutation gate is released for the response/import, as with pulls. Repacking and import each have a five-minute deadline. Abandoning the response before streaming deletes staging without importing, while cancellation or shutdown during a native call retains staging until that call completes. Imports affect Apple's shared store and may update existing tags; no multi-image transaction or cancellation rollback is promised. Legacy Docker archives without an OCI layout remain unsupported.
 
 ## Failure handling
+
+Dockerode's create request repeats query options in its JSON body. Matching string copies of `name`/`platform` are removed before ordinary validation; conflicting copies fail explicitly. Exec start validates its boolean `stdin`/`hijack` client hints while leaving guest attachment fixed by exec creation. Port inspection normalizes empty/omitted `HostIp` to the wildcard address already used by native creation. The pinned Node.js Testcontainers test exercises these boundaries through a real private gateway; its npm dependencies are test-only and do not enter the Swift application.
 
 Runtime errors become Docker JSON errors. Unsupported meaningful options fail before native creation. Container creation records metadata only after the native operation succeeds; ordinary save failures trigger native cleanup before newly allocated volumes are rolled back. A crash between the native and metadata operations can require manual reconciliation. Untracked resources are never deleted automatically.
 

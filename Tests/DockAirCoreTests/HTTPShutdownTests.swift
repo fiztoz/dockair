@@ -119,7 +119,7 @@ func shutdownWaitsForInFlightRequests(disconnectFirst: Bool, streaming: Bool) as
                 head(connect(request('GET', path)), 200)
             for name in ['shutdown-shell', 'before-start']:
                 s = connect(request('POST', '/containers/' + name + '/attach?stream=1&stdin=1&stdout=1'))
-                head(s, 101)
+                head(s, 200)
                 if name == 'shutdown-shell': s.shutdown(socket.SHUT_WR)
             connect(request('POST', '/containers/shutdown-shell/wait'))
             # Race accepted short requests against shutdown as well as existing streams.

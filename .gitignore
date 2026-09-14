@@ -4,5 +4,6 @@
 /coverage.out
 /.build/
 /.swiftpm/
+/examples/testcontainers/node_modules/
 *.log
 .DS_Store

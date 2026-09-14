@@ -189,6 +189,16 @@ private final class HTTPHandler: ChannelInboundHandler, RemovableChannelHandler,
                             headers.add(name: "Content-Length", value: String(response.body.count))
                         }
                         if let upgrade = response.upgrade {
+                            // Docker also supports raw streams without an Upgrade
+                            // request. Dockerode waits for HTTP 200 in that mode.
+                            let status: HTTPResponseStatus
+                            if request.headers["upgrade"] != nil {
+                                status = .switchingProtocols
+                            } else {
+                                status = .ok
+                                headers.remove(name: "Upgrade")
+                                headers.replaceOrAdd(name: "Connection", value: "close")
+                            }
                             let connection = DuplexConnection(channel: channel)
                             try await channel.setOption(ChannelOptions.autoRead, value: false).get()
                             try await channel.setOption(ChannelOptions.maxMessagesPerRead, value: 1).get()
@@ -200,7 +210,7 @@ private final class HTTPHandler: ChannelInboundHandler, RemovableChannelHandler,
                             try await channel.pipeline.removeHandler(name: "http-decoder").get()
                             try await channel.writeAndFlush(
                                 HTTPServerResponsePart.head(
-                                    .init(version: .http1_1, status: .switchingProtocols, headers: headers)
+                                    .init(version: .http1_1, status: status, headers: headers)
                                 )
                             ).get()
                             try await channel.pipeline.removeHandler(name: "http-encoder").get()

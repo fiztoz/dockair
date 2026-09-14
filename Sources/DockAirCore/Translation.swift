@@ -288,6 +288,15 @@ func processFields(_ record: ContainerRecord, _ native: JSON?) -> (executable: J
 func dockerPorts(_ record: ContainerRecord) -> (JSON, JSON) {
     var bindings: [String: JSON] = record.config["ExposedPorts"].object.mapValues { _ in .null }
     bindings.merge(record.config["HostConfig"]["PortBindings"].object, uniquingKeysWith: { _, new in new })
+    bindings = bindings.mapValues { value in
+        guard case .array(let values) = value else { return value }
+        return .array(
+            values.map { value in
+                var binding = value
+                binding["HostIp"] = .string(value["HostIp"].optionalString ?? "0.0.0.0")
+                return binding
+            })
+    }
     var ports: [JSON] = []
     for (key, values) in bindings.sorted(by: { $0.key < $1.key }) {
         let parts = key.split(separator: "/")

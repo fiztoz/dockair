@@ -1,0 +1,8 @@
+{
+  "name": "dockair-testcontainers-verification",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "testcontainers": "12.1.0"
+  }
+}

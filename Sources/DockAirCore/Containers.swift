@@ -38,6 +38,14 @@ extension Gateway {
 
     func createContainer(_ request: Request) async throws -> Response {
         var config = try request.json()
+        // Dockerode serializes create options into both the query and JSON body.
+        // Accept matching echoes, then keep these HTTP options out of Config.
+        for key in ["name", "platform"] where config[key] != .null {
+            guard case .string(let value) = config[key], value == request.value(key) else {
+                throw invalid("body \(key) must match the container-create query option")
+            }
+            config = .object(config.object.filter { $0.key != key })
+        }
         try validateCreate(config)
         let id = newID()
         let name = request.value("name").isEmpty ? "dockair-" + newID().prefix(12) : request.value("name")

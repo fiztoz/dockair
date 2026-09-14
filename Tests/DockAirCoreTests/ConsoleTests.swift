@@ -115,7 +115,8 @@ import Testing
     #expect(malformed.status == 400)
 }
 
-@Test func upgradedSocketPreservesEarlyBinaryStdinAndHalfClose() async throws {
+@Test(arguments: [true, false])
+func upgradedSocketPreservesEarlyBinaryStdinAndHalfClose(negotiated: Bool) async throws {
     let directory = try temporaryDirectory()
     defer { try? FileManager.default.removeItem(atPath: directory) }
     let runtime = FixtureRuntime()
@@ -130,6 +131,7 @@ import Testing
     do {
         let script = #"""
             import http.client, json, socket, sys
+            negotiated = sys.argv[2] == '1'
             class UnixHTTP(http.client.HTTPConnection):
                 def connect(self):
                     self.sock = socket.socket(socket.AF_UNIX)
@@ -149,16 +151,28 @@ import Testing
                 s = socket.socket(socket.AF_UNIX)
                 s.settimeout(5)
                 s.connect(sys.argv[1])
-                request = ('POST /exec/%s/start HTTP/1.1\r\nHost: localhost\r\nConnection: Upgrade\r\nUpgrade: tcp\r\nContent-Length: %d\r\n\r\n' % (created['Id'],len(body))).encode()
+                upgrade = 'Connection: Upgrade\r\nUpgrade: tcp\r\n' if negotiated else ''
+                request = ('POST /exec/%s/start HTTP/1.1\r\nHost: localhost\r\n%sContent-Length: %d\r\n\r\n' % (created['Id'],upgrade,len(body))).encode()
                 # Terminal data excludes the configured escape sequence.
                 expected = payload if not tty else b'terminal-input\x00\x03\xff' * 4096
-                s.sendall(request + body + expected[:256])
+                # Without Upgrade, wait for the HTTP response before sending
+                # raw stdin, matching Dockerode's HttpDuplex client.
+                early = 256 if negotiated else 0
+                s.sendall(request + body + expected[:early])
                 f = s.makefile('rb')
-                assert f.readline().startswith(b'HTTP/1.1 101')
-                while f.readline() != b'\r\n': pass
+                status = f.readline()
+                assert status.startswith(b'HTTP/1.1 101' if negotiated else b'HTTP/1.1 200'), status
+                headers = bytearray()
+                while True:
+                    line = f.readline()
+                    if line == b'\r\n': break
+                    assert line
+                    headers.extend(line.lower())
+                assert b'transfer-encoding:' not in headers and b'content-length:' not in headers, headers
+                assert (b'upgrade: tcp' in headers) == negotiated, headers
                 import threading
                 def send():
-                    s.sendall(expected[256:])
+                    s.sendall(expected[early:])
                     s.shutdown(socket.SHUT_WR)
                 writer = threading.Thread(target=send)
                 writer.start()
@@ -179,7 +193,7 @@ import Testing
             print('binary-stdin-half-close-ok')
             """#
         let result = try await ProcessRunner(binary: "/usr/bin/python3").run(
-            ["-c", script, server.socket], timeout: .seconds(20))
+            ["-c", script, server.socket, negotiated ? "1" : "0"], timeout: .seconds(20))
         #expect(result.code == 0, "\(String(decoding: result.stderr, as: UTF8.self))")
         #expect(String(decoding: result.stdout, as: UTF8.self).contains("binary-stdin-half-close-ok"))
         await server.stop()

@@ -2,7 +2,7 @@
 
 A working Docker Engine API gateway for **Apple Container 1.3.x** on Apple Silicon. DockAir exposes a private Unix socket, translates supported Docker operations through Apple’s public Swift/XPC clients, and brokers named volumes as shared host directories.
 
-This repository started as [research](docs/README.md). Version **0.10.0** adds image loading from Buildx remote builds with `--load` or `default-load=true`, plus `docker image load` for OCI-layout archives. It retains BuildKit context/secret sessions, bounded running-container `docker cp`, multiple networks with scoped service DNS, early exit observation, health checks, restart policies, terminal recovery and clean HTTP shutdown. The research's full Docker/Compose/Buildx parity, GPU proxy, guest filesystem agent and memory ballooning remain roadmap items. The [compatibility contract](docs/COMPATIBILITY.md) is the source of truth for shipped behavior.
+This repository started as [research](docs/README.md). Version **0.11.0** adds a verified Node.js Testcontainers workflow with explicit ports, HTTP readiness, exec, file copying after startup and explicit cleanup. It fixes Dockerode request compatibility, port inspection and raw HTTP stream negotiation. Buildx image loading, bounded `docker cp`, multiple networks with scoped DNS, supervision and terminal recovery remain available. The research's full Docker/Compose/Buildx parity, GPU proxy, guest filesystem agent and memory ballooning remain roadmap items. The [compatibility contract](docs/COMPATIBILITY.md) is the source of truth for shipped behavior.
 
 ## Quick start
 
@@ -207,6 +207,12 @@ Sandbox timeout includes image preparation. Cancellation kills the guest process
 
 For private registries, use `container registry login`. Forwarding Docker's saved credentials is not implemented; use an empty `DOCKER_CONFIG` for this client if it automatically supplies registry credentials.
 
+## Testcontainers
+
+Node.js Testcontainers **12.1.0** has native coverage for a `GenericContainer` HTTP service with fixed host ports, environment/resource settings, exec streams/exit codes, running-container file copying and explicit stop/removal. Select DockAir with `dockair env`, set `TESTCONTAINERS_HOST_OVERRIDE=127.0.0.1` and `TESTCONTAINERS_RYUK_DISABLED=true`, and supply an explicit host port. Cleanup remains the test runner's responsibility when Ryuk is disabled.
+
+Dynamic ports, pre-start file injection, cleanup helpers, other language clients and general module compatibility remain open. See the [Testcontainers setup and verification matrix](docs/TESTCONTAINERS.md).
+
 ## Development and verification
 
 ```sh
@@ -225,14 +231,20 @@ DOCKAIR_TEST_RUNTIME="$(command -v container)" DOCKAIR_TEST_BUILD=1 \
 # Check 48 immediate-exit guests across four concurrent private gateways:
 DOCKAIR_TEST_RUNTIME="$(command -v container)" DOCKAIR_TEST_STRESS=1 \
   make check FILTER=nativeConcurrentShortRuns
+
+# Pinned Node.js Testcontainers integration:
+npm ci --prefix examples/testcontainers --ignore-scripts
+DOCKAIR_TEST_RUNTIME="$(command -v container)" DOCKAIR_TEST_TESTCONTAINERS=1 \
+  make check FILTER=nativeTestcontainersNode
 ```
 
 Default tests use a fixture runtime and exercise the real Docker CLI when installed. Full Xcode is needed for Swift Testing; `make` selects `/Applications/Xcode.app` when available without changing your global developer setting. Native tests create temporary containers and networks and clean them up; pulled Alpine, Python and CoreDNS images remain cached. Tests need permission to bind local Unix sockets. See [verification results](docs/VERIFICATION.md) and [implementation architecture](docs/IMPLEMENTATION.md).
 
 ## Next milestones
 
-1. Buildx Docker-driver integration, stopped-container archive transfer, Testcontainers and Dev Containers verification.
-2. Network connect/disconnect when Apple exposes a supported attachment-update API.
-3. Optional host inference integration, filesystem notifications and measured VM resource management.
+1. Testcontainers dynamic ports, pre-start/stopped-container archive transfer and cleanup-helper support; Dev Containers verification.
+2. Buildx Docker-driver integration, including Docker-engine exporter semantics.
+3. Network connect/disconnect when Apple exposes a supported attachment-update API.
+4. Optional host inference integration, filesystem notifications and measured VM resource management.
 
 No claim of complete Docker compatibility, zero memory use, fixed boot latency or unbreakable sandboxing is made by this implementation.

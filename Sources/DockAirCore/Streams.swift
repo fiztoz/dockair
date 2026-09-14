@@ -127,8 +127,10 @@ extension Gateway {
 
     func execStart(_ request: Request, id: String) async throws -> Response {
         let q = try request.json()
-        try checkFields(q, allowed: ["Detach", "Tty", "ConsoleSize"])
-        try validateTypes(q, bools: ["Detach", "Tty"], arrays: ["ConsoleSize"])
+        // Dockerode also serializes its client-side transport hints. Actual
+        // guest stdin attachment remains fixed by the exec creation request.
+        try checkFields(q, allowed: ["Detach", "Tty", "ConsoleSize", "stdin", "hijack"])
+        try validateTypes(q, bools: ["Detach", "Tty", "stdin", "hijack"], arrays: ["ConsoleSize"])
         if q["Detach"].bool { throw unsupported("detached exec") }
         guard var session = execs[id] else { throw missing("exec", id) }
         guard q["Tty"].bool == session.request["Tty"].bool else {

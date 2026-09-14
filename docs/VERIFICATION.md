@@ -1,5 +1,26 @@
 # Swift verification record
 
+## 0.11.0: Node.js Testcontainers compatibility (2026-09-14)
+
+`make check SWIFTNIO_STRICT=1` passed strict formatting and all **94 enabled tests** in **0.331s**, excluding compilation. Swift Testing reported 107 tests including thirteen skipped native suites. Four new local tests cover Dockerode's duplicated create query options, rejection of conflicting/malformed copies, exec transport hints without changing guest stdin attachment, and wildcard addresses in port inspection. The binary transport test now checks both HTTP 101 and HTTP 200, TTY and framed output, and stdin half-close. Early stdin remains covered for Upgrade requests; legacy clients wait for response headers before sending raw input. HTTP shutdown coverage includes legacy raw attachments.
+
+`make check FILTER='dockerode|inspectedPortBindings|upgradedSocket|shutdownClosesIdle|nativeTestcontainersNode' DOCKAIR_TEST_RUNTIME=/usr/local/bin/container DOCKAIR_TEST_TESTCONTAINERS=1 SWIFTNIO_STRICT=1` passed all **seven selected tests** in **4.529s**, excluding compilation. The native test uses **Testcontainers 12.1.0**, **Node 26.2.0**, Apple Container **1.3.1**, and a private Docker HTTP gateway. It checks explicit ports, exact HTTP readiness/content, environment/resource settings, separate exec streams and exit code 7, file copying after startup, and explicit stop/removal. The client verifies its selected socket and DockAir runtime before creating resources. `npm ci --offline --ignore-scripts` also succeeded against the new dependency lock using the populated test cache.
+
+`make test FILTER='nativeDockerCLI|nativeInteractiveDockerCLI' DOCKAIR_TEST_RUNTIME=/usr/local/bin/container SWIFTNIO_STRICT=1` passed both existing native suites in **10.846s**, excluding compilation. These verify the Docker CLI's Upgrade path, foreground output/status, binary stdin/EOF, PTYs, resize, detach/reattach, interactive and ordinary exec, image operations, shared volumes, lifecycle and published HTTP ports. Optional Dockerfile builds were disabled; unrelated native BuildKit, DNS, Compose, sandbox and archive suites were not rerun.
+
+`make build` succeeded in **31.35s** and refreshed `bin/dockair`; its version command reports **0.11.0**. The existing user gateway was not restarted. A final native listing found no remaining `dockair-testcontainers-` workloads, including those from failed reproductions.
+
+The integration exposed four boundary mismatches, each retained in the reproduction sequence:
+
+| Observation | Control and correction |
+| --- | --- |
+| Creation returned `501 option name` before native creation. | An ordinary create succeeded while the same request with echoed `name`/`platform` failed. Dockerode serializes its options into both query and body. Matching string echoes are now removed before validation; conflicts remain errors. |
+| After that correction, the VM started but Testcontainers could not select a host port. | Explicit IPv4 inspection worked; omitted/empty addresses failed despite native publishing already using `0.0.0.0`. Inspection now reports that actual default. |
+| HTTP readiness then passed, but exec returned `501 option stdin`. | Dockerode uses the lowercase field as a transport hint. Boolean `stdin`/`hijack` are accepted without changing the creation-time `AttachStdin`; malformed values and detached exec remain rejected. |
+| After validation passed, Node exited with an unsettled exec promise. | Dockerode only registers an Upgrade callback when requesting Upgrade. DockAir's unconditional 101 bypassed its normal response callback. Raw replies now select 101 or 200 from the request, matching Docker's handshake. Both transport controls and the complete native workflow pass. |
+
+The native harness owns cleanup when client startup fails before returning a handle; successful Testcontainers stop/removal leaves its gateway store empty. The user's gateway, Docker context and default builder were not changed. This is the [explicit-port Node.js workflow](TESTCONTAINERS.md), with Ryuk disabled. Dynamic ports, pre-start/stopped copying, automatic cleanup helpers, other language clients, general modules and Dev Containers remain open.
+
 ## 0.10.0: Buildx image loading (2026-09-14)
 
 `make check SWIFTNIO_STRICT=1` passed strict formatting and all **90 enabled tests** in **0.306s**, excluding compilation. Swift Testing reported 102 tests including twelve skipped native suites. Four new local tests cover invalid/unsupported OCI layouts and query options, abandonment before import, the real Docker CLI loading a 2 MiB blob through the versioned HTTP route, gzip/quiet behavior, canonical archive preservation, streamed native errors, and staging lifetime during shutdown with and without an already-disconnected client. The shutdown fixture deliberately ignores cancellation and reads the archive only after release.
