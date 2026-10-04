@@ -36,8 +36,8 @@ import Testing
             ).status == 404)
         #expect(await runtime.executionCount == 0)
         // A previously accepted response can reach its upgrade after deletion.
-        let (_, continuation) = AsyncThrowingStream<ExecFrame, any Error>.makeStream()
-        await #expect(throws: APIError.self) { try await gateway.beginExec(session, continuation: continuation) }
+        let output = ExecOutput(discardOnClose: false)
+        await #expect(throws: APIError.self) { try await gateway.beginExec(session, output: output) }
         #expect(await runtime.executionCount == 0)
         await gateway.closeStreams()
     } catch {
@@ -72,14 +72,14 @@ import Testing
         var replaced = original
         replaced["configuration"] = ["labels": ["io.dockair.id": "replacement"]]
         await runtime.replaceSnapshot("exec-upgrade", with: replaced)
-        let (_, continuation) = AsyncThrowingStream<ExecFrame, any Error>.makeStream()
-        await #expect(throws: APIError.self) { try await gateway.beginExec(session, continuation: continuation) }
+        let output = ExecOutput(discardOnClose: false)
+        await #expect(throws: APIError.self) { try await gateway.beginExec(session, output: output) }
         #expect(await runtime.executionCount == 0)
 
         // Control: the same request executes when ownership still matches.
         await runtime.replaceSnapshot("exec-upgrade", with: original)
         await runtime.probe(code: 0, delay: .seconds(30))
-        try await gateway.beginExec(session, continuation: continuation)
+        try await gateway.beginExec(session, output: output)
         #expect(await runtime.executionCount == 1)
         #expect(await gateway.execTasks.count == 1)
         #expect(
@@ -219,9 +219,9 @@ import Testing
             try Request(method: "POST", uri: "/exec/\(id)/start", body: JSON.object([:]).data()))
         #expect(accepted.upgrade != nil)
         let session = try #require(await gateway.execs[id])
-        let (_, continuation) = AsyncThrowingStream<ExecFrame, any Error>.makeStream()
+        let output = ExecOutput(discardOnClose: false)
         await runtime.pauseExecStartup()
-        let starting = Task { try await gateway.beginExec(session, continuation: continuation) }
+        let starting = Task { try await gateway.beginExec(session, output: output) }
         do {
             try await eventually { await runtime.execStartupPending }
             starting.cancel()

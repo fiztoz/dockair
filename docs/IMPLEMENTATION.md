@@ -1,6 +1,6 @@
 # Implementation architecture
 
-DockAir 0.16 is a Swift package. The CLI uses Swift Argument Parser, the Docker HTTP server uses SwiftNIO, and the runtime adapter links Apple Container 1.3.1 and Containerization 0.42.0. Package.resolved locks the full dependency graph.
+DockAir 0.18 is a Swift package. The CLI uses Swift Argument Parser, the Docker HTTP server uses SwiftNIO, and the runtime adapter links Apple Container 1.3.1 and Containerization 0.42.0. Package.resolved locks the full dependency graph.
 
 ```text
 Docker CLI / compatible API client
@@ -41,8 +41,9 @@ DockAir targets macOS and Apple's container stack. Swift lets it use public nati
 | StoppedArchive.swift | APFS disk clones, isolated filesystem helpers, initial bundle staging and guarded publication for created/stopped containers |
 | Ports.swift | IPv4 TCP/UDP request validation, temporary socket reservations and persisted automatic host-port allocation |
 | JSON.swift, Translation.swift | Sendable JSON values, validation and Docker response mapping |
-| Store.swift, Volumes.swift | Atomic state, exclusive lock, shared directories and reference checks |
+| Store.swift, Volumes.swift | Atomic state, exclusive lock, shared directories, journaled ext4 disks and reference checks |
 | Streams.swift | Docker multiplexing, logs, interactive exec sessions and live events |
+| ExecOutput.swift | One-frame exec output handoff, acknowledgement after socket delivery and disconnect/cancellation release |
 | Attach.swift, Console.swift, ConsoleInput.swift | Pre-start attachment, persistent TTY input, duplex sockets, detach keys and terminal resizing |
 | Reconciliation.swift | Startup and periodic native-run discovery, process reconnection and stale-observer protection |
 | Supervision.swift, Health.swift | Persisted restart intent, bounded retry scheduling, cancellable guest health probes and bounded health history |
@@ -60,7 +61,7 @@ Docker IDs are random 64-character identifiers mapped to native container names.
 
 A Gateway actor owns exec sessions, event subscriptions and exit monitors. A Mutex-backed gate serializes mutations across suspension points so `handle` can `defer` release; actor isolation alone would allow reference-count transactions to interleave. The Store protects value-semantic snapshots with a Swift Mutex. It commits updates through an exclusive temporary file, fsync and atomic rename before publishing the new snapshot.
 
-Long-running response streams release the mutation gate. Build archive extraction runs off the Gateway actor. Log tailing opens the native handle inside the stream so a cancelled client cannot leak it. Pipe reads use Dispatch workers, and output awaits NIO writes to apply backpressure. Each Docker frame is written as one header-and-payload buffer. Slow event subscribers are disconnected when their bounded queue fills.
+Long-running response streams release the mutation gate. Build archive extraction runs off the Gateway actor. Log tailing opens the native handle inside the stream so a cancelled client cannot leak it. Pipe reads use Dispatch workers. Exec output serializes stdout/stderr into a one-frame handoff and waits for acknowledgement after the awaited NIO write, so a paused receiver blocks the pipe reader instead of losing protocol bytes. Disconnect releases a pending write; detached terminals continue draining discarded output. Failed startup releases the upgrade before awaiting diagnostic delivery. Each Docker frame is written as one header-and-payload buffer. Slow event subscribers are disconnected when their bounded queue fills.
 
 Pipe reads use POSIX `read` so available bytes are delivered without waiting for a full buffer or process exit. Foundation subprocess termination is registered before launch and buffered in an AsyncStream, preventing missed exits from short commands.
 
@@ -172,4 +173,10 @@ Version 0.15 accepts the Dev Containers CLI's `Consistency: "cached"` on structu
 
 Test-only Node dependencies are pinned separately for [database modules](../examples/testcontainers/package.json) and [Dev Containers](../examples/devcontainers/package.json). `NativeClientWorkflowTests` creates a private gateway and Docker configuration, invokes the real client, checks resource cleanup, and removes its own recorded native resources on failure. The Dev Containers workspace is a disposable copy. Each client checks the selected DockAir endpoint before mutations.
 
-The PostgreSQL and Redis images fail at startup with default data locations because their entrypoints call `chown` on host-backed anonymous volumes. The verified recipes move data onto the guest root filesystem through `PGDATA` and Redis's working directory; readiness and module behavior stay unchanged. This introduces no new volume backend or state schema. Supporting default persistent database volumes requires Linux ownership semantics and is tracked separately.
+Version 0.17 formats new anonymous volumes and opt-in named `type=ext4` volumes with ContainerizationEXT4. The formatter writes a sparse filesystem with a 4 MiB ordered journal, removes `lost+found` so database initialization sees an empty directory, and synchronizes the file before committing volume metadata. Size validation bounds formatter work and rejects unsupported options before creating resources. Mount resolution validates the backing type, current-user ownership and single link, then rejects any other container reference, including stopped containers and duplicate destinations. The gateway mutation gate keeps reference checks and container creation serialized.
+
+Resolved mounts store an optional `Filesystem` field in the existing schema-1 state. Missing fields remain host shares. NativeRuntime excludes ext4 disks from VirtioFS flags and appends typed block mounts with the requested read-only option, cached I/O and fsync synchronization. The files remain owned by DockAir under its private volume directory, separate from Apple's native volume registry. Existing create rollback, reference protection, removal rollback and anonymous cleanup also cover these disks. No old data is converted or copied up from images. Ext4 reference exclusivity remains until container metadata is removed, preventing two independent VM kernels from consuming one disk. See [storage limits](LINUX_VOLUMES.md).
+
+The PostgreSQL/Redis module scenario now uses default data locations, preserving module readiness and operations without path overrides. Native volume verification checks guest ownership, exact persisted data, gateway restart with a live VM, stopped-reference rejection, recreation and read-only access. Simultaneous sharing remains a host-directory feature.
+
+Version 0.18 adds native Dev Containers Dockerfile/Feature verification and a manual VS Code check using an isolated profile, private Docker wrapper and disposable workspace. The existing Docker-driver Buildx transport handles the CLI-generated Dockerfile stages; no new gateway behavior was needed for the CLI build scenario. The staged IDE helper uses a copied configuration at 2 GiB / one CPU, unique editor challenges and exact host/guest checks tied to the original native start time. That configuration passed terminal execution, repeated saves, window reload and an immediate gateway-reconnection save, then a later save stalled while native exec still worked. The helper now requires a fifth settled-save stage after reconnect; full IDE verification remains incomplete. The 512 MiB control also stalled after gateway restart. No runtime fix is claimed. Feature environment is verified in image configuration and guest exec, with lifecycle metadata retained in `devcontainer.metadata`. Non-root tool execution uses an existing UID 1000 user and does not rewrite workspace ownership. See [DEVCONTAINERS.md](DEVCONTAINERS.md).

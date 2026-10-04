@@ -1,0 +1,111 @@
+import Darwin
+import Foundation
+import Testing
+
+@testable import DockAirCore
+
+@Test func linuxVolumesValidateOptionsBeforeCreatingResources() throws {
+    let directory = try temporaryDirectory()
+    defer { try? FileManager.default.removeItem(atPath: directory) }
+    let store = try Store(directory: directory)
+    #expect(try linuxVolumeSize([:]) == nil)
+    #expect(try linuxVolumeSize(["type": "ext4"]) == 1_073_741_824)
+    #expect(try linuxVolumeSize(["type": "ext4", "size": "64M"]) == 67_108_864)
+    #expect(try linuxVolumeSize(["type": "ext4", "size": "64g"]) == 68_719_476_736)
+    for options: JSON in [
+        ["type": "nfs"], ["size": "1G"], ["type": "ext4", "device": "/dev/disk0"],
+        ["type": "ext4", "size": "0"], ["type": "ext4", "size": "65G"],
+        ["type": "ext4", "size": "18446744073709551615G"], ["type": "ext4", "size": "1.5G"],
+        ["type": "ext4", "size": "67108865"], ["type": "ext4", "size": 67_108_864],
+    ] {
+        #expect(throws: APIError.self) { _ = try store.createVolume(name: "invalid", options: options) }
+        #expect(store.snapshot().volumes.isEmpty)
+        #expect(!FileManager.default.fileExists(atPath: directory + "/volumes/invalid"))
+    }
+}
+
+@Test func linuxVolumeBackingAndExclusiveReferencesSurviveStateDecoding() throws {
+    let directory = try temporaryDirectory()
+    defer { try? FileManager.default.removeItem(atPath: directory) }
+    let store = try Store(directory: directory)
+    let (volume, _) = try store.createVolume(name: "database", options: ["type": "ext4", "size": "64M"])
+    var info = stat()
+    #expect(lstat(volume["Mountpoint"].string, &info) == 0)
+    #expect(info.st_mode & S_IFMT == S_IFREG)
+    #expect(info.st_mode & 0o777 == 0o600)
+    #expect(info.st_size >= 67_108_864)
+    // Verify the formatted ext4 superblock, rather than only file existence.
+    let handle = try FileHandle(forReadingFrom: URL(fileURLWithPath: volume["Mountpoint"].string))
+    defer { try? handle.close() }
+    try handle.seek(toOffset: 1024 + 56)
+    #expect(try handle.read(upToCount: 2) == Data([0x53, 0xEF]))
+    let config: JSON = ["HostConfig": ["Binds": ["database:/data"]]]
+    let (mounts, created) = try store.resolveMounts(config)
+    #expect(created.isEmpty)
+    #expect(mounts.first?.filesystem == "ext4")
+    let record = ContainerRecord(
+        id: newID(), name: "database", runtimeName: "database", created: nowString(), config: config,
+        platform: "", mounts: mounts)
+    try store.update { $0.containers[record.id] = record }
+    #expect(throws: APIError.self) { _ = try store.resolveMounts(config) }
+    #expect(throws: APIError.self) { try store.removeVolume("database") }
+    let saved = try JSONDecoder().decode(
+        Snapshot.self, from: Data(contentsOf: URL(fileURLWithPath: directory + "/state.json")))
+    #expect(saved.containers[record.id]?.mounts.first?.filesystem == "ext4")
+    #expect(saved.volumes["database"]?["Options"] == volume["Options"])
+    try store.update { $0.containers.removeValue(forKey: record.id) }
+    #expect(try store.resolveMounts(config).0.first?.source == volume["Mountpoint"].string)
+    let duplicate: JSON = ["HostConfig": ["Binds": ["database:/one", "database:/two"]]]
+    #expect(throws: APIError.self) { _ = try store.resolveMounts(duplicate) }
+    try store.removeVolume("database")
+    #expect(!FileManager.default.fileExists(atPath: volume["Mountpoint"].string))
+}
+
+@Test func linuxAnonymousVolumesRollbackAndLegacyMountsRemainHostBacked() throws {
+    let directory = try temporaryDirectory()
+    defer { try? FileManager.default.removeItem(atPath: directory) }
+    let store = try Store(directory: directory)
+    let invalid: JSON = [
+        "HostConfig": [
+            "Mounts": [
+                ["Type": "volume", "Target": "/data"],
+                ["Type": "bind", "Source": "/does-not-exist-dockair", "Target": "/other"],
+            ]
+        ]
+    ]
+    #expect(throws: APIError.self) { _ = try store.resolveMounts(invalid) }
+    #expect(store.snapshot().volumes.isEmpty)
+    #expect(try FileManager.default.contentsOfDirectory(atPath: directory + "/volumes").isEmpty)
+    let (mounts, _) = try store.resolveMounts(["Volumes": ["/data": [:]]])
+    #expect(mounts.first?.anonymous == true)
+    #expect(mounts.first?.filesystem == "ext4")
+    let legacy: JSON = [
+        "Type": "volume", "Name": "legacy", "Source": "/legacy/_data", "Destination": "/data",
+        "RW": true, "Anonymous": true,
+    ]
+    let decoded = try JSONDecoder().decode(ResolvedMount.self, from: legacy.data())
+    #expect(decoded.filesystem == nil)
+}
+
+@Test func linuxVolumeRejectsReplacedBackingAndConcurrentContainerCreation() async throws {
+    let directory = try temporaryDirectory()
+    defer { try? FileManager.default.removeItem(atPath: directory) }
+    let store = try Store(directory: directory)
+    let (volume, _) = try store.createVolume(name: "database", options: ["type": "ext4", "size": "64M"])
+    let source = volume["Mountpoint"].string
+    try FileManager.default.moveItem(atPath: source, toPath: source + ".saved")
+    try FileManager.default.createSymbolicLink(atPath: source, withDestinationPath: source + ".saved")
+    let config: JSON = ["Image": "alpine:3.22", "HostConfig": ["Binds": ["database:/data"]]]
+    #expect(throws: APIError.self) { _ = try store.resolveMounts(config) }
+    try FileManager.default.removeItem(atPath: source)
+    try FileManager.default.moveItem(atPath: source + ".saved", toPath: source)
+    let runtime = FixtureRuntime()
+    let gateway = Gateway(store: store, runtime: runtime)
+    let firstRequest = try Request(method: "POST", uri: "/containers/create?name=first", body: config.data())
+    let secondRequest = try Request(method: "POST", uri: "/containers/create?name=second", body: config.data())
+    async let first = gateway.handle(firstRequest)
+    async let second = gateway.handle(secondRequest)
+    #expect(await [first.status, second.status].sorted() == [201, 409])
+    #expect(await runtime.createCount == 1)
+    await gateway.closeStreams()
+}

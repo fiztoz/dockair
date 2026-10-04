@@ -151,22 +151,28 @@ extension Gateway {
         let keys = try parseDetachKeys(session.request["DetachKeys"].string)
         return Response(upgrade: { connection in
             try Task.checkCancellation()
-            let (stream, continuation) = AsyncThrowingStream.makeStream(
-                of: ExecFrame.self, bufferingPolicy: .bufferingOldest(64))
-            try await self.beginExec(current, continuation: continuation)
-            try await connection.bridge(
-                console: current.request["AttachStdin"].bool ? current.console : nil,
-                detachKeys: current.request["Tty"].bool ? keys : [], closeStdin: true,
-                closeOnDisconnect: !current.request["Tty"].bool
-            ) { output in
-                for try await frame in stream {
-                    if current.request["Tty"].bool {
-                        try await output.write(frame.data)
-                    } else {
-                        try await output.frame(frame.stream, frame.data)
+            let frames = ExecOutput(discardOnClose: current.request["Tty"].bool)
+            do {
+                try await self.beginExec(current, output: frames)
+                try await connection.bridge(
+                    console: current.request["AttachStdin"].bool ? current.console : nil,
+                    detachKeys: current.request["Tty"].bool ? keys : [], closeStdin: true,
+                    closeOnDisconnect: !current.request["Tty"].bool
+                ) { output in
+                    for try await frame in frames.stream {
+                        if current.request["Tty"].bool {
+                            try await output.write(frame.data)
+                        } else {
+                            try await output.frame(frame.stream, frame.data)
+                        }
+                        await frames.delivered(frame.delivery)
                     }
                 }
+            } catch {
+                await frames.close()
+                throw error
             }
+            await frames.close()
         })
     }
     private func verifyExecContainer(_ session: ExecSession) async throws {
@@ -181,7 +187,7 @@ extension Gateway {
 
     /// Revalidate after the HTTP upgrade and serialize native startup with
     /// deletion. The long-running exec releases the gate once startup completes.
-    func beginExec(_ current: ExecSession, continuation: AsyncThrowingStream<ExecFrame, any Error>.Continuation)
+    func beginExec(_ current: ExecSession, output: ExecOutput)
         async throws
     {
         await mutations.acquire()
@@ -211,17 +217,18 @@ extension Gateway {
                         started.finish()
                     }
                 ) { stream, data in
-                    if case .dropped = continuation.yield(ExecFrame(stream: stream, data: data)) {
-                        continuation.finish(throwing: APIError(503, "exec client did not consume output fast enough"))
-                    }
+                    try await output.write(stream, data)
                 }
             } catch {
                 code = 125
-                continuation.yield(ExecFrame(stream: 2, data: Data("DockAir: \(error)\n".utf8)))
+                // A failed startup must release the upgrade before its
+                // diagnostic can wait for the socket consumer to start.
+                started.finish()
+                try? await output.write(2, Data("DockAir: \(error)\n".utf8))
             }
             await current.console.finish()
             self.finishExec(current.id, code: code)
-            continuation.finish()
+            await output.close()
             self.execTasks.removeValue(forKey: current.id)
         }
         execTasks[current.id] = task
@@ -308,6 +315,7 @@ extension Gateway {
 struct ExecFrame: Sendable {
     let stream: UInt8
     let data: Data
+    let delivery: Int
 }
 
 /// Scans backward with fixed-size buffers, even for a large log or a large tail count.

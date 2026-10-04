@@ -155,7 +155,9 @@ public struct NativeRuntime: ContainerRuntime {
                 $0.key + ($0.value.isEmpty ? "" : ":" + $0.value)
             },
             useInit: h["Init"].bool, virtualization: false,
-            volumes: record.mounts.map { "\($0.source):\($0.destination)" + ($0.rw ? "" : ":ro") }
+            volumes: record.mounts.filter { $0.filesystem == nil }.map {
+                "\($0.source):\($0.destination)" + ($0.rw ? "" : ":ro")
+            }
                 + (record.serviceDNSPath.map { ["\($0):/etc/resolv.conf:ro"] } ?? [])
         )
         // The upstream full initializer does not assign useInit in 1.3.1.
@@ -171,6 +173,13 @@ public struct NativeRuntime: ContainerRuntime {
             log: logger
         )
         var native = base
+        for mount in record.mounts where mount.filesystem != nil {
+            guard mount.filesystem == "ext4" else { throw unsupported("volume filesystem") }
+            native.mounts.append(
+                .block(
+                    format: "ext4", source: mount.source, destination: mount.destination,
+                    options: mount.rw ? [] : ["ro"]))
+        }
         if let archiveFilesystem { native.mounts.append(archiveFilesystem) }
         try Task.checkCancellation()
         try await client.create(

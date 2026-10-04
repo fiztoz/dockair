@@ -1,0 +1,11 @@
+{
+  "id": "proof",
+  "version": "1.0.0",
+  "name": "DockAir verification tool",
+  "description": "A local test Feature for build-context transfer, options and metadata.",
+  "options": {
+    "message": { "type": "string", "default": "default-message", "description": "Tool output" }
+  },
+  "containerEnv": { "DOCKAIR_FEATURE_PROOF": "feature-env-ok" },
+  "postCreateCommand": "printf 'feature-created\n' >> .feature-created-proof"
+}

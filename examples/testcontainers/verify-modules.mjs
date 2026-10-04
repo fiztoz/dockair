@@ -15,15 +15,13 @@ assert.equal(runtime.info.containerRuntime.operatingSystem, "DockAir on macOS");
 
 const started = [];
 try {
-  // Database entrypoints need Linux ownership changes that host-backed volumes
-  // cannot provide. These disposable recipes keep data on the guest root disk.
+  // Image-declared anonymous volumes use Linux ext4 ownership semantics.
   // Retain both module defaults: PostgreSQL health/listening-port readiness and Redis log readiness.
   const results = await Promise.allSettled([
     new PostgreSqlContainer("postgres:17.6-alpine")
-      .withName(name + "-postgres").withDatabase("dockair").withUsername("dockair").withPassword("module-test")
-      .withEnvironment({ PGDATA: "/var/lib/postgresql/dockair-data" }),
+      .withName(name + "-postgres").withDatabase("dockair").withUsername("dockair").withPassword("module-test"),
     new RedisContainer("redis:7.4.5-alpine")
-      .withName(name + "-redis").withPassword("module-test").withWorkingDir("/tmp"),
+      .withName(name + "-redis").withPassword("module-test"),
   ].map(async module => {
     const container = await module.withPlatform("linux/arm64").withResourcesQuota({ memory: 0.5, cpu: 1 }).start();
     started.push(container);

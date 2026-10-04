@@ -1,0 +1,19 @@
+{
+  "name": "DockAir build and Feature verification",
+  "build": {
+    "dockerfile": "Dockerfile",
+    "context": "..",
+    "target": "development",
+    "args": { "DOCKAIR_BUILD_ARG": "build-arg-ok" }
+  },
+  "features": { "./features/proof": { "message": "feature-option-ok" } },
+  "runArgs": ["--memory=512m", "--cpus=1"],
+  "updateRemoteUserUID": false,
+  "userEnvProbe": "none",
+  "remoteUser": "root",
+  "containerEnv": { "DOCKAIR_CONTAINER_PROOF": "container-env-ok" },
+  "remoteEnv": { "DOCKAIR_REMOTE_PROOF": "remote-env-ok" },
+  "postCreateCommand": "printf 'created\n' >> .created-proof",
+  "postStartCommand": "printf 'started\n' >> .started-proof",
+  "postAttachCommand": "printf 'attached\n' >> .attached-proof"
+}

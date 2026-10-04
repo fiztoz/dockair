@@ -1,6 +1,6 @@
 # Apple Container & Containerization Framework: Comprehensive Research Report
 
-> **Implementation status:** This research is the original proposal, not a certification of delivered features. The runnable **DockAir 0.2.2** project is documented in the [project README](../README.md). Read the [compatibility contract](COMPATIBILITY.md) for the verified Apple Container 1.3.x target and current limits. Claims of full Docker/Compose parity, fixed performance and proposed host/guest subsystems below are aspirational.
+> **Implementation status:** This research is the original proposal, not a certification of delivered features. The runnable **DockAir 0.18.0** project is documented in the [project README](../README.md). Read the [compatibility contract](COMPATIBILITY.md) for the verified Apple Container 1.3.x target and current limits, including [Linux volume ownership](LINUX_VOLUMES.md). Claims of full Docker/Compose parity, fixed performance and proposed host/guest subsystems below are aspirational.
 
 Welcome to the definitive research and documentation repository on **Apple Container** (`apple/container`) and the underlying **Apple Containerization Framework** (`apple/containerization`).
 

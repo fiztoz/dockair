@@ -1,6 +1,6 @@
 # Testcontainers on DockAir
 
-DockAir 0.15 supports a verified Node.js Testcontainers slice using automatic or explicit host ports, pre-start file injection, explicit cleanup and Ryuk **0.14.0**, plus PostgreSQL and Redis module recipes with guest-local data. The pinned client and modules are **12.1.0**. This does not certify arbitrary module configurations or other language clients. A separate [Dev Containers matrix](DEVCONTAINERS.md) covers an image-based CLI workflow.
+DockAir 0.17 supports a verified Node.js Testcontainers slice using automatic or explicit host ports, pre-start file injection, explicit cleanup and Ryuk **0.14.0**, plus PostgreSQL and Redis modules with their default data paths on anonymous ext4 volumes. The pinned client and modules are **12.1.0**. This does not certify arbitrary module configurations or other language clients. A separate [Dev Containers matrix](DEVCONTAINERS.md) covers an image-based CLI workflow.
 
 ## Verified workflow
 
@@ -31,21 +31,19 @@ The [module scenario](../examples/testcontainers/verify-modules.mjs) starts Post
 
 | Module and image | Required configuration | Verified operations |
 | --- | --- | --- |
-| PostgreSQL, `postgres:17.6-alpine` | `PGDATA=/var/lib/postgresql/dockair-data` | Default health/listening-port readiness, custom database/user/password, host SQL create/insert/select, module snapshot/restore through guest exec |
-| Redis, `redis:7.4.5-alpine` | Working directory `/tmp` | Default log readiness, password authentication, host PING/SET/GET/DEL |
+| PostgreSQL, `postgres:17.6-alpine` | Default data directory on anonymous ext4 storage | Default health/listening-port readiness, custom database/user/password, host SQL create/insert/select, module snapshot/restore through guest exec |
+| Redis, `redis:7.4.5-alpine` | Default working directory `/data` on anonymous ext4 storage | Default log readiness, password authentication, host PING/SET/GET/DEL |
 
-Both use 512 MiB and one vCPU. Their data stays on each container's guest root disk and is removed with the container. These are disposable test recipes, not persistent-volume verification:
+Both use 512 MiB and one vCPU. Their image-declared anonymous volumes now use Linux ext4 backing, so the default entrypoints can change ownership and permissions. The client scenario applies no `PGDATA` or working-directory override:
 
 ```js
-const postgres = await new PostgreSqlContainer("postgres:17.6-alpine")
-  .withEnvironment({ PGDATA: "/var/lib/postgresql/dockair-data" })
-  .start();
-const redis = await new RedisContainer("redis:7.4.5-alpine")
-  .withWorkingDir("/tmp")
-  .start();
+const postgres = await new PostgreSqlContainer("postgres:17.6-alpine").start();
+const redis = await new RedisContainer("redis:7.4.5-alpine").start();
 ```
 
-**The images' default data paths fail with the current host-backed volume broker.** Both entrypoints attempt ownership changes that return `Operation not permitted`. The two path overrides avoid that filesystem boundary while retaining module startup/readiness behavior. The images' declared anonymous volumes are still created, remain unused by these recipes, and are removed by cleanup. Native Linux volume backing is separate work. PostgreSQL TLS and Redis persistence/import are unverified. The module APIs are documented upstream for [PostgreSQL](https://node.testcontainers.org/modules/postgresql/) and [Redis](https://node.testcontainers.org/modules/redis/).
+These anonymous disks are removed during cleanup. For retained database data, create a named volume with `docker volume create --opt type=ext4 --opt size=4G NAME` and mount it at the image's data directory. An ext4 volume permits one container reference, including stopped containers; remove the old container before attaching its volume to a replacement. See [Linux volume backing and limits](LINUX_VOLUMES.md).
+
+Existing host-backed anonymous volumes and ordinary named host-directory shares retain their earlier ownership restrictions. Recreate old disposable test containers to acquire ext4 storage; migration is not automatic. PostgreSQL TLS and Redis persistence/import are unverified by the module scenario. The module APIs are documented upstream for [PostgreSQL](https://node.testcontainers.org/modules/postgresql/) and [Redis](https://node.testcontainers.org/modules/redis/).
 
 ## Repeat the verification
 
@@ -55,7 +53,7 @@ Install the test-only client dependencies from the repository root:
 npm ci --prefix examples/testcontainers --ignore-scripts
 container system start
 DOCKAIR_TEST_RUNTIME="$(command -v container)" DOCKAIR_TEST_TESTCONTAINERS=1 \
-  make check FILTER='nativeTestcontainersModules|nativeTestcontainersRyuk|nativeDockerAutomaticRemoval|nativeTestcontainersNode'
+  make check FILTER='nativeDockerLinuxVolumes|nativeTestcontainersModules|nativeTestcontainersRyuk|nativeDockerAutomaticRemoval|nativeTestcontainersNode'
 ```
 
 Node.js and Docker CLI with Compose must be on `PATH`; the recorded run uses Node 26.2.0. Testcontainers initializes its Compose client even for these GenericContainer workflows. The Swift native test starts its own private gateway, chooses an available port for the explicit-port control, sets the client environment and runs [the scenario](../examples/testcontainers/verify.mjs). No change to the user's default Docker context is needed. Normal `make check` skips this native test and does not require npm dependencies.
@@ -86,4 +84,4 @@ The host override chooses the client's destination. A port binding without `Host
 
 Dockerode sends `name` and `platform` in both the create query and JSON body. DockAir accepts matching string copies, removes them from persisted container configuration and rejects mismatches. Exec start accepts Dockerode's boolean `stdin` and `hijack` transport hints; `AttachStdin` from exec creation still controls guest stdin. Raw exec/attach connections return `101` when the client sends an Upgrade header and `200` otherwise, following [Docker's exec handshake](https://github.com/moby/moby/blob/v26.1.5/api/server/router/container/exec.go). Both forms preserve raw TTY output or Docker stdout/stderr frames. Inspection normalizes omitted/empty binding addresses to the actual native wildcard address, `0.0.0.0`. Unknown meaningful options continue to fail explicitly.
 
-Further module coverage needs Linux volume ownership semantics and post-create network attachment; Dev Containers builds and Features remain open. The [Docker-driver Buildx slice](BUILDKIT.md) is available in 0.16; this does not certify Testcontainers Dockerfile builds or legacy builder-v2 REST clients.
+Further module coverage needs workload-specific verification and post-create network attachment; Dev Containers builds and Features remain open. The [Docker-driver Buildx slice](BUILDKIT.md) is available in 0.16; this does not certify Testcontainers Dockerfile builds or legacy builder-v2 REST clients.

@@ -3,8 +3,9 @@ import Testing
 
 @testable import DockAirCore
 
-private func autoRemoveFixture(_ directory: String) async throws -> (Store, Gateway, FixtureRuntime, ControlledProcess)
-{
+private func autoRemoveFixture(_ directory: String, legacyAnonymous: Bool = false) async throws -> (
+    Store, Gateway, FixtureRuntime, ControlledProcess
+) {
     let store = try Store(directory: directory)
     let runtime = FixtureRuntime()
     let process = ControlledProcess()
@@ -21,6 +22,18 @@ private func autoRemoveFixture(_ directory: String) async throws -> (Store, Gate
                 ],
             ]).data()))
     #expect(response.status == 201)
+    if legacyAnonymous {
+        // Simulate a schema-1 host-backed anonymous volume from an older gateway.
+        let record = try store.container("automatic")
+        let mount = try #require(record.mounts.first(where: { $0.anonymous }))
+        try FileManager.default.removeItem(atPath: mount.source)
+        try FileManager.default.createDirectory(atPath: mount.source, withIntermediateDirectories: false)
+        try store.update {
+            $0.volumes[mount.name]?["Options"] = [:]
+            let index = record.mounts.firstIndex(where: { $0.anonymous })!
+            $0.containers[record.id]?.mounts[index].filesystem = nil
+        }
+    }
     return (store, gateway, runtime, process)
 }
 
@@ -121,7 +134,7 @@ private func autoRemoveFixture(_ directory: String) async throws -> (Store, Gate
 @Test func automaticRemovalKeepsAnonymousVolumesSharedWithOtherContainers() async throws {
     let directory = try temporaryDirectory()
     defer { try? FileManager.default.removeItem(atPath: directory) }
-    let (store, gateway, runtime, process) = try await autoRemoveFixture(directory)
+    let (store, gateway, runtime, process) = try await autoRemoveFixture(directory, legacyAnonymous: true)
     let volume = try #require(store.container("automatic").mounts.first(where: { $0.anonymous }))
     let other = await gateway.handle(
         try Request(

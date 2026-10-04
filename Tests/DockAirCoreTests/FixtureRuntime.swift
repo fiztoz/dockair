@@ -177,6 +177,12 @@ actor FixtureRuntime: ContainerRuntime {
         async throws -> Int32
     {
         let command = request["Cmd"].strings
+        if command == ["fixture-start-failure"] { throw APIError(500, "fixture startup failed") }
+        if command == ["fixture-burst"] {
+            await started(FixtureProcess())
+            for _ in 0..<2048 { try await output(1, Data(repeating: 0xAB, count: 4096)) }
+            return 0
+        }
         if command.count > 3, let result = archiveResults[command[3]] {
             archiveRequests.append(request)
             if let stdin { archiveUploads.append(try stdin.readToEnd() ?? Data()) }

@@ -43,6 +43,8 @@ public struct ContainerRecord: Codable, Sendable {
 public struct ResolvedMount: Codable, Sendable {
     var type: String, name: String, source: String, destination: String
     var rw: Bool, anonymous: Bool
+    /// Nil for existing host shares; ext4 for a private Linux block filesystem.
+    var filesystem: String? = nil
     enum CodingKeys: String, CodingKey {
         case type = "Type"
         case name = "Name"
@@ -50,6 +52,7 @@ public struct ResolvedMount: Codable, Sendable {
         case destination = "Destination"
         case rw = "RW"
         case anonymous = "Anonymous"
+        case filesystem = "Filesystem"
     }
     var docker: JSON {
         var result: JSON = [

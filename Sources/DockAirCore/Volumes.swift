@@ -1,3 +1,4 @@
+import ContainerizationEXT4
 import Darwin
 import Foundation
 import SystemPackage
@@ -8,16 +9,15 @@ extension Store {
     ) {
         let name = name.isEmpty ? String(newID().prefix(32)) : name
         try checkName(name)
-        guard driver.isEmpty || driver == "local", options.isEmpty else {
-            throw unsupported("custom volume drivers or options")
-        }
+        guard driver.isEmpty || driver == "local" else { throw unsupported("custom volume drivers") }
+        let size = try linuxVolumeSize(options)
         let snapshot = snapshot()
         if let volume = snapshot.volumes[name] { return (volume, false) }
         if snapshot.volumes.keys.contains(where: { $0.lowercased() == name.lowercased() }) {
             throw conflict("volume name differs only by case")
         }
         let directory = directory + "/volumes/" + name
-        let mountpoint = directory + "/_data"
+        let mountpoint = directory + (size == nil ? "/_data" : "/data.ext4")
         var info = stat()
         guard lstat(directory, &info) != 0, errno == ENOENT else {
             throw conflict("untracked volume directory exists: \(name)")
@@ -25,12 +25,27 @@ extension Store {
         try FileManager.default.createDirectory(
             atPath: directory, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
         do {
-            try FileManager.default.createDirectory(
-                atPath: mountpoint, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o755])
+            if let size {
+                let fd = open(mountpoint, O_CREAT | O_EXCL | O_WRONLY | O_NOFOLLOW | O_CLOEXEC, 0o600)
+                guard fd >= 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
+                close(fd)
+                let formatter = try EXT4.Formatter(
+                    FilePath(mountpoint), minDiskSize: size,
+                    journal: .init(size: 4 * 1024 * 1024, defaultMode: .ordered))
+                // Database initializers require an empty data directory.
+                try formatter.unlink(path: FilePath("/lost+found"))
+                try formatter.close()
+                let handle = try FileHandle(forWritingTo: URL(fileURLWithPath: mountpoint))
+                defer { try? handle.close() }
+                try handle.synchronize()
+            } else {
+                try FileManager.default.createDirectory(
+                    atPath: mountpoint, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o755])
+            }
             let volume: JSON = [
                 "Name": .string(name), "Driver": "local", "Mountpoint": .string(mountpoint),
                 "CreatedAt": .string(nowString()), "Scope": "local", "Labels": labels.isEmpty ? [:] : labels,
-                "Options": [:],
+                "Options": options.isEmpty ? [:] : options,
             ]
             try update { $0.volumes[name] = volume }
             return (volume, true)
@@ -94,6 +109,7 @@ extension Store {
                 }
                 var source = mount["Source"].string
                 var name = ""
+                var filesystem: String?
                 let type = mount["Type"].string
                 let anonymous = type == "volume" && source.isEmpty
                 switch type {
@@ -103,13 +119,26 @@ extension Store {
                     }
                     source = URL(fileURLWithPath: source).resolvingSymlinksInPath().path
                 case "volume":
-                    let (volume, isNew) = try createVolume(name: source)
+                    let (volume, isNew) = try createVolume(
+                        name: source, options: anonymous ? ["type": "ext4"] : [:])
                     name = volume["Name"].string
                     source = volume["Mountpoint"].string
                     if isNew { created.append(name) }
+                    filesystem = volume["Options"]["type"].string == "ext4" ? "ext4" : nil
                     var info = stat()
-                    guard lstat(source, &info) == 0, info.st_mode & S_IFMT == S_IFDIR else {
-                        throw conflict("volume directory missing or replaced: \(name)")
+                    guard lstat(source, &info) == 0,
+                        info.st_mode & S_IFMT == (filesystem == nil ? S_IFDIR : S_IFREG)
+                    else {
+                        throw conflict("volume backing missing or replaced: \(name)")
+                    }
+                    if filesystem != nil {
+                        guard info.st_uid == getuid(), info.st_nlink == 1,
+                            !resolved.contains(where: { $0.name == name }),
+                            !snapshot().containers.values.contains(where: { $0.mounts.contains { $0.name == name } })
+                        else {
+                            throw conflict(
+                                "ext4 volume requires one container reference, including stopped containers: \(name)")
+                        }
                     }
                 default: throw unsupported("mount type \(type)")
                 }
@@ -119,7 +148,7 @@ extension Store {
                 resolved.append(
                     ResolvedMount(
                         type: type, name: name, source: source, destination: target, rw: !mount["ReadOnly"].bool,
-                        anonymous: anonymous))
+                        anonymous: anonymous, filesystem: filesystem))
             }
             return (resolved, created)
         } catch {
@@ -127,4 +156,30 @@ extension Store {
             throw error
         }
     }
+}
+
+/// Bounds formatter work and disk capacity before creating any resources.
+func linuxVolumeSize(_ options: JSON) throws -> UInt64? {
+    guard !options.isEmpty else { return nil }
+    guard case .object = options, options.object.keys.allSatisfy({ ["type", "size"].contains($0) }),
+        options["type"] == "ext4"
+    else { throw unsupported("volume options; supported: type=ext4 and optional size") }
+    guard options["size"] != .null else { return 1024 * 1024 * 1024 }
+    guard case .string(let value) = options["size"], !value.isEmpty else {
+        throw invalid("volume size must be a string")
+    }
+    var digits = value.lowercased()
+    var multiplier: UInt64 = 1
+    if let suffix = digits.last, let shift = ["k": 10, "m": 20, "g": 30][String(suffix)] {
+        multiplier <<= shift
+        digits.removeLast()
+    }
+    guard !digits.isEmpty, digits.utf8.allSatisfy({ (48...57).contains($0) }), let number = UInt64(digits) else {
+        throw invalid("volume size must be bytes or an integer with K, M or G suffix")
+    }
+    let (bytes, overflow) = number.multipliedReportingOverflow(by: multiplier)
+    guard !overflow, (64 * 1024 * 1024...64 * 1024 * 1024 * 1024).contains(bytes), bytes % 4096 == 0 else {
+        throw invalid("ext4 volume size must be 64 MiB–64 GiB and aligned to 4096 bytes")
+    }
+    return bytes
 }

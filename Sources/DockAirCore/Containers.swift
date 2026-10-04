@@ -107,7 +107,7 @@ extension Gateway {
         }
         var warnings: [String] = []
         if mounts.contains(where: { $0.type == "volume" }) {
-            warnings.append("DockAir volumes use host directory shares; image content is not copied into new volumes.")
+            warnings.append("Image content is not copied into new DockAir volumes.")
         }
         var eventLabels = config["Labels"]
         eventLabels["name"] = .string(record.name)

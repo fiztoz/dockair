@@ -139,6 +139,24 @@ func nativeInteractiveDockerCLI() async throws {
             execution.send(b'exit 17\n')
             execution.wait(17)
             assert docker(['exec', '-i', prefix+'-exec', 'sh', '-c', 'cat; exit 7'], data=payload, code=7) == payload
+            print('Checking burst exec output with a paused receiver', flush=True)
+            burst = subprocess.Popen(['docker', 'exec', prefix+'-exec', 'head', '-c', '8388608', '/dev/zero'], stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+            try:
+                time.sleep(.25)
+                stdout, stderr = burst.communicate(timeout=30)
+                assert burst.returncode == 0 and stdout == bytes(8388608), (burst.returncode, len(stdout), stderr)
+            finally:
+                if burst.poll() is None:
+                    burst.kill()
+                    burst.wait(timeout=5)
+            print('Checking detached exec keeps draining output', flush=True)
+            detached = Terminal(['exec', '-it', prefix+'-exec', 'sh', '-c', 'printf "exec-detach-ready\\n"; sleep .5; head -c 1048576 /dev/zero; printf done > /tmp/exec-detached'])
+            detached.expect(b'exec-detach-ready\r\n')
+            detached.send(b'\x10\x11')
+            # Docker 29.8.2 also returns 1 for a locally escaped exec.
+            # The marker proves that the guest command survives and drains.
+            detached.wait((0, 1))
+            assert docker(['exec', prefix+'-exec', 'sh', '-c', 'for i in $(seq 1 100); do [ -f /tmp/exec-detached ] && { cat /tmp/exec-detached; exit; }; sleep .05; done; exit 1']) == b'done'
             assert docker(['inspect', '-f', '{{.State.Running}}', prefix+'-exec']).strip() == b'true'
             print('native-terminal-ok', flush=True)
         finally:

@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 import Testing
 
@@ -20,7 +21,20 @@ func nativeDevContainersCLI() async throws {
     try await nativeClientWorkflow(kind: "devcontainers", script: "verify.mjs", marker: "devcontainers-native-ok")
 }
 
-private func nativeClientWorkflow(kind: String, script: String, marker: String) async throws {
+@Test(
+    .enabled(
+        if: ProcessInfo.processInfo.environment["DOCKAIR_TEST_RUNTIME"] != nil
+            && ProcessInfo.processInfo.environment["DOCKAIR_TEST_DEVCONTAINERS"] == "1"
+            && ProcessInfo.processInfo.environment["DOCKAIR_TEST_BUILD"] == "1"))
+func nativeDevContainersBuild() async throws {
+    try await nativeClientWorkflow(
+        kind: "devcontainers", script: "verify-build.mjs", marker: "devcontainers-build-ok",
+        configuration: "build/.devcontainer")
+}
+
+private func nativeClientWorkflow(
+    kind: String, script: String, marker: String, configuration: String = ".devcontainer"
+) async throws {
     let directory = try temporaryDirectory()
     defer { try? FileManager.default.removeItem(atPath: directory) }
     let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
@@ -40,20 +54,43 @@ private func nativeClientWorkflow(kind: String, script: String, marker: String) 
     }
     environment["DOCKER_HOST"] = "unix://" + server.socket
     environment["DOCKER_CONFIG"] = directory + "/docker-config"
+    if kind == "devcontainers" && script == "verify-build.mjs" {
+        environment["DOCKER_BUILDKIT"] = "1"
+    }
     environment["TESTCONTAINERS_HOST_OVERRIDE"] = "127.0.0.1"
     environment["TESTCONTAINERS_RYUK_RECONNECTION_TIMEOUT"] = "2s"
     try privateDirectory(environment["DOCKER_CONFIG"]!)
+    if let buildx = try? executablePath("docker-buildx") {
+        let plugins = environment["DOCKER_CONFIG"]! + "/cli-plugins"
+        try privateDirectory(plugins)
+        try FileManager.default.createSymbolicLink(atPath: plugins + "/docker-buildx", withDestinationPath: buildx)
+    }
+    let workspace = directory + "/dockair-workspace"
+    let buildRepository =
+        "vsc-dockair-workspace-"
+        + SHA256.hash(data: Data(workspace.utf8)).map { String(format: "%02x", $0) }.joined()
+    let buildsImage = kind == "devcontainers" && script == "verify-build.mjs"
     func cleanup() async {
         await server.stop()
         for record in store.snapshot().containers.values { try? await runtime.delete(record.runtimeName, force: true) }
         for network in store.snapshot().networks.values { try? await runtime.deleteNetwork(network["Name"].string) }
+        if buildsImage, let images = try? await runtime.images() {
+            for image in images {
+                let reference = image["configuration"]["name"].string
+                if imageRepository(reference).hasSuffix("/" + buildRepository)
+                    || imageRepository(reference) == buildRepository
+                {
+                    try? await runtime.deleteImage(reference)
+                }
+            }
+        }
     }
     do {
         var argument = "dockair-modules-" + newID().prefix(10)
         if kind == "devcontainers" {
-            argument = directory + "/dockair-workspace"
+            argument = workspace
             try privateDirectory(argument)
-            try FileManager.default.copyItem(atPath: example + "/.devcontainer", toPath: argument + "/.devcontainer")
+            try FileManager.default.copyItem(atPath: example + "/" + configuration, toPath: argument + "/.devcontainer")
         }
         let result = try await ProcessRunner(binary: try executablePath("node"), environment: environment).run(
             [example + "/" + script, String(argument)], timeout: .seconds(300))

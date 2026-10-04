@@ -2,7 +2,7 @@
 
 A working Docker Engine API gateway for **Apple Container 1.3.x** on Apple Silicon. DockAir exposes a private Unix socket, translates supported Docker operations through Apple’s public Swift/XPC clients, and brokers named volumes as shared host directories.
 
-This repository started as [research](docs/README.md). Version **0.16.0** adds Buildx's Docker driver on the ordinary Docker socket, with context/secret sessions, automatic image loading and inspectable build IDs. PostgreSQL/Redis Testcontainers recipes, an image-based Dev Containers CLI workflow, Ryuk cleanup, automatic ports, multiple networks with scoped DNS, supervision and terminal recovery remain available. The research's full Docker/Compose/Buildx parity, GPU proxy, guest filesystem agent and memory ballooning remain roadmap items. The [compatibility contract](docs/COMPATIBILITY.md) is the source of truth for shipped behavior.
+This repository started as [research](docs/README.md). Version **0.18.0** verifies Dev Containers Dockerfile builds and local Features, with repeatable native scenarios and a manual VS Code probe. Journaled Linux ext4 volumes let PostgreSQL/Redis Testcontainers modules use their default data paths. Buildx's Docker driver, Ryuk cleanup, automatic ports, multiple networks with scoped DNS, supervision and terminal recovery remain available. The research's full Docker/Compose/Buildx parity, GPU proxy, guest filesystem agent and memory ballooning remain roadmap items. The [compatibility contract](docs/COMPATIBILITY.md) is the source of truth for shipped behavior.
 
 ## Quick start
 
@@ -158,7 +158,18 @@ docker rm -f writer reader
 docker volume rm shared
 ```
 
-Volumes live in `~/.dockair/volumes/NAME/_data`. They can be attached to multiple VMs; removal is refused while a managed container references them, including stopped containers. New volumes are empty: Docker's image-to-volume copy-up is not implemented. Host filesystem permissions, case sensitivity and database behavior need workload-specific validation.
+Named volumes created without options live in `~/.dockair/volumes/NAME/_data` and can be attached to multiple VMs. They use host filesystem permissions and cannot provide arbitrary guest ownership changes. New anonymous volumes, including image-declared volumes, use sparse journaled ext4 disks with Linux `chown`/`chmod` semantics. Existing volumes retain their backing.
+
+For persistent database storage, opt in when creating a named volume:
+
+```sh
+docker volume create --opt type=ext4 --opt size=4G postgres-data
+docker run -d --name postgres --memory 512m --cpus 1 \
+  -e POSTGRES_PASSWORD=local-dev -v postgres-data:/var/lib/postgresql/data \
+  postgres:17.6-alpine
+```
+
+An ext4 volume permits one container reference, including a stopped container. Remove that container before reusing the disk in another VM. Volume removal is refused while any managed container references it. New volumes are empty; image-to-volume copy-up is not implemented. See [Linux volume sizing, persistence and limits](docs/LINUX_VOLUMES.md).
 
 ## Copying files
 
@@ -227,7 +238,7 @@ Containers created with `--rm` are removed after exit and native VM teardown, al
 
 Node.js Testcontainers **12.1.0** has native coverage for a `GenericContainer` HTTP service with explicit and automatic TCP/UDP host ports, concurrent services, environment/resource settings, exec streams/exit codes, file injection before startup, running-container copies and explicit stop/removal. Ryuk **0.14.0** also has native coverage for cleanup after client exit or SIGKILL. Select DockAir with `dockair env`, set `TESTCONTAINERS_HOST_OVERRIDE=127.0.0.1`, and leave `TESTCONTAINERS_RYUK_DISABLED` and `TESTCONTAINERS_RYUK_PRIVILEGED` unset. Use `.withExposedPorts(8080)` for an automatically assigned host port. The gateway must remain available while Ryuk cleans up.
 
-PostgreSQL and Redis modules **12.1.0** have verified recipes with guest-local data paths. Their default data paths require ownership changes that fail on host-backed volumes. Dev Containers CLI **0.89.0** has separate coverage for image-based startup, workspace sharing, lifecycle commands, environment, exec and restart. See the [Testcontainers matrix and database settings](docs/TESTCONTAINERS.md) and [Dev Containers setup and limits](docs/DEVCONTAINERS.md).
+PostgreSQL and Redis modules **12.1.0** use their default data paths on new anonymous ext4 volumes. Dev Containers CLI **0.89.0** covers image-based startup and Dockerfile builds with a local Feature, build targets/arguments, workspace sharing, lifecycle commands, environment, exec and restart. VS Code **1.140.0** with Dev Containers **0.469.0** has terminal, repeated editor-save and window-reload coverage. One patched 2 GiB run passed all five file-delivery checks, but longer and 512 MiB replays reproduced pending saves after gateway restart. IDE recovery remains uncertified; the helper now also requires manual editor-ready observations. See the [Testcontainers matrix and database settings](docs/TESTCONTAINERS.md) and [Dev Containers setup and limits](docs/DEVCONTAINERS.md).
 
 ## Development and verification
 
@@ -258,7 +269,7 @@ Default tests use a fixture runtime and exercise the real Docker CLI when instal
 
 ## Next milestones
 
-1. Linux volume ownership semantics for default database images; broader Dev Containers builds, Features and IDE verification.
+1. Resolve the remaining IDE pending-save/reconnect failure, then complete the stricter soak and low-memory recovery checks; broaden Dev Containers templates, registry Features, UID updates and editor forwarding.
 2. Broader Buildx image-store integration, including local base images and legacy builder-v2 REST clients.
 3. Network connect/disconnect when Apple exposes a supported attachment-update API.
 4. Optional host inference integration, filesystem notifications and measured VM resource management.
