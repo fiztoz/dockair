@@ -32,6 +32,27 @@ func nativeDevContainersBuild() async throws {
         configuration: "build/.devcontainer")
 }
 
+@Test(
+    .enabled(
+        if: ProcessInfo.processInfo.environment["DOCKAIR_TEST_RUNTIME"] != nil
+            && ProcessInfo.processInfo.environment["DOCKAIR_TEST_DEVCONTAINERS"] == "1"
+            && ProcessInfo.processInfo.environment["DOCKAIR_TEST_BUILD"] == "1"))
+func nativeDevContainersRegistry() async throws {
+    try await nativeClientWorkflow(
+        kind: "devcontainers", script: "verify-registry.mjs", marker: "devcontainers-registry-ok")
+}
+
+@Test(
+    .enabled(
+        if: ProcessInfo.processInfo.environment["DOCKAIR_TEST_RUNTIME"] != nil
+            && ProcessInfo.processInfo.environment["DOCKAIR_TEST_DEVCONTAINERS"] == "1"
+            && ProcessInfo.processInfo.environment["DOCKAIR_TEST_BUILD"] == "1"))
+func nativeDevContainersUIDImageStore() async throws {
+    try await nativeClientWorkflow(
+        kind: "devcontainers", script: "verify-uid.mjs", marker: "devcontainers-uid-control-ok",
+        configuration: "build/.devcontainer")
+}
+
 private func nativeClientWorkflow(
     kind: String, script: String, marker: String, configuration: String = ".devcontainer"
 ) async throws {
@@ -54,7 +75,7 @@ private func nativeClientWorkflow(
     }
     environment["DOCKER_HOST"] = "unix://" + server.socket
     environment["DOCKER_CONFIG"] = directory + "/docker-config"
-    if kind == "devcontainers" && script == "verify-build.mjs" {
+    if kind == "devcontainers" && ["verify-build.mjs", "verify-registry.mjs", "verify-uid.mjs"].contains(script) {
         environment["DOCKER_BUILDKIT"] = "1"
     }
     environment["TESTCONTAINERS_HOST_OVERRIDE"] = "127.0.0.1"
@@ -69,7 +90,8 @@ private func nativeClientWorkflow(
     let buildRepository =
         "vsc-dockair-workspace-"
         + SHA256.hash(data: Data(workspace.utf8)).map { String(format: "%02x", $0) }.joined()
-    let buildsImage = kind == "devcontainers" && script == "verify-build.mjs"
+    let buildsImage =
+        kind == "devcontainers" && ["verify-build.mjs", "verify-registry.mjs", "verify-uid.mjs"].contains(script)
     func cleanup() async {
         await server.stop()
         for record in store.snapshot().containers.values { try? await runtime.delete(record.runtimeName, force: true) }
@@ -77,9 +99,8 @@ private func nativeClientWorkflow(
         if buildsImage, let images = try? await runtime.images() {
             for image in images {
                 let reference = image["configuration"]["name"].string
-                if imageRepository(reference).hasSuffix("/" + buildRepository)
-                    || imageRepository(reference) == buildRepository
-                {
+                let repository = imageRepository(reference).split(separator: "/").last.map(String.init) ?? ""
+                if repository == buildRepository || repository.hasPrefix(buildRepository + "-") {
                     try? await runtime.deleteImage(reference)
                 }
             }
@@ -97,6 +118,7 @@ private func nativeClientWorkflow(
         let output = String(decoding: result.stdout + result.stderr, as: UTF8.self)
         try #require(result.code == 0, "\(output)")
         try #require(output.contains(marker))
+        if ["verify-registry.mjs", "verify-uid.mjs"].contains(script) { print(output) }
         let deadline = ContinuousClock.now.advanced(by: .seconds(30))
         while ContinuousClock.now < deadline && !store.snapshot().containers.isEmpty {
             try await Task.sleep(for: .milliseconds(100))

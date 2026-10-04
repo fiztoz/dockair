@@ -16,8 +16,8 @@ const code = "/Applications/Visual Studio Code.app/Contents/Resources/app/bin/co
 const mode = process.argv[2];
 const stages = ["initial", "repeat", "reload", "reconnect", "settled"];
 const terminalProof = "feature-option-ok|aarch64|ide-terminal-ok\n";
-assert.ok(["prepare", "checkpoint", "restart-gateway", "check", "editor-failed", "soak-next", "soak-save", "soak-restart", "soak-check", "cleanup"].includes(mode),
-  "usage: verify-ide.mjs prepare | checkpoint SESSION --editor-ready | restart-gateway SESSION | check SESSION --editor-ready | editor-failed SESSION | soak-next SESSION | soak-save SESSION --editor-ready | soak-restart SESSION | soak-check SESSION --editor-ready | cleanup SESSION");
+assert.ok(["prepare", "checkpoint", "restart-gateway", "check", "editor-failed", "soak-next", "soak-save", "soak-restart", "soak-check", "forward-check", "cleanup"].includes(mode),
+  "usage: verify-ide.mjs prepare | checkpoint SESSION --editor-ready | restart-gateway SESSION | check SESSION --editor-ready | editor-failed SESSION | soak-next SESSION | soak-save SESSION --editor-ready | soak-restart SESSION | soak-check SESSION --editor-ready | forward-check SESSION LOCAL_PORT --editor-forwarded | cleanup SESSION");
 const options = { timeout: 180_000, maxBuffer: 8 * 1024 * 1024 };
 const quote = value => "'" + value.replaceAll("'", "'\\''") + "'";
 const hostEnvironment = Object.fromEntries(Object.entries(process.env).filter(([key]) =>
@@ -50,6 +50,11 @@ if (mode === "prepare") {
   await cp(join(example, "build/.devcontainer"), join(session.workspace, ".devcontainer"), { recursive: true });
   const configurationPath = join(session.workspace, ".devcontainer/devcontainer.json");
   const configuration = JSON.parse(await readFile(configurationPath, "utf8"));
+  if (process.env.DOCKAIR_IDE_FORWARD === "1") {
+    configuration.forwardPorts = [8123];
+    configuration.portsAttributes = { "8123": { label: "DockAir forwarding proof", onAutoForward: "silent" } };
+    session.forwarding = { guestPort: 8123, body: "ide-forward-ok:" + randomBytes(16).toString("hex") + "\n" };
+  }
   // Client restart is a recovery control; it must not stop the guest.
   configuration.shutdownAction = "none";
   session.shutdownAction = configuration.shutdownAction;
@@ -95,6 +100,14 @@ if (mode === "prepare") {
     session.nativeStartedAt = details.State.StartedAt;
     session.image = details.Config.Image;
     assert.ok(session.image.startsWith(session.imagePrefix));
+    if (session.forwarding) {
+      await execute(docker, ["exec", session.containerID, "apk", "add", "--no-cache", "busybox-extras"], { ...options, env: environment });
+      await execute(docker, ["exec", session.containerID, "sh", "-c",
+        "mkdir -p /tmp/dockair-forward-proof && printf '%s' " + quote(session.forwarding.body)
+          + " > /tmp/dockair-forward-proof/index.html && httpd -p 127.0.0.1:8123 -h /tmp/dockair-forward-proof"],
+        { ...options, env: environment });
+      assert.deepEqual(details.NetworkSettings.Ports, {});
+    }
     session.codeArgs = ["--force-renderer-accessibility", "--user-data-dir", session.codeData, "--extensions-dir", session.codeExtensions,
       "--new-window", session.workspace];
     await writeFile(manifest, JSON.stringify(session, null, 2));
@@ -150,7 +163,33 @@ if (mode === "prepare") {
     await execute(dockair, ["start", "--data-dir", session.dataDir, "--socket", session.socket], { ...options, env: hostEnvironment });
     return new Date().toISOString();
   };
-  if (mode === "editor-failed") {
+  if (mode === "forward-check") {
+    assert.ok(session.forwarding, "prepare with DOCKAIR_IDE_FORWARD=1");
+    assert.equal(process.argv[5], "--editor-forwarded", "confirm the Ports view shows guest port 8123 forwarded to this local port");
+    const port = Number(process.argv[4]);
+    assert.ok(Number.isInteger(port) && port >= 1024 && port <= 65535, "supply the localhost port observed in Code's Ports view");
+    try {
+      const [details] = JSON.parse(await docker(["inspect", session.containerID]));
+      assert.equal(details.Config.Labels["devcontainer.local_folder"], session.workspace);
+      assert.equal(details.State.Running, true);
+      assert.equal(details.State.StartedAt, session.nativeStartedAt);
+      assert.deepEqual(details.NetworkSettings.Ports, {}, "this check must use the editor tunnel without Docker published ports");
+      assert.equal(await docker(["exec", session.containerID, "wget", "-qO-", "http://127.0.0.1:8123/"]), session.forwarding.body);
+      const response = await fetch("http://127.0.0.1:" + port + "/", { signal: AbortSignal.timeout(10_000), redirect: "error" });
+      assert.equal(response.status, 200);
+      assert.equal(await response.text(), session.forwarding.body);
+      session.forwarding.verifiedAt = new Date().toISOString();
+      session.forwarding.localPort = port;
+      delete session.forwarding.lastFailure;
+      await saveSession();
+      console.log("devcontainers-editor-forward-ok: guest loopback HTTP through Code's observed localhost tunnel; unchanged guest and no published ports");
+    } catch (error) {
+      delete session.forwarding.verifiedAt;
+      session.forwarding.lastFailure = { at: new Date().toISOString(), message: error.message };
+      await saveSession();
+      throw error;
+    }
+  } else if (mode === "editor-failed") {
     delete session.verified;
     delete session.verifiedAt;
     if (session.soak) delete session.soak.verifiedAt;
