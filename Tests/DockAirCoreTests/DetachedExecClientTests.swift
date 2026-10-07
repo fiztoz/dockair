@@ -4,7 +4,7 @@ import Testing
 @testable import DockAirCore
 
 /// Real Docker CLI and HTTP framing, with a fixture runtime (no native VM).
-@Test(.enabled(if: (try? executablePath("bun")) != nil && (try? executablePath("docker")) != nil))
+@Test(.enabled(if: (try? executablePath("node")) != nil && (try? executablePath("docker")) != nil))
 func detachedExecDockerClient() async throws {
     let directory = try temporaryDirectory()
     defer { try? FileManager.default.removeItem(atPath: directory) }
@@ -25,9 +25,9 @@ func detachedExecDockerClient() async throws {
     let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
         .deletingLastPathComponent().path
     do {
-        let result = try await ProcessRunner(binary: executablePath("bun"), environment: environment).run(
+        let result = try await ProcessRunner(binary: executablePath("node"), environment: environment).run(
             [
-                root + "/scripts/tests/fixtures/detached-exec-client.ts", server.socket, "detached-client",
+                root + "/scripts/tests/fixtures/detached-exec-client.mjs", server.socket, "detached-client",
                 try executablePath("docker"),
             ], timeout: .seconds(15))
         #expect(result.code == 0, "\(String(decoding: result.stderr, as: UTF8.self))")

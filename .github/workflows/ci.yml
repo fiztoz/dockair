@@ -14,13 +14,10 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
-          node-version: '22'
-      - uses: oven-sh/setup-bun@v2
-        with:
-          bun-version: '1.4.2'
+          node-version-file: '.nvmrc'
       - name: Swift toolchain
         run: xcrun swift --version
-      - name: Formatting, Swift and offline Bun tests
+      - name: Formatting, Swift and offline Node.js tests
         run: make check
       - name: Build macOS Apple Silicon binary
         run: make build

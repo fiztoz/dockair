@@ -250,10 +250,10 @@ Follow-up checks separated covered-window timer delays from a guest I/O deadlock
 
 ## Development and verification
 
-The combined gate uses **TypeScript with Bun 1.4.2** for offline client and evidence-verifier regressions. Node.js 22 or newer is retained as the subprocess runtime for the existing production Docker helpers these tests exercise. No npm install, editor or native VM is required. `make test` invokes the Swift suite; its optional real-client checks use installed CLIs. `make test-scripts` runs the TypeScript/Bun suite.
+All Node-side scripts and tests use **JavaScript on Node.js 26**; there is no TypeScript or Bun requirement. The offline regressions use Node's built-in `node:test` runner and the same Node executable for helper subprocesses. `.nvmrc` selects Node 26 locally (`nvm use`) and in CI. No npm install, editor or native VM is required for the offline suite. `make test` invokes the Swift suite; its optional real-client checks use installed CLIs. `make test-scripts` runs only the JavaScript tests.
 
 ```sh
-make check          # Swift formatting/tests and offline TypeScript/Bun tests
+make check          # Swift formatting/tests and offline JavaScript/Node 26 tests
 make build          # bin/dockair
 
 # Real Docker CLI / Apple microVM tests (the Apple service must be running):

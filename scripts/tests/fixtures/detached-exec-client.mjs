@@ -2,26 +2,21 @@
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import { request } from "node:http";
-import type { IncomingHttpHeaders } from "node:http";
+import { setTimeout as delay } from "node:timers/promises";
 import { promisify } from "node:util";
 
 const [socket, container, docker] = process.argv.slice(2);
 assert.ok(socket && container && docker, "expected socket, fixture container and Docker executable");
 const execute = promisify(execFile);
 
-interface Reply {
-  status: number;
-  headers: IncomingHttpHeaders;
-  body: string;
-}
-function call(method: string, path: string, value?: Record<string, unknown>): Promise<Reply> {
+function call(method, path, value) {
   return new Promise((resolve, reject) => {
     const body = value === undefined ? "" : JSON.stringify(value);
     const req = request({
       socketPath: socket, method, path,
       headers: { "Content-Type": "application/json", "Content-Length": Buffer.byteLength(body) },
     }, response => {
-      const chunks: Buffer[] = [];
+      const chunks = [];
       response.on("data", chunk => chunks.push(Buffer.from(chunk)));
       response.on("error", reject);
       response.on("end", () => resolve({
@@ -39,7 +34,7 @@ const created = await call("POST", `/containers/${container}/exec`, {
   Cmd: ["fixture-detached-http"], AttachStdout: true, AttachStderr: true,
 });
 assert.equal(created.status, 201, created.body);
-const id: string = JSON.parse(created.body).Id;
+const id = JSON.parse(created.body).Id;
 assert.ok(id);
 const started = await call("POST", `/exec/${id}/start`, { Detach: true, Tty: false });
 assert.equal(started.status, 200, started.body);
@@ -59,7 +54,7 @@ while (performance.now() < until) {
     completed = true;
     break;
   }
-  await Bun.sleep(20);
+  await delay(20);
 }
 assert.ok(completed, "fixture exec must complete without an attached output consumer");
 const result = await execute(docker, ["--host", "unix://" + socket, "exec", "--detach", container, "fixture-detached-cli"], {

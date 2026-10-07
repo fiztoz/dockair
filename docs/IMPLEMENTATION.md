@@ -165,7 +165,7 @@ The adapter pins and corrects four upstream 1.3.1 behaviors: the package's vmini
 
 ## Build and CI
 
-`make check` runs TypeScript/Bun offline regressions plus Swift formatting and tests using the installed full Xcode. CI pins Bun 1.4.2 and retains Node 22 for the production helper subprocesses; tests do not substitute Bun for those Node entry points. `make test-scripts` runs only the Bun suite and `make test` invokes only the Swift suite. It does not change global xcode-select settings. `make build` produces the release binary in bin/dockair. The CI job uses GitHub's [macOS 26 runner](https://github.com/actions/runner-images), which can run the contract suite; native virtualization tests remain an explicit local check.
+`make check` runs JavaScript offline regressions plus Swift formatting and tests using the installed full Xcode. `.nvmrc` selects Node.js 26 for local development and CI; `node:test` and all helper subprocesses use that runtime. There is no TypeScript or Bun dependency. `make test-scripts` runs only the JavaScript suite and `make test` invokes only the Swift suite. It does not change global xcode-select settings. `make build` produces the release binary in bin/dockair. The CI job uses GitHub's [macOS 26 runner](https://github.com/actions/runner-images), which can run the contract suite; native virtualization tests remain an explicit local check.
 
 ## Client workflow verification
 

@@ -4,50 +4,22 @@ import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
-import { node, test, type TestContext } from "./test-harness.ts";
+import { node, test } from "./test-harness.mjs";
 
 const execute = promisify(execFile);
 const verifier = fileURLToPath(new URL("../../examples/devcontainers/verify-ide-api.mjs", import.meta.url));
 const epoch = Date.parse("2026-10-07T00:00:00.000Z");
-const at = (ms: number): string => new Date(epoch + ms).toISOString();
+const at = ms => new Date(epoch + ms).toISOString();
 const run = "synthetic-api-run";
-type EvidenceEntry = {
-  at: string;
-  run: string;
-  event: string;
-  kind?: string;
-  round?: number;
-  elapsedMs?: number;
-  [key: string]: unknown;
-};
-type ReconnectCheck = {
-  apiRun: string;
-  saveRound: number;
-  execOnce: boolean;
-  startedAt: string;
-  inspectionStartedAt: string;
-  gatewayReadyAt: string;
-  completedAt: string;
-};
-type EvidenceData = { entries: EvidenceEntry[]; reconnectChecks: ReconnectCheck[] };
-type Session = {
-  directory: string;
-  workspace: string;
-  dockerWrapper: string;
-  remoteWorkspace: string;
-  containerID: string;
-  nativeStartedAt: string;
-  reconnectChecks: ReconnectCheck[];
-};
 
 // Producer-shaped fifteen-minute evidence. Docker is explicitly fake; the real
 // verifier still reads the JSONL, manifest and host files and invokes its client.
-function evidence(): EvidenceData {
-  const entries: EvidenceEntry[] = [];
-  const add = (ms: number, event: string, fields: Record<string, unknown> = {}): void => {
+function evidence() {
+  const entries = [];
+  const add = (ms, event, fields = {}) => {
     entries.push({ at: at(ms), run, event, ...fields });
   };
-  const operation = (ms: number, kind: string, round: number, elapsedMs = 1): number => {
+  const operation = (ms, kind, round, elapsedMs = 1) => {
     add(ms, "start", { kind, round });
     add(ms + elapsedMs, "end", { kind, round, elapsedMs });
     return ms + elapsedMs;
@@ -78,7 +50,7 @@ function evidence(): EvidenceData {
   return { entries, reconnectChecks };
 }
 
-async function fixture(t: TestContext, mutate: (data: EvidenceData, session: Session) => void = () => {}) {
+async function fixture(t, mutate = () => {}) {
   const directory = await mkdtemp("/private/tmp/dockair-ide-evidence-");
   t.after(() => rm(directory, { recursive: true, force: true }));
   const workspace = join(directory, "dockair-workspace");
@@ -129,7 +101,7 @@ test("complete synthetic recovery trace passes without setting manual editor fla
   assert.equal(session.editorReady, undefined);
 });
 
-const invalid: Array<[string, (data: EvidenceData) => void]> = [
+const invalid = [
   ["missing operation starts", data => { data.entries = data.entries.filter(e => e.event !== "start"); }],
   ["unmatched operation start", data => { data.entries = data.entries.filter(e => !(e.event === "end" && e.kind === "fs.writeFile" && e.round === 1)); }],
   ["duplicate operation ends", data => { const index = data.entries.findIndex(e => e.event === "end"); data.entries.splice(index, 0, { ...data.entries[index] }); }],

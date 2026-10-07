@@ -3,7 +3,7 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "test": "bun test ../../scripts/tests"
+    "test": "node --test ../../scripts/tests/*.test.mjs"
   },
   "dependencies": {
     "@devcontainers/cli": "0.89.0"

@@ -1,6 +1,20 @@
 # Swift verification record
 
+## JavaScript / Node.js 26 standardization (2026-10-07)
+
+The user superseded the earlier TypeScript/Bun requirement: use Node.js 26 and choose one scripting language throughout. DockAir now uses **JavaScript** for all Node-side scripts and tests, keeping the existing `.mjs` tools and VS Code `.js` extension. All five TypeScript test/helper files have been converted to `.mjs`; there are no remaining repository-owned TypeScript source files. Swift production code and Swift Testing remain unchanged apart from launching the detached-exec client fixture with Node instead of Bun.
+
+- `.nvmrc` selects **26**, and CI reads that file instead of installing Node 22 plus Bun. `make test-scripts` and the Dev Containers package's `npm test` use `node --test`. No npm dependencies were added.
+- The shared test helper uses native Node test/after hooks with the existing 15-second per-test bound and LIFO resource cleanup. Helper subprocesses use `process.execPath`; no separate runtime resolver or Bun APIs remain.
+- `make check` passed on **Node v26.2.0**: **39 JavaScript tests** (15.259 s), strict Swift formatting, **156 enabled Swift tests / 181 total / 25 native skips** (2.044 s, excluding compilation). The real Docker CLI / fixture HTTP detached-exec check passed under Node.
+- `npm test --prefix examples/devcontainers` independently passed the same **39 tests**. All **23 repository-owned JavaScript files** passed `node --check`; the three regression suites retain their assertion lines and test declarations. No active Bun or obsolete TypeScript fixture references remain, and `git diff --check` passed.
+- Disposable negative checks verified that both deliberate test failure and test timeout return nonzero and still run all registered cleanup hooks in LIFO order.
+
+No native VM, long-run soak or remote CI run was performed for this runtime-only follow-up. Earlier verification entries below are historical; this section supersedes their runtime/setup instructions.
+
 ## Core-first continuation: detached exec and TypeScript/Bun tests (2026-10-07)
+
+**Historical results for `e4f532e`; the JavaScript/Node.js 26 section above supersedes the runtime configuration in this entry.**
 
 The recovery hardening below was committed as `cf014a9`. The user then deferred all-day/long-run testing until core features are near mature and selected TypeScript with Bun for test scripts. No long-run harness changes were integrated. The [next milestones](../README.md#next-milestones) now prioritize core compatibility and short deterministic checks.
 
