@@ -173,7 +173,7 @@ private func pruneLabelPopulation(_ f: PruneFixture) async throws -> [String: St
             cases.append(("?filters=" + (try pruneQuery(filter)), Data(), 400))
         }
         let unsupportedFilters: [JSON] = [
-            ["until": ["0"]], ["status": ["exited"]], ["label": ["team"], "unknown": ["x"]],
+            ["status": ["exited"]], ["label": ["team"], "unknown": ["x"]],
         ]
         for filter in unsupportedFilters {
             cases.append(("?filters=" + (try pruneQuery(filter)), Data(), 501))
@@ -185,6 +185,55 @@ private func pruneLabelPopulation(_ f: PruneFixture) async throws -> [String: St
             #expect(f.store.snapshot().containers[id] != nil)
             #expect(await f.runtime.deleteAttempts.isEmpty)
         }
+    }
+}
+
+@Test(arguments: ["946684800", "2000-01-01T00:00:00Z", "2000-01-01T07:00:00+07:00"])
+func containerPruneUntilIsInclusiveAndUsesCreationTime(cutoff: String) async throws {
+    try await withPruneFixture { f in
+        var ids: [String] = []
+        for (name, created, label) in [
+            ("until-before", "1999-12-31T23:59:59.999999999Z", "until"),
+            ("until-equal", "2000-01-01T00:00:00Z", "until"),
+            ("until-after", "2000-01-01T00:00:00.000000001Z", "until"),
+            ("until-invalid", "not-a-date", "until"),
+            ("until-other-label", "1999-12-31T23:59:59Z", "other"),
+        ] {
+            let id = try await f.create(name, labels: ["purpose": .string(label)])
+            try f.store.update {
+                $0.containers[id]?.created = created
+                $0.containers[id]?.finishedAt = "2099-01-01T00:00:00Z"
+            }
+            ids.append(id)
+        }
+        let response = try await f.prune(["until": [.string(cutoff)], "label": ["purpose=until"]])
+        #expect(try pruneDeleted(response) == Array(ids.prefix(2)).sorted())
+        #expect(Set(f.store.snapshot().containers.keys) == Set(ids.dropFirst(2)))
+        #expect(await f.runtime.deleteAttempts.count == 2)
+        // Unknown creation metadata is retained only while an age filter applies.
+        #expect(try pruneDeleted(try await f.prune(["label": ["purpose=until"]])) == [ids[2], ids[3]].sorted())
+        #expect(f.store.snapshot().containers.keys.sorted() == [ids[4]])
+        #expect(await f.runtime.forcedDeletes.isEmpty)
+    }
+}
+
+@Test func containerPruneUntilValidatesAllValuesBeforeDeletion() async throws {
+    try await withPruneFixture { f in
+        let id = try await f.create("until-invalid-query")
+        try f.store.update { $0.containers[id]?.created = "2000-01-01T00:00:00Z" }
+        let cases: [JSON] = [
+            ["until": []], ["until": [:]], ["until": ["1h": false]], ["until": [""]],
+            ["until": ["NaN"]], ["until": ["1h", "2h"]], ["until": ["2000-02-30Z"]],
+            ["until": ["1h", "bad"], "label": ["anything"]], ["until": "1h"], ["until": [1]],
+        ]
+        for filters in cases {
+            #expect((try await f.prune(filters)).status == 400)
+            #expect(f.store.snapshot().containers[id] != nil)
+            #expect(await f.runtime.deleteAttempts.isEmpty)
+        }
+        #expect((try await f.prune(["until": ["1h"], "status": ["exited"]])).status == 501)
+        #expect(await f.runtime.deleteAttempts.isEmpty)
+        #expect(try pruneDeleted(try await f.prune(["until": ["946684800": true, "bad": false]])) == [id])
     }
 }
 

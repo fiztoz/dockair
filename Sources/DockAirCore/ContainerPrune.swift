@@ -8,12 +8,13 @@ extension Gateway {
             (request.query["filters"]?.count ?? 0) <= 1
         else { throw invalid("container prune accepts one filters query and no body") }
         let filters: [String: [String]]
-        do { filters = try request.filters(["label", "label!"]) } catch let error as APIError {
+        do { filters = try request.filters(["label", "label!", "until"]) } catch let error as APIError {
             throw error
         } catch { throw invalid("invalid container prune filters JSON") }
-        for value in filters.values.flatMap({ $0 }) {
+        for value in (filters["label"] ?? []) + (filters["label!"] ?? []) {
             guard !value.isEmpty, !value.hasPrefix("=") else { throw invalid("label filter needs a nonempty key") }
         }
+        let cutoff = try pruneUntil(filters["until"])
 
         let candidates = store.snapshot().containers.values.sorted { $0.id < $1.id }
         let removal = try Request(method: "DELETE", uri: "/containers/prune")
@@ -21,6 +22,9 @@ extension Gateway {
         for candidate in candidates {
             try Task.checkCancellation()
             guard !closing else { throw APIError(503, "gateway is closing") }
+            if let cutoff {
+                guard let created = pruneCreationTime(candidate.created), created <= cutoff else { continue }
+            }
             guard matchesLabels(candidate.config["Labels"], filters["label"]),
                 filters["label!"] == nil || !matchesLabels(candidate.config["Labels"], filters["label!"])
             else { continue }
