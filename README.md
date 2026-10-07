@@ -116,6 +116,9 @@ docker run -d --name supervised --network none --restart on-failure:3 \
   alpine:3.22 sh -c 'touch /tmp/ready; exec sleep 300'
 docker inspect -f '{{.State.Health.Status}}' supervised
 docker ps --filter health=healthy
+# Change only the restart policy, without restarting/recreating the guest:
+docker update --restart=unless-stopped supervised
+docker inspect -f '{{json .HostConfig.RestartPolicy}}' supervised
 docker rm -f supervised
 
 # Two services using a shared volume and a service_healthy dependency:
@@ -125,6 +128,8 @@ docker compose -p dockair-demo -f examples/compose-dockair/compose.yaml down -v
 ```
 
 `no`, `on-failure[:max-retries]`, `always` and `unless-stopped` policies are supported. Manual stop or kill suppresses retries until an explicit start; `always` also resumes after the gateway restarts. Failed runs retry with increasing delays, capped at 60 seconds. Inspection reports restart state and count. `docker wait` waits through automatic retries for the final exit; foreground attachment follows a single run.
+
+`docker update --restart=…` changes the stored policy for an existing owned container. Running workloads keep their native run; later exits use the new policy. Already-pending retries are rechecked, but updating does not start a stopped container, rearm an exhausted retry or clear a manual stop. Retry counts and backoff are preserved. Only restart-policy updates are supported: CPU, memory and other resource changes return explicit errors, and mixed requests cannot partially change the policy. Containers created with `--rm` cannot acquire an automatic restart policy.
 
 Health checks support `CMD`, `CMD-SHELL`, intervals, timeouts, retry counts and startup grace. Exec startup has a separate 30-second budget; the configured health timeout begins when the command starts. Image `HEALTHCHECK` defaults are inherited; `--no-healthcheck` disables them. Health status changes appear in inspection, `docker ps` and live events. An unhealthy check does not itself restart the container. Health history is bounded and resets when the gateway reconnects.
 

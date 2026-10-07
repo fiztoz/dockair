@@ -1,5 +1,29 @@
 # Swift verification record
 
+## Existing-container restart-policy updates (2026-10-07)
+
+**Implemented:** `POST /containers/{ref}/update` / `docker update --restart=…`, limited to restart policy. The handler uses the existing mutation gate, policy validator and atomic Store, requires an owned native resource, and never calls a native start/stop/recreate/resource-update operation. Empty policy names mean no-op. Successful changes preserve run identity, manual-stop state, retry count and backoff; only an already-pending retry can be canceled/reassessed. The handler saves before changing scheduler state or emitting `update`. It also prevents a delayed first reconciliation from treating the explicit update as a startup restart, without consuming other containers' startup policies.
+
+The behavior was checked against [Moby 26.1.0 update handling](https://raw.githubusercontent.com/moby/moby/v26.1.0/daemon/update.go), [container configuration updates](https://raw.githubusercontent.com/moby/moby/v26.1.0/container/container_unix.go), and the [restart manager](https://raw.githubusercontent.com/moby/moby/v26.1.0/restartmanager/restartmanager.go). This is a policy-only subset, not a claim of complete Docker update/resource compatibility.
+
+### Short regression evidence
+
+- **16 new Swift test functions** (including parameterized matrices and one Node-driven real Docker CLI/HTTP case) cover canonical policy/inspection/persistence; names, IDs and versioned routes; no-ops; malformed/unsupported inputs; meaningful pointer zero/false fields; AutoRemove; missing/replaced ownership; failed-save atomicity and no success event; pending-retry cancellation; eligible deadline/backoff/count preservation; later observed exits and retry limits; manual stops; first-reconciliation isolation; and policy recovery from a copied durable snapshot under a new Store lock.
+- A real HTTP `wait` client receives streaming response headers while a retry is pending, then finishes with the known exit code after policy `no` cancels the retry. This proves release of an already-registered waiter, rather than issuing a new wait after the update.
+- The Docker CLI check uses **Docker 29.8.2**, **Node 26.2.0**, a private Unix socket and **FixtureRuntime**. It exercises all four policy names, retry counts, inspection, unchanged native identity/memory, unsupported mixed updates and raw pointer-field requests. It does not use a native VM.
+- `make check` passes: **39 JavaScript tests** (13.815 s), strict Swift formatting and **172 enabled Swift tests / 197 total / 25 native skips** (2.159 s, excluding compilation). The new CLI case passes in **0.654 s**.
+- `make build` passes in **76.85 s**, refreshing only repository-local `bin/dockair` (still **0.19.0 / API 1.45**, no release published). All **24 JavaScript files** pass syntax checks; there are no TypeScript source files. `git diff --check` and **134 local Markdown file targets** pass.
+- A separate bounded read-only review traced the handler through Store, exit observation, reconciliation and supervision and found no remaining actionable correctness issue. That review was static evidence, not an additional test run.
+
+### Experiment ledger: CLI flag normalization
+
+1. The new client test first failed against baseline `e89aa86` at the unsupported update route (HTTP 501). This establishes that it exercises the added feature.
+2. After implementing the handler, Swift policy cases passed, but the CLI rejection case reproducibly reported `Missing expected rejection` for `--pids-limit=0`.
+3. An isolated HTTP request recorder disproved a handler-validation defect: Docker CLI 29.8.2 encoded `--pids-limit=0` as **`PidsLimit:null`**, whereas `--pids-limit=-1` encoded **`PidsLimit:-1`**. The memory option encoded **`Memory:536870912`** as expected. No real Docker daemon or guest was used for this capture.
+4. The fixture now uses `--pids-limit=-1` to exercise a real CLI resource update and separately sends raw `PidsLimit:0`, `MemorySwappiness:0` and `OomKillDisable:false` over HTTP. Those explicit pointer values must return 501 without changing the policy. The production validation was not weakened. The original test mistake came from assuming a CLI zero flag and an explicit JSON zero were equivalent.
+
+No native VM, live service, shared builder, editor profile, long-run soak, remote CI or publication was involved. CPU/memory/resource updates remain unsupported. Native ownership is a point-in-time observation, not a cross-client transaction against simultaneous Apple CLI changes. Long-run testing remains deferred until core features are near mature.
+
 ## JavaScript / Node.js 26 standardization (2026-10-07)
 
 The user superseded the earlier TypeScript/Bun requirement: use Node.js 26 and choose one scripting language throughout. DockAir now uses **JavaScript** for all Node-side scripts and tests, keeping the existing `.mjs` tools and VS Code `.js` extension. All five TypeScript test/helper files have been converted to `.mjs`; there are no remaining repository-owned TypeScript source files. Swift production code and Swift Testing remain unchanged apart from launching the detached-exec client fixture with Node instead of Bun.

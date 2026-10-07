@@ -1,6 +1,6 @@
 # Implementation architecture
 
-DockAir 0.18 is a Swift package. The CLI uses Swift Argument Parser, the Docker HTTP server uses SwiftNIO, and the runtime adapter links Apple Container 1.3.1 and Containerization 0.42.0. Package.resolved locks the full dependency graph.
+DockAir is a Swift package. The CLI uses Swift Argument Parser, the Docker HTTP server uses SwiftNIO, and the runtime adapter links Apple Container 1.3.1 and Containerization 0.42.0. Package.resolved locks the full dependency graph.
 
 ```text
 Docker CLI / compatible API client
@@ -25,7 +25,7 @@ POST /build → bounded tar extraction → Swift ProcessRunner
 
 ## Why Swift
 
-DockAir targets macOS and Apple's container stack. Swift lets it use public native clients and configuration types directly, including ClientProcess.wait for exit observation. It removes the separate Go runtime and the CLI JSON parsing boundary for container lifecycle operations. Classic builds retain Apple's command implementation; Buildx uses a separate native stream proxy for its sessions. The upstream dependency graph includes C/C++ libraries; DockAir's application source and tests are Swift.
+DockAir targets macOS and Apple's container stack. Swift lets it use public native clients and configuration types directly, including ClientProcess.wait for exit observation. It removes the separate Go runtime and the CLI JSON parsing boundary for container lifecycle operations. Classic builds retain Apple's command implementation; Buildx uses a separate native stream proxy for its sessions. The upstream dependency graph includes C/C++ libraries; DockAir's application source and unit tests are Swift; client verification scripts use JavaScript on Node.js 26.
 
 ## Source map
 
@@ -34,6 +34,7 @@ DockAir targets macOS and Apple's container stack. Swift lets it use public nati
 | Sources/DockAirCLI/DockAir.swift | Background/foreground daemon, diagnostics, environment, builds and sandbox commands |
 | Sources/DockAirCore/HTTP.swift, HTTPConnections.swift | Private Unix sockets, bounded HTTP requests, response streams, connection/task drainage and local client |
 | Gateway.swift, Containers.swift | Routing, lifecycle, ownership and exit observation |
+| ContainerUpdate.swift | Store-only restart-policy updates, request validation and pending-retry reassessment |
 | AutoRemove.swift | Reconciled removal after native teardown, anonymous-volume cleanup and persistence retries |
 | Runtime.swift | Apple Swift/XPC clients, native configuration, images, networks and exec |
 | NativeExitObservation.swift | Native wait submission before start, buffered exit replies and independent observation cancellation |
@@ -66,6 +67,12 @@ Long-running response streams release the mutation gate. Build archive extractio
 Pipe reads use POSIX `read` so available bytes are delivered without waiting for a full buffer or process exit. Foundation subprocess termination is registered before launch and buffered in an AsyncStream, preventing missed exits from short commands.
 
 The HTTP server tracks accepted sockets and response tasks independently. Disconnecting a client cancels its task, but a native call may still be suspended; the task stays registered until its response cleanup finishes. Shutdown atomically prevents new registrations, cancels tasks and closes child sockets, closes the listener and gateway streams, then waits for both tracked sets to empty before shutting down the event-loop group. The same drainage applies when server startup fails. Concurrent stop callers await one shared shutdown task. Native operations that ignore cancellation can delay completion; the server keeps its event loops alive until their HTTP cleanup returns.
+
+## Restart-policy updates
+
+`POST /containers/{ref}/update` reuses the POST mutation gate and the existing restart-policy validator. It requires the native ownership label to match, accepts only restart-policy changes, and canonicalizes a nonempty policy name plus retry count. Empty names mean no-op. Zero/null Docker resource defaults are ignored, except non-null pointer fields (`PidsLimit`, `MemorySwappiness`, `OomKillDisable`), which request unsupported changes even at zero/false. No runtime mutation API is invoked.
+
+The Store transaction changes only the policy and, if needed, clears an already-pending retry. Only after durable save does the handler remove a canceled retry's deadline, mark that one container as processed for startup supervision, and emit `update`. Marking only that ID prevents a delayed first reconciliation from starting a stopped container merely because its policy was updated, without suppressing startup policies of other containers. A new Gateway still applies its normal startup policy rules. Eligible retry deadlines, backoff/counts, manual-stop flags, observed runs and exit data remain intact; ordinary exit observation reads the newly stored policy.
 
 ## Interactive streams
 

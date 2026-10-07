@@ -157,6 +157,7 @@ public actor Gateway {
                 case "POST start", "POST stop", "POST restart", "POST kill":
                     return try await lifecycle(request, ref: parts[1], action: parts[2])
                 case "POST rename": return try await renameContainer(request, ref: parts[1])
+                case "POST update": return try await updateContainer(request, ref: parts[1])
                 case "GET logs": return try await logs(request, ref: parts[1])
                 case "POST exec": return try await execCreate(request, ref: parts[1])
                 case "POST wait": return try await waitContainer(request, ref: parts[1])
