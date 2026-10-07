@@ -43,7 +43,7 @@ import Testing
         (JSON.object(["Tty": false, "stdin": true, "hijack": true]), 101),
         (JSON.object(["Tty": false, "stdin": "true"]), 400),
         (JSON.object(["Tty": false, "hijack": 1]), 400),
-        (JSON.object(["Tty": false, "stdin": true, "Detach": true]), 501),
+        (JSON.object(["Tty": false, "stdin": true, "Detach": true]), 200),
     ] {
         let created = await gateway.handle(
             try Request(
@@ -56,7 +56,9 @@ import Testing
             try Request(method: "POST", uri: "/exec/" + id + "/start", body: body.data()))
         #expect(response.status == status, "\(String(decoding: response.body, as: UTF8.self))")
         #expect(await gateway.execs[id]?.request["AttachStdin"].bool == false)
+        if status == 200 { #expect(response.upgrade == nil && response.body.isEmpty) }
     }
+    await gateway.closeStreams()
 }
 
 @Test func inspectedPortBindingsReportTheNativeWildcardAddress() throws {

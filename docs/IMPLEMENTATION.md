@@ -42,7 +42,7 @@ DockAir targets macOS and Apple's container stack. Swift lets it use public nati
 | Ports.swift | IPv4 TCP/UDP request validation, temporary socket reservations and persisted automatic host-port allocation |
 | JSON.swift, Translation.swift | Sendable JSON values, validation and Docker response mapping |
 | Store.swift, Volumes.swift | Atomic state, exclusive lock, shared directories, journaled ext4 disks and reference checks |
-| Streams.swift | Docker multiplexing, logs, interactive exec sessions and live events |
+| Streams.swift | Docker multiplexing, logs, attached/detached exec sessions and live events |
 | ExecOutput.swift | One-frame exec output handoff, acknowledgement after socket delivery and disconnect/cancellation release |
 | Attach.swift, Console.swift, ConsoleInput.swift | Pre-start attachment, persistent TTY input, duplex sockets, detach keys and terminal resizing |
 | Reconciliation.swift | Startup and periodic native-run discovery, process reconnection and stale-observer protection |
@@ -73,7 +73,7 @@ NIO switches from HTTP decoding/encoding to a bounded raw-input stream for exec 
 
 A per-run ConsoleSession owns stdin and the native process used for resizing. Attach can register before start, so short foreground workloads retain their output and exit status. Container output follows Apple's persistent log, which remains available independently of the attachment and combines stdout/stderr. Each attachment owns a separate log cursor. Exec output uses pipes and a bounded subscription; disconnecting a client detaches its reader while the exec task continues draining. Slow exec readers are disconnected rather than silently losing bytes. Gateway shutdown cancels its exec tasks and disconnects attachments.
 
-Exec creation and start check native container ownership. Start checks again after the HTTP upgrade, holding the mutation gate until native startup completes or fails; cancellation cannot release the gate while startup is still pending. This prevents a delayed upgrade or startup from targeting a newly created container with the same name. Deleting a container invalidates its exec sessions, closes their consoles and drains cancelled exec tasks before allowing name reuse. Capacity cleanup removes completed sessions, not sessions still awaiting their upgrade.
+Exec creation and start check native container ownership. Attached start checks again after the HTTP upgrade, holding the mutation gate until native startup completes or fails; cancellation cannot release the gate while startup is still pending. Detached start uses the same gate-held launch helper from the POST handler, without recursively acquiring the gate or creating an output frame queue. A startup result channel distinguishes the native started callback from startup failure before returning HTTP 200; output is drained/discarded and the tracked task retains normal inspection/events until completion. Open detached stdin is rejected explicitly. Cancellation drains the owned task before releasing the startup gate, subject to the native operation cooperating. This prevents a delayed upgrade or startup from targeting a newly created container with the same name. Deleting a container invalidates its exec sessions, closes their consoles and drains cancelled exec tasks before allowing name reuse. Capacity cleanup removes completed sessions, not sessions still awaiting their upgrade.
 
 New interactive TTY runs use a mode-0600 named FIFO inside the private `terminals` directory. The native runtime receives a read/write descriptor, whose writer keeps stdin from reaching EOF when the gateway exits. DockAir uses a separate nonblocking writer and saves the FIFO's random identifier with the observed native start. On recovery it reopens only an owned FIFO for the same run; missing files, symlinks, regular files and changed descriptors are refused. Exit/removal unlinks the FIFO, while gateway shutdown preserves it. Ordinary stdin and exec retain anonymous pipes and normal EOF behavior.
 
@@ -165,7 +165,7 @@ The adapter pins and corrects four upstream 1.3.1 behaviors: the package's vmini
 
 ## Build and CI
 
-`make check` runs Swift formatting and tests using the installed full Xcode. It does not change global xcode-select settings. `make build` produces the release binary in bin/dockair. The CI job uses GitHub's [macOS 26 runner](https://github.com/actions/runner-images), which can run the contract suite; native virtualization tests remain an explicit local check.
+`make check` runs TypeScript/Bun offline regressions plus Swift formatting and tests using the installed full Xcode. CI pins Bun 1.4.2 and retains Node 22 for the production helper subprocesses; tests do not substitute Bun for those Node entry points. `make test-scripts` runs only the Bun suite and `make test` invokes only the Swift suite. It does not change global xcode-select settings. `make build` produces the release binary in bin/dockair. The CI job uses GitHub's [macOS 26 runner](https://github.com/actions/runner-images), which can run the contract suite; native virtualization tests remain an explicit local check.
 
 ## Client workflow verification
 

@@ -16,8 +16,11 @@ actor FixtureRuntime: ContainerRuntime {
     var startCount = 0
     var executionCount = 0
     var startedExecutions = 0
+    var execProcess: (any RuntimeProcess)?
+    func useExecProcess(_ process: any RuntimeProcess) { execProcess = process }
     var healthCode: Int32 = 0
     var healthOutput = Data()
+    var healthErrorOutput = Data()
     var healthDelay: Duration = .zero
     var healthStartDelay: Duration = .zero
     var cancelledExecutions = 0
@@ -99,9 +102,13 @@ actor FixtureRuntime: ContainerRuntime {
     var deleteRequiresStopped = false
     func requireStoppedForDeletion() { deleteRequiresStopped = true }
     func setStartFailure(_ value: Bool) { failStarts = value }
-    func probe(code: Int32, output: Data = Data(), delay: Duration = .zero, startDelay: Duration = .zero) {
+    func probe(
+        code: Int32, output: Data = Data(), delay: Duration = .zero, startDelay: Duration = .zero,
+        stderr: Data = Data()
+    ) {
         healthCode = code
         healthOutput = output
+        healthErrorOutput = stderr
         healthDelay = delay
         healthStartDelay = startDelay
     }
@@ -193,6 +200,7 @@ actor FixtureRuntime: ContainerRuntime {
     {
         let command = request["Cmd"].strings
         if command == ["fixture-start-failure"] { throw APIError(500, "fixture startup failed") }
+        if command == ["fixture-no-start-notification"] { return 0 }
         if command == ["fixture-burst"] {
             await started(FixtureProcess())
             for _ in 0..<2048 { try await output(1, Data(repeating: 0xAB, count: 4096)) }
@@ -212,9 +220,10 @@ actor FixtureRuntime: ContainerRuntime {
             do {
                 if holdExecStartup { await withCheckedContinuation { execStartupContinuation = $0 } }
                 try await Task.sleep(for: healthStartDelay)
-                await started(FixtureProcess())
+                await started(execProcess ?? FixtureProcess())
                 startedExecutions += 1
                 try await output(1, healthOutput)
+                if !healthErrorOutput.isEmpty { try await output(2, healthErrorOutput) }
                 try await Task.sleep(for: healthDelay)
             } catch {
                 cancelledExecutions += 1

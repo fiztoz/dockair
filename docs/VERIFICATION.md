@@ -1,5 +1,24 @@
 # Swift verification record
 
+## Core-first continuation: detached exec and TypeScript/Bun tests (2026-10-07)
+
+The recovery hardening below was committed as `cf014a9`. The user then deferred all-day/long-run testing until core features are near mature and selected TypeScript with Bun for test scripts. No long-run harness changes were integrated. The [next milestones](../README.md#next-milestones) now prioritize core compatibility and short deterministic checks.
+
+### Detached execution
+
+`POST /exec/{id}/start` with `Detach:true` now returns ordinary HTTP 200 after a positive native startup notification, without waiting for command completion or upgrading the connection. A shared gate-held helper avoids reacquiring the POST handler's mutation gate. Output is drained/discarded without a frame queue. Tracked tasks preserve running/exit inspection and events, and existing container-removal/gateway-shutdown paths cancel and drain them. Startup failure and a missing runtime startup notification return errors rather than false success. Detached stdin remains explicitly unsupported; detached TTY without stdin retains resizing. Native cancellation remains cooperative, and detached execs do not survive gateway shutdown.
+
+The new Bun/TypeScript client check first failed against the old implementation with HTTP **501**, then passed against the change using the real Docker CLI and Unix HTTP server with a **fixture runtime**, not a native VM. It verifies ordinary response framing, acknowledgment before completion, duplicate rejection, exact exit status and `docker exec --detach`. Focused Swift cases additionally cover held/cancelled startup, ownership/stopped/removed/shutdown boundaries, startup failure, absent startup notification, 8 MiB output without a consumer, both output channels, TTY sizing, and removal/shutdown drainage. The initial resize assertion exposed a fixture lacking the resize protocol implementation; the corrected fixture now records and verifies `[32,100]` then `[40,120]`. An older compatibility test still expected detached status 501; it now expects 200 while retaining its assertion that the Dockerode `stdin` transport hint cannot enable guest stdin.
+
+### Short verification gate
+
+- All **39 offline regressions** are now `.test.ts` files executed by **Bun 1.4.2**. A typed per-test helper awaits cleanup and preserves both test and cleanup failures. The production reconnect/generator and retained legacy integration helpers are still invoked with the real Node executable; Bun is not silently substituted for their runtime.
+- `make check` passes: **39 Bun tests**, strict Swift formatting, **156 enabled Swift tests / 181 total / 25 native skips**. Bun completed in **18.43 s** and Swift tests in **2.061 s**, excluding compilation. The Swift suite includes the Bun-driven real Docker client check when Bun and Docker are installed.
+- `make build` passes in **74.01 s** and refreshes only the repository's `bin/dockair`; it reports **0.19.0 / Docker API 1.45**. No release was published or installed globally.
+- `git diff --check` and **133 local Markdown file targets** pass. CI is configured for Bun 1.4.2 plus Node 22; that remote CI run has not been observed here.
+
+No native VM or all-day soak was run for this slice. Native services, the shared builder and normal editor profiles were not changed. The existing low-memory accumulated-state failure remains unresolved and is not a prerequisite for the next core feature.
+
 ## Offline IDE recovery hardening (2026-10-07)
 
 **Summary.** This continuation hardens the existing reconnect client and its evidence gate; it does **not** establish new live IDE reliability. Hung local inspections now obey their budget, cancellation reaps a signal-resistant Docker client, and known Docker global options before `inspect` retain recovery without overriding explicit endpoint selection. The final API verifier rejects incomplete or contradictory traces before running its existing native-identity and host/guest content checks.

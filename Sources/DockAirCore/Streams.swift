@@ -131,8 +131,13 @@ extension Gateway {
         // guest stdin attachment remains fixed by the exec creation request.
         try checkFields(q, allowed: ["Detach", "Tty", "ConsoleSize", "stdin", "hijack"])
         try validateTypes(q, bools: ["Detach", "Tty", "stdin", "hijack"], arrays: ["ConsoleSize"])
-        if q["Detach"].bool { throw unsupported("detached exec") }
         guard var session = execs[id] else { throw missing("exec", id) }
+        if session.started { throw conflict("exec session has already started") }
+        // There is no transport (or later exec-attach endpoint) to service this
+        // pipe. Reject rather than leave a detached command waiting for stdin.
+        if q["Detach"].bool, session.request["AttachStdin"].bool {
+            throw unsupported("detached exec with AttachStdin")
+        }
         guard q["Tty"].bool == session.request["Tty"].bool else {
             throw invalid("exec Tty must match its creation settings")
         }
@@ -143,11 +148,16 @@ extension Gateway {
                 try await session.console.resize(height: UInt16(size[0].int), width: UInt16(size[1].int))
             }
         }
-        if session.started { throw conflict("exec session has already started") }
         try await verifyExecContainer(session)
         session.started = true
         execs[id] = session
         let current = session
+        if q["Detach"].bool {
+            // handle already owns the POST mutation gate. Never call the
+            // upgrade-only beginExec wrapper here: it would acquire it twice.
+            try await beginExecLocked(current, output: nil)
+            return Response(200)
+        }
         let keys = try parseDetachKeys(session.request["DetachKeys"].string)
         return Response(upgrade: { connection in
             try Task.checkCancellation()
@@ -192,6 +202,12 @@ extension Gateway {
     {
         await mutations.acquire()
         defer { mutations.release() }
+        try await beginExecLocked(current, output: output)
+    }
+
+    /// The caller owns the mutation gate. A nil output means detached: drain
+    /// without any frame queue, and require a positive native startup result.
+    private func beginExecLocked(_ current: ExecSession, output: ExecOutput?) async throws {
         try Task.checkCancellation()
         guard !closing else { throw APIError(503, "gateway is stopping") }
         guard let session = execs[current.id] else { throw missing("exec", current.id) }
@@ -199,10 +215,12 @@ extension Gateway {
             throw conflict("exec session cannot be started")
         }
         try await verifyExecContainer(current)
+        try Task.checkCancellation()
+        guard !closing else { throw APIError(503, "gateway is stopping") }
         execs[current.id]?.running = true
         emit("container", "exec_start", current.containerID)
         let runtime = runtime
-        let (starts, started) = AsyncStream<Void>.makeStream(bufferingPolicy: .bufferingOldest(1))
+        let (starts, started) = AsyncStream<Result<Void, APIError>>.makeStream(bufferingPolicy: .bufferingOldest(1))
         // This task retains the startup wait even if the HTTP client disconnects.
         let startup = Task { await starts.first(where: { _ in true }) }
         let task = Task {
@@ -213,31 +231,56 @@ extension Gateway {
                     current.runtimeName, request: current.request, stdin: current.console.stdin,
                     started: {
                         await current.console.connected($0)
-                        started.yield(())
+                        started.yield(.success(()))
                         started.finish()
                     }
                 ) { stream, data in
-                    try await output.write(stream, data)
+                    try Task.checkCancellation()
+                    if let output { try await output.write(stream, data) }
                 }
+                // A runtime that returns without its started notification must
+                // not produce a false detached HTTP success.
+                started.yield(.failure(APIError(502, "runtime did not report exec startup")))
+                started.finish()
             } catch {
                 code = 125
-                // A failed startup must release the upgrade before its
-                // diagnostic can wait for the socket consumer to start.
+                // Release startup before an attached diagnostic can wait for
+                // the socket consumer. Detached callers receive the HTTP error.
+                started.yield(.failure(runtimeError(error)))
                 started.finish()
-                try? await output.write(2, Data("DockAir: \(error)\n".utf8))
+                if let output { try? await output.write(2, Data("DockAir: \(error)\n".utf8)) }
             }
             await current.console.finish()
             self.finishExec(current.id, code: code)
-            await output.close()
+            if let output { await output.close() }
             self.execTasks.removeValue(forKey: current.id)
         }
         execTasks[current.id] = task
-        await withTaskCancellationHandler {
-            _ = await startup.value
+        let result = await withTaskCancellationHandler {
+            await startup.value
         } onCancel: {
             task.cancel()
         }
-        try Task.checkCancellation()
+        // Retain the gate until cancellation cleanup completes, subject to the
+        // existing native runtime's cooperation. Closing may begin while we
+        // await startup even though closeStreams is waiting for this gate.
+        if Task.isCancelled || closing {
+            task.cancel()
+            if let output { await output.close() }
+            await task.value
+            try Task.checkCancellation()
+            throw APIError(503, "gateway is stopping")
+        }
+        if output == nil {
+            guard let result else {
+                await task.value
+                throw APIError(502, "runtime did not report exec startup")
+            }
+            if case .failure(let error) = result {
+                await task.value
+                throw error
+            }
+        }
     }
 
     /// Called under the mutation gate after native deletion. Drain cancellation

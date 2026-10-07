@@ -5,18 +5,26 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createServer } from "node:net";
 import { promisify } from "node:util";
-import { test } from "node:test";
+import { node, test, type TestContext } from "./test-harness.ts";
 
 const execute = promisify(execFile);
 const wrapper = new URL("../docker-reconnect.mjs", import.meta.url).pathname;
 const host = "unix:///private/tmp/dockair-reconnect-test.sock";
+type Fixture = Awaited<ReturnType<typeof fixture>>;
+interface ChildResult {
+  code?: number | null;
+  signal?: NodeJS.Signals | null;
+  stdout: Buffer;
+  stderr: Buffer;
+  watchdog?: boolean;
+}
 
-async function fixture(t, mode) {
+async function fixture(t: TestContext, mode: string) {
   const directory = await mkdtemp(join(tmpdir(), "dockair-reconnect-"));
   t.after(() => rm(directory, { recursive: true, force: true }));
   const binary = join(directory, "docker");
   const log = join(directory, "calls.jsonl");
-  await writeFile(binary, `#!${process.execPath}
+  await writeFile(binary, `#!${node}
 const fs = require('node:fs');
 const args = process.argv.slice(2);
 if (process.env.TEST_MODE === 'hang') process.on('SIGTERM', () => {});
@@ -41,15 +49,16 @@ else if (mode === 'outage' || attempts < 3) {
 } else { console.log(JSON.stringify([{ Id: 'proof', State: { Running: true } }])); }
 `);
   await chmod(binary, 0o700);
-  const env = { ...process.env, DOCKAIR_DOCKER_BIN: binary, DOCKER_HOST: host, TEST_CALLS: log, TEST_MODE: mode };
+  const env: NodeJS.ProcessEnv & { TEST_CALLS: string; TEST_MODE: string; DOCKAIR_DOCKER_BIN: string; DOCKER_HOST: string } =
+    { ...process.env, DOCKAIR_DOCKER_BIN: binary, DOCKER_HOST: host, TEST_CALLS: log, TEST_MODE: mode };
   delete env.DOCKER_CONTEXT;
   delete env.DOCKAIR_DOCKER_TIMEOUT_MS;
   return { env, calls: async () => (await readFile(log, "utf8")).trim().split("\n").map(JSON.parse) };
 }
 
-async function watchedChild(t, f, args, timeout) {
-  const child = spawn(process.execPath, [wrapper, ...args], { env: f.env });
-  const output = [[], []];
+async function watchedChild(t: TestContext, f: Fixture, args: string[], timeout: number) {
+  const child = spawn(node, [wrapper, ...args], { env: f.env });
+  const output: [Buffer[], Buffer[]] = [[], []];
   child.stdout.on("data", data => output[0].push(data));
   child.stderr.on("data", data => output[1].push(data));
   const cleanup = async () => {
@@ -58,21 +67,23 @@ async function watchedChild(t, f, args, timeout) {
     child.kill("SIGKILL");
   };
   t.after(cleanup);
-  let timer;
-  const closed = new Promise((resolve, reject) => {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const closed = new Promise<ChildResult>((resolve, reject) => {
     child.once("error", reject);
     child.once("close", (code, signal) => {
       clearTimeout(timer);
       resolve({ code, signal, stdout: Buffer.concat(output[0]), stderr: Buffer.concat(output[1]) });
     });
   });
-  const finished = Promise.race([closed, new Promise(resolve => {
-    timer = setTimeout(async () => { await cleanup(); resolve({ watchdog: true }); }, timeout);
+  const finished = Promise.race([closed, new Promise<ChildResult>((resolve, reject) => {
+    timer = setTimeout(() => {
+      cleanup().then(() => resolve({ watchdog: true, stdout: Buffer.alloc(0), stderr: Buffer.alloc(0) }), reject);
+    }, timeout);
   })]);
   return { child, closed, finished };
 }
 
-async function waitForCall(f) {
+async function waitForCall(f: Fixture) {
   for (let attempt = 0; attempt < 200; attempt++) {
     if ((await f.calls().catch(() => [])).length) return;
     await new Promise(resolve => setTimeout(resolve, 10));
@@ -125,7 +136,7 @@ test("invalid or oversized budget overrides keep normal recovery", async t => {
   for (const value of ["0", "-1", "1.5", "30001", "invalid"]) {
     const f = await fixture(t, "recover");
     f.env.DOCKAIR_DOCKER_TIMEOUT_MS = value;
-    const result = await execute(process.execPath, [wrapper, "inspect", "proof"], { env: f.env, timeout: 5000 });
+    const result = await execute(node, [wrapper, "inspect", "proof"], { env: f.env, timeout: 5000 });
     assert.deepEqual(JSON.parse(result.stdout), [{ Id: "proof", State: { Running: true } }]);
     assert.equal((await f.calls()).length, 3);
   }
@@ -144,7 +155,7 @@ test("a spawn failure exits promptly without a lingering deadline timer", async 
 test("inspection survives missing/refused socket without leaking failed JSON", async t => {
   const f = await fixture(t, "recover");
   const args = ["inspect", "--type", "container", "proof"];
-  const result = await execute(process.execPath, [wrapper, ...args], { env: f.env, timeout: 5000 });
+  const result = await execute(node, [wrapper, ...args], { env: f.env, timeout: 5000 });
   assert.deepEqual(JSON.parse(result.stdout), [{ Id: "proof", State: { Running: true } }]);
   assert.equal(result.stderr, "");
   assert.deepEqual(await f.calls(), [args, args, args]);
@@ -154,7 +165,7 @@ test("Docker global options before inspect retain local-socket retry behavior", 
   for (const options of [["--log-level", "debug"], ["-l", "debug"], ["--log-level=debug"], ["--config", "/unused/config"], ["--debug"]]) {
     const f = await fixture(t, "recover");
     const args = [...options, "inspect", "--type", "container", "proof"];
-    const result = await execute(process.execPath, [wrapper, ...args], { env: f.env, timeout: 5000 });
+    const result = await execute(node, [wrapper, ...args], { env: f.env, timeout: 5000 });
     assert.deepEqual(JSON.parse(result.stdout), [{ Id: "proof", State: { Running: true } }]);
     assert.equal(result.stderr, "");
     assert.deepEqual(await f.calls(), [args, args, args]);
@@ -162,7 +173,7 @@ test("Docker global options before inspect retain local-socket retry behavior", 
 });
 
 test("missing containers, permissions, context/host overrides and mutations are never retried", async t => {
-  const cases = [
+  const cases: Array<[string, string[], NodeJS.ProcessEnv]> = [
     ["missing", ["inspect", "proof"], {}],
     ["permission", ["container", "inspect", "proof"], {}],
     ["api", ["inspect", "proof"], {}],
@@ -177,7 +188,7 @@ test("missing containers, permissions, context/host overrides and mutations are 
   ];
   for (const [mode, args, extra] of cases) {
     const f = await fixture(t, mode);
-    await assert.rejects(execute(process.execPath, [wrapper, ...args], {
+    await assert.rejects(execute(node, [wrapper, ...args], {
       env: { ...f.env, ...extra }, timeout: 3000,
     }), error => error.code === 1);
     assert.deepEqual(await f.calls(), [args]);
@@ -189,13 +200,13 @@ test("ordinary exec preserves binary stdin/stdout and nonzero exit", async t => 
   f.env.DOCKER_HOST = "tcp://127.0.0.1:2375";
   const args = ["exec", "-i", "proof", "sh", "-c", "cat"];
   const payload = Buffer.from(Array.from({ length: 4096 }, (_, index) => index % 256));
-  const child = spawn(process.execPath, [wrapper, ...args], { env: f.env });
-  const output = [];
-  const errors = [];
+  const child = spawn(node, [wrapper, ...args], { env: f.env });
+  const output: Buffer[] = [];
+  const errors: Buffer[] = [];
   child.stdout.on("data", data => output.push(data));
   child.stderr.on("data", data => errors.push(data));
   child.stdin.end(payload);
-  const code = await new Promise((resolve, reject) => { child.once("error", reject); child.once("close", resolve); });
+  const code = await new Promise<number | null>((resolve, reject) => { child.once("error", reject); child.once("close", resolve); });
   assert.equal(code, 7);
   assert.deepEqual(Buffer.concat(output), payload);
   assert.deepEqual(Buffer.concat(errors), Buffer.from([0, 255, 128, 10]));
@@ -241,10 +252,10 @@ test("exec waits for an absent Unix socket, then launches a failing command only
   const path = f.env.TEST_CALLS.replace("calls.jsonl", "docker.sock");
   f.env.DOCKER_HOST = "unix://" + path;
   const args = ["exec", "-i", "-u", "root", "proof", "sh", "-c", "cat"];
-  const child = spawn(process.execPath, [wrapper, ...args], { env: f.env });
-  const output = [];
+  const child = spawn(node, [wrapper, ...args], { env: f.env });
+  const output: Buffer[] = [];
   child.stdout.on("data", data => output.push(data));
-  const closed = new Promise((resolve, reject) => { child.once("error", reject); child.once("close", resolve); });
+  const closed = new Promise<number | null>((resolve, reject) => { child.once("error", reject); child.once("close", resolve); });
   t.after(() => child.kill("SIGKILL"));
   child.stdin.end("one command\n");
   await new Promise(resolve => setTimeout(resolve, 300));
@@ -259,7 +270,7 @@ test("exec waits for an absent Unix socket, then launches a failing command only
 
 test("cancelling inspection stops retries and preserves the termination signal", async t => {
   const f = await fixture(t, "outage");
-  const child = spawn(process.execPath, [wrapper, "inspect", "proof"], { env: f.env });
+  const child = spawn(node, [wrapper, "inspect", "proof"], { env: f.env });
   const closed = new Promise((resolve, reject) => {
     child.once("error", reject);
     child.once("close", (code, signal) => resolve({ code, signal }));
@@ -277,7 +288,7 @@ test("cancelling inspection stops retries and preserves the termination signal",
 test("cancelling an exec preflight never starts the command", async t => {
   const f = await fixture(t, "echo");
   f.env.DOCKER_HOST = "unix://" + f.env.TEST_CALLS.replace("calls.jsonl", "absent.sock");
-  const child = spawn(process.execPath, [wrapper, "exec", "proof", "sh", "-c", "echo mutation"], { env: f.env });
+  const child = spawn(node, [wrapper, "exec", "proof", "sh", "-c", "echo mutation"], { env: f.env });
   const closed = new Promise((resolve, reject) => {
     child.once("error", reject);
     child.once("close", (code, signal) => resolve({ code, signal }));

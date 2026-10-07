@@ -5,6 +5,7 @@ DEVELOPER_DIR ?= $(shell if test -d /Applications/Xcode.app/Contents/Developer; 
 export DEVELOPER_DIR
 SWIFT ?= xcrun swift
 NODE ?= node
+BUN ?= bun
 JOBS ?= 8
 
 build:
@@ -18,7 +19,7 @@ test:
 
 # Offline client/evidence regressions; no npm packages or native VMs required.
 test-scripts:
-	$(NODE) --test scripts/tests/*.test.mjs
+	NODE="$(NODE)" $(BUN) test ./scripts/tests
 
 test-native:
 	FILTER="$(FILTER)" ./scripts/verify-native.sh

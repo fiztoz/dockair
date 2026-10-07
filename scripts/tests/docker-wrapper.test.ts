@@ -5,16 +5,16 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
-import { test } from "node:test";
+import { node, test, type TestContext } from "./test-harness.ts";
 
 const execute = promisify(execFile);
 const generator = fileURLToPath(new URL("../make-docker-wrapper.mjs", import.meta.url));
 
-async function fixture(t) {
+async function fixture(t: TestContext) {
   const directory = await mkdtemp(join(tmpdir(), "dockair-wrapper-"));
   t.after(() => rm(directory, { recursive: true, force: true }));
   const binary = join(directory, "docker 'fixture'");
-  await writeFile(binary, `#!${process.execPath}
+  await writeFile(binary, `#!${node}
 console.log(JSON.stringify({
   args: process.argv.slice(2),
   host: process.env.DOCKER_HOST,
@@ -26,7 +26,7 @@ process.exitCode = Number(process.env.FIXTURE_EXIT ?? 0);
   const socket = join(directory, "a 'quoted' socket.sock");
   const output = join(directory, "nested", "docker 'wrapper'");
   const env = { ...process.env, DOCKAIR_DOCKER_BIN: binary };
-  const generate = (args = [], extra = {}) => execute(process.execPath,
+  const generate = (args: string[] = [], extra: NodeJS.ProcessEnv = {}) => execute(node,
     [generator, "--socket", socket, "--output", output, ...args],
     { env: { ...env, ...extra }, timeout: 5000 });
   return { directory, binary, socket, output, env, generate };

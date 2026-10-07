@@ -80,6 +80,8 @@ The shell supports terminal resizing and Ctrl-C. Press Ctrl-P followed by Ctrl-Q
 
 Foreground runs return the guest's exit status. Container output uses Apple's persistent log stream, which combines stdout and stderr; non-TTY exec preserves their separation. On Docker CLI 29.8.0, detaching from `docker attach` returns client status 1 even though the container continues running.
 
+`docker exec -d CONTAINER COMMAND...` starts a command without keeping a client attached. DockAir acknowledges native startup, drains/discards exec output and retains its exit status for exec inspection. Startup failures are HTTP errors. Detached stdin (`-di`) is not supported; detached TTY without stdin is supported. These exec tasks are canceled when their container is removed or the gateway stops—they are not persistent background services.
+
 Interactive TTY containers started with 0.4.0 keep stdin available across graceful gateway shutdown and gateway crashes. Restart DockAir with the same data directory and Apple Container service, then attach again:
 
 ```sh
@@ -248,10 +250,10 @@ Follow-up checks separated covered-window timer delays from a guest I/O deadlock
 
 ## Development and verification
 
-The combined gate requires Node.js 22 or newer for offline client and evidence-verifier regressions; these tests need no npm install, editor or native VM. `make test` runs only Swift tests, and `make test-scripts` runs only the offline Node tests.
+The combined gate uses **TypeScript with Bun 1.4.2** for offline client and evidence-verifier regressions. Node.js 22 or newer is retained as the subprocess runtime for the existing production Docker helpers these tests exercise. No npm install, editor or native VM is required. `make test` invokes the Swift suite; its optional real-client checks use installed CLIs. `make test-scripts` runs the TypeScript/Bun suite.
 
 ```sh
-make check          # Swift formatting/tests and offline Node tests
+make check          # Swift formatting/tests and offline TypeScript/Bun tests
 make build          # bin/dockair
 
 # Real Docker CLI / Apple microVM tests (the Apple service must be running):
@@ -277,9 +279,12 @@ Default tests use a fixture runtime and exercise the real Docker CLI when instal
 
 ## Next milestones
 
-1. Verify all-day and repeated-client low-memory IDE recovery beyond the passing fresh 512 MiB two-outage API run; retain the failed accumulated-state replay as an unresolved case.
+**Core features first.** Prioritize everyday Docker compatibility, lifecycle correctness and short deterministic regression checks. All-day/long-run soak work is deferred until the core is near mature; it is not a prerequisite for the next implementation slices.
+
+1. Complete common container/exec workflows and harden startup, cancellation, shutdown and resource-ownership behavior, with explicit errors for unsupported options.
 2. Broader Buildx image-store integration and legacy builder-v2 REST clients beyond the verified tagged local-base workflow.
 3. Network connect/disconnect when Apple exposes a supported attachment-update API.
-4. Optional host inference integration, filesystem notifications and measured VM resource management.
+4. Once those core workflows are mature, revisit all-day and repeated-client low-memory IDE recovery on a dedicated Apple Silicon test host. Retain the failed accumulated-state replay as unresolved; do not treat fresh-guest passes as a substitute.
+5. Optional host inference integration, filesystem notifications and measured VM resource management.
 
 No claim of complete Docker compatibility, zero memory use, fixed boot latency or unbreakable sandboxing is made by this implementation.
