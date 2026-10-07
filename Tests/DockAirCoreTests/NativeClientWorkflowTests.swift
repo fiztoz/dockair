@@ -53,6 +53,26 @@ func nativeDevContainersUIDImageStore() async throws {
         configuration: "build/.devcontainer")
 }
 
+@Test(
+    .enabled(
+        if: ProcessInfo.processInfo.environment["DOCKAIR_TEST_RUNTIME"] != nil
+            && ProcessInfo.processInfo.environment["DOCKAIR_TEST_BUILD"] == "1"))
+func nativeComposeDevelopment() async throws {
+    try await nativeClientWorkflow(
+        kind: "compose-development", script: "verify.mjs", marker: "compose-development-ok")
+}
+
+@Test(
+    .enabled(
+        if: ProcessInfo.processInfo.environment["DOCKAIR_TEST_RUNTIME"] != nil
+            && ProcessInfo.processInfo.environment["DOCKAIR_TEST_DEVCONTAINERS"] == "1"
+            && ProcessInfo.processInfo.environment["DOCKAIR_TEST_BUILD"] == "1"))
+func nativeDevContainersCompose() async throws {
+    try await nativeClientWorkflow(
+        kind: "devcontainers", script: "verify-compose.mjs", marker: "devcontainers-compose-ok",
+        configuration: "compose/.devcontainer")
+}
+
 private func nativeClientWorkflow(
     kind: String, script: String, marker: String, configuration: String = ".devcontainer"
 ) async throws {
@@ -62,7 +82,10 @@ private func nativeClientWorkflow(
         .deletingLastPathComponent().path
     let example = root + "/examples/" + kind
     let dependency = kind == "devcontainers" ? "@devcontainers/cli" : "@testcontainers/postgresql"
-    guard FileManager.default.fileExists(atPath: example + "/node_modules/" + dependency + "/package.json") else {
+    guard
+        kind == "compose-development"
+            || FileManager.default.fileExists(atPath: example + "/node_modules/" + dependency + "/package.json")
+    else {
         throw invalid("install the pinned test clients first: npm ci --prefix examples/\(kind) --ignore-scripts")
     }
     let runtime = try await NativeRuntime()
@@ -75,7 +98,10 @@ private func nativeClientWorkflow(
     }
     environment["DOCKER_HOST"] = "unix://" + server.socket
     environment["DOCKER_CONFIG"] = directory + "/docker-config"
-    if kind == "devcontainers" && ["verify-build.mjs", "verify-registry.mjs", "verify-uid.mjs"].contains(script) {
+    if kind == "compose-development"
+        || kind == "devcontainers"
+            && ["verify-build.mjs", "verify-registry.mjs", "verify-uid.mjs", "verify-compose.mjs"].contains(script)
+    {
         environment["DOCKER_BUILDKIT"] = "1"
     }
     environment["TESTCONTAINERS_HOST_OVERRIDE"] = "127.0.0.1"
@@ -86,39 +112,60 @@ private func nativeClientWorkflow(
         try privateDirectory(plugins)
         try FileManager.default.createSymbolicLink(atPath: plugins + "/docker-buildx", withDestinationPath: buildx)
     }
+    if kind == "compose-development" || script == "verify-compose.mjs",
+        let compose = try? executablePath("docker-compose")
+    {
+        let plugins = environment["DOCKER_CONFIG"]! + "/cli-plugins"
+        try privateDirectory(plugins)
+        try FileManager.default.createSymbolicLink(atPath: plugins + "/docker-compose", withDestinationPath: compose)
+    }
     let workspace = directory + "/dockair-workspace"
+    let argument = kind == "devcontainers" ? workspace : "dockair-modules-" + newID().prefix(10)
+    let composeProject: String? =
+        kind == "compose-development"
+        ? argument
+        : script == "verify-compose.mjs"
+            ? "dockair-devcontainer-"
+                + SHA256.hash(data: Data(workspace.utf8)).map { String(format: "%02x", $0) }.joined().prefix(10)
+            : nil
     let buildRepository =
         "vsc-dockair-workspace-"
         + SHA256.hash(data: Data(workspace.utf8)).map { String(format: "%02x", $0) }.joined()
     let buildsImage =
-        kind == "devcontainers" && ["verify-build.mjs", "verify-registry.mjs", "verify-uid.mjs"].contains(script)
+        kind == "devcontainers"
+        && ["verify-build.mjs", "verify-registry.mjs", "verify-uid.mjs", "verify-compose.mjs"].contains(script)
     func cleanup() async {
         await server.stop()
         for record in store.snapshot().containers.values { try? await runtime.delete(record.runtimeName, force: true) }
-        for network in store.snapshot().networks.values { try? await runtime.deleteNetwork(network["Name"].string) }
-        if buildsImage, let images = try? await runtime.images() {
+        for network in store.snapshot().networks.values {
+            try? await gateway.removeServiceDNS(network)
+            try? await runtime.deleteNetwork(network["Name"].string)
+        }
+        if buildsImage || composeProject != nil, let images = try? await runtime.images() {
             for image in images {
                 let reference = image["configuration"]["name"].string
                 let repository = imageRepository(reference).split(separator: "/").last.map(String.init) ?? ""
-                if repository == buildRepository || repository.hasPrefix(buildRepository + "-") {
+                if repository == buildRepository || repository.hasPrefix(buildRepository + "-")
+                    || composeProject.map({ repository == $0 + "-app" || repository.hasPrefix($0 + "-app-") }) == true
+                {
                     try? await runtime.deleteImage(reference)
                 }
             }
         }
     }
     do {
-        var argument = "dockair-modules-" + newID().prefix(10)
         if kind == "devcontainers" {
-            argument = workspace
             try privateDirectory(argument)
             try FileManager.default.copyItem(atPath: example + "/" + configuration, toPath: argument + "/.devcontainer")
         }
         let result = try await ProcessRunner(binary: try executablePath("node"), environment: environment).run(
-            [example + "/" + script, String(argument)], timeout: .seconds(300))
+            [example + "/" + script, argument], timeout: .seconds(300))
         let output = String(decoding: result.stdout + result.stderr, as: UTF8.self)
         try #require(result.code == 0, "\(output)")
         try #require(output.contains(marker))
-        if ["verify-registry.mjs", "verify-uid.mjs"].contains(script) { print(output) }
+        if kind == "compose-development" || ["verify-registry.mjs", "verify-uid.mjs"].contains(script) {
+            print(output)
+        }
         let deadline = ContinuousClock.now.advanced(by: .seconds(30))
         while ContinuousClock.now < deadline && !store.snapshot().containers.isEmpty {
             try await Task.sleep(for: .milliseconds(100))

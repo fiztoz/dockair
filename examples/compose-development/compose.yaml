@@ -1,0 +1,43 @@
+services:
+  app:
+    build: .
+    mem_limit: 256m
+    cpus: 1
+    environment:
+      PGHOST: db
+      PGUSER: dockair
+      PGDATABASE: development
+      PGPASSWORD: local-dev
+    volumes:
+      - .:/app:cached
+    ports:
+      - "127.0.0.1::8080"
+    depends_on:
+      db:
+        condition: service_healthy
+    healthcheck:
+      test: [CMD, python3, -c, "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/health', timeout=2)"]
+      interval: 1s
+      timeout: 3s
+      retries: 20
+  db:
+    image: postgres:17.6-alpine
+    mem_limit: 512m
+    cpus: 1
+    environment:
+      POSTGRES_USER: dockair
+      POSTGRES_DB: development
+      POSTGRES_PASSWORD: local-dev
+    volumes:
+      - database:/var/lib/postgresql/data
+    healthcheck:
+      test: [CMD, pg_isready, -U, dockair, -d, development]
+      interval: 1s
+      timeout: 3s
+      retries: 20
+volumes:
+  database:
+    driver: local
+    driver_opts:
+      type: ext4
+      size: 1G

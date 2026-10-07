@@ -51,6 +51,9 @@ public protocol ContainerRuntime: Sendable {
     func deleteImage(_ reference: String) async throws
     /// Load a validated OCI-layout tar into the shared native image store.
     func loadImages(from archive: String) async throws -> [String]
+    /// Read immutable OCI content for a build session's authorized descriptors.
+    func imageBlobSize(_ digest: String) async throws -> Int64
+    func imageBlob(_ digest: String, offset: Int64, length: Int) async throws -> Data
     func networks() async throws -> [JSON]
     func createNetwork(name: String, internalOnly: Bool, subnet: String, labels: [String: String]) async throws
     func deleteNetwork(_ name: String) async throws
@@ -69,6 +72,12 @@ public protocol RuntimeArchiveSession: Sendable {
 }
 
 extension ContainerRuntime {
+    public func imageBlobSize(_ digest: String) async throws -> Int64 {
+        throw unsupported("native image content in this runtime")
+    }
+    public func imageBlob(_ digest: String, offset: Int64, length: Int) async throws -> Data {
+        throw unsupported("native image content in this runtime")
+    }
     public func stoppedArchive(_ record: ContainerRecord, directory: String, writable: Bool) async throws
         -> any RuntimeArchiveSession
     {
@@ -87,9 +96,14 @@ public struct NativeRuntime: ContainerRuntime {
     private let client = ContainerClient()
     private let networkClient = NetworkClient()
     private let config: ContainerSystemConfig
+    private let initImage: String?
     private let logger = Logger(label: "io.dockair.runtime")
 
-    public init() async throws {
+    public init(initImage: String? = nil) async throws {
+        let selectedInit = initImage ?? ProcessInfo.processInfo.environment["DOCKAIR_INIT_IMAGE"]
+        if let selectedInit, selectedInit.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            throw invalid("DOCKAIR_INIT_IMAGE must name a guest init image")
+        }
         let health = try await ClientHealthCheck.ping(timeout: .seconds(10))
         guard compatibleRuntimeVersion(health.apiServerVersion) else {
             throw APIError(502, "DockAir requires Apple Container 1.3.x; found \(health.apiServerVersion)")
@@ -98,11 +112,22 @@ public struct NativeRuntime: ContainerRuntime {
             ConfigurationLoader.configurationFile(in: FilePath(health.appRoot.path), of: .appRoot),
             ConfigurationLoader.configurationFile(in: FilePath(health.installRoot.path), of: .installRoot),
         ])
+        // Normalize before making this the configured default: upstream skips
+        // normalization for that default, including short local image names.
+        self.initImage = try selectedInit.map { value in
+            var reference = try Reference.parse(value)
+            if reference.domain == nil {
+                reference = try Reference.parse("\(loaded.registry.domain)/\(value)")
+            }
+            reference.normalize()
+            return reference.description
+        }
         // Apple's release build injects its vminit version through C build flags.
         // A Swift package consumer must provide the matching pinned release default.
-        let vminit =
-            loaded.vminit.image == "vminit:latest"
-            ? VminitConfig(image: "ghcr.io/apple/containerization/vminit:0.42.0") : loaded.vminit
+        let vminit = VminitConfig(
+            image: self.initImage
+                ?? (loaded.vminit.image == "vminit:latest"
+                    ? "ghcr.io/apple/containerization/vminit:0.42.0" : loaded.vminit.image))
         config = ContainerSystemConfig(
             build: loaded.build, container: loaded.container, dns: loaded.dns,
             kernel: loaded.kernel, machine: loaded.machine, network: loaded.network,
@@ -140,7 +165,7 @@ public struct NativeRuntime: ContainerRuntime {
                 domain: nil, nameservers: record.serviceDNSPath == nil ? h["Dns"].strings : [],
                 options: record.serviceDNSPath == nil ? h["DnsOptions"].strings : [],
                 searchDomains: record.serviceDNSPath == nil ? h["DnsSearch"].strings : []),
-            dnsDisabled: record.serviceDNSPath != nil, entrypoint: explicitCommand?.first, initImage: nil,
+            dnsDisabled: record.serviceDNSPath != nil, entrypoint: explicitCommand?.first, initImage: initImage,
             kernel: nil, kernelArgs: [],
             labels: q["Labels"].stringMap.sorted { $0.key < $1.key }.map { "\($0.key)=\($0.value)" } + [
                 "io.dockair.id=\(record.id)"
@@ -289,7 +314,11 @@ public struct NativeRuntime: ContainerRuntime {
     public func images() async throws -> [JSON] {
         var result: [JSON] = []
         for image in try await ClientImage.list() {
-            result.append(try JSON.encode(await image.toImageResource(containerSystemConfig: config)))
+            var resource = try JSON.encode(await image.toImageResource(containerSystemConfig: config))
+            // ImageResource.name is a display name with the default registry
+            // stripped. BuildKit matches fully qualified source identifiers.
+            resource["buildReference"] = .string(image.description.reference)
+            result.append(resource)
         }
         return result
     }
@@ -356,6 +385,19 @@ public struct NativeRuntime: ContainerRuntime {
         let result = try await ClientImage.load(from: archive, force: false)
         guard result.rejectedMembers.isEmpty else { throw invalid("native image loader rejected archive members") }
         return result.images.map(\.reference)
+    }
+    public func imageBlobSize(_ digest: String) async throws -> Int64 {
+        guard let content = try await RemoteContentStoreClient().get(digest: digest) else {
+            throw missing("image blob", digest)
+        }
+        return Int64(try content.size())
+    }
+    public func imageBlob(_ digest: String, offset: Int64, length: Int) async throws -> Data {
+        guard offset >= 0, (1...65536).contains(length) else { throw invalid("invalid image blob range") }
+        guard let content = try await RemoteContentStoreClient().get(digest: digest),
+            let data = try content.data(offset: UInt64(offset), length: length)
+        else { throw missing("image blob", digest) }
+        return data
     }
     public func networks() async throws -> [JSON] { try await networkClient.list().map { try JSON.encode($0) } }
     public func createNetwork(name: String, internalOnly: Bool, subnet: String, labels: [String: String]) async throws {

@@ -2,7 +2,7 @@
 
 A working Docker Engine API gateway for **Apple Container 1.3.x** on Apple Silicon. DockAir exposes a private Unix socket, translates supported Docker operations through Apple’s public Swift/XPC clients, and brokers named volumes as shared host directories.
 
-This repository started as [research](docs/README.md). Version **0.18.0** verifies Dev Containers Dockerfile builds, local and selected registry Features, two official templates and a manual VS Code forwarding probe, with repeatable native scenarios. Journaled Linux ext4 volumes let PostgreSQL/Redis Testcontainers modules use their default data paths. Buildx's Docker driver, Ryuk cleanup, automatic ports, multiple networks with scoped DNS, supervision and terminal recovery remain available. The research's full Docker/Compose/Buildx parity, GPU proxy, guest filesystem agent and memory ballooning remain roadmap items. The [compatibility contract](docs/COMPATIBILITY.md) is the source of truth for shipped behavior.
+This repository started as [research](docs/README.md). Version **0.19.0** adds Compose container recreation and Docker-driver builds from local native images, including the Dev Containers CLI UID-derived image workflow. Dev Containers Dockerfile builds, local and selected registry Features, two official templates and a manual VS Code forwarding probe have repeatable native scenarios. Journaled Linux ext4 volumes let PostgreSQL/Redis Testcontainers modules use their default data paths. Buildx's Docker driver, Ryuk cleanup, automatic ports, multiple networks with scoped DNS, supervision and terminal recovery remain available. The research's full Docker/Compose/Buildx parity, GPU proxy, guest filesystem agent and memory ballooning remain roadmap items. The [compatibility contract](docs/COMPATIBILITY.md) is the source of truth for shipped behavior.
 
 ## Quick start
 
@@ -27,6 +27,8 @@ docker rm -f dockair-web
 ./bin/dockair stop
 unset DOCKER_HOST
 ```
+
+For development workspaces and sustained exec traffic, use the [patched guest setup](docs/DEVCONTAINERS.md#large-duplex-exec-regression): build the image once with `node scripts/build-guest-init.mjs`, then start the gateway with `DOCKAIR_INIT_IMAGE=dockair-vminit:0.42.0-io-0e5c9c706907`. This requires Node.js and selects the fix for new guests; the stock Containerization 0.42.0 guest can deadlock under duplex backpressure.
 
 If `DOCKER_CONTEXT` is set, unset it before using `DOCKER_HOST`, or pass `docker --host unix:///your/socket/path ...` explicitly. DockAir does not replace Docker's global socket or change your current Docker context.
 
@@ -134,6 +136,8 @@ docker compose -p dockair-dns -f examples/compose-dns/compose.yaml down
 
 DockAir-created networks resolve container names, short IDs and aliases, including shared aliases. Each network used as a workload's primary DNS network starts one additional 256 MiB, one-vCPU CoreDNS helper VM; removing the network removes its helper. New records converge within a few seconds. Helpers survive gateway shutdown with their last published records and recover after restart. See [service DNS behavior and limits](docs/SERVICE_DNS.md) and the exact [Compose verification matrix](docs/COMPOSE.md).
 
+For a complete build-and-edit workflow, the [Compose development example](examples/compose-development/README.md) builds a Python HTTP app, mounts its source from the host and connects to PostgreSQL by service name. Its verifier checks host edits, app recreation and database persistence across `down`/`up` with a Linux ext4 volume.
+
 The [two-network example](examples/compose-multinet/README.md) connects one client to frontend and backend services:
 
 ```sh
@@ -238,7 +242,9 @@ Containers created with `--rm` are removed after exit and native VM teardown, al
 
 Node.js Testcontainers **12.1.0** has native coverage for a `GenericContainer` HTTP service with explicit and automatic TCP/UDP host ports, concurrent services, environment/resource settings, exec streams/exit codes, file injection before startup, running-container copies and explicit stop/removal. Ryuk **0.14.0** also has native coverage for cleanup after client exit or SIGKILL. Select DockAir with `dockair env`, set `TESTCONTAINERS_HOST_OVERRIDE=127.0.0.1`, and leave `TESTCONTAINERS_RYUK_DISABLED` and `TESTCONTAINERS_RYUK_PRIVILEGED` unset. Use `.withExposedPorts(8080)` for an automatically assigned host port. The gateway must remain available while Ryuk cleans up.
 
-PostgreSQL and Redis modules **12.1.0** use their default data paths on new anonymous ext4 volumes. Dev Containers CLI **0.89.0** covers image-based startup and Dockerfile builds, local and public registry Features, two official templates, digest locking, workspace sharing, lifecycle commands, environment, exec and restart. The template/registry build passes with a populated builder cache; cold large-image download failures remain unresolved. A published-base UID rewrite control passes, while forced CLI updates using local-only images remain blocked. VS Code **1.140.0** with Dev Containers **0.469.0** has terminal, repeated editor-save, window-reload and guest-loopback HTTP forwarding coverage. One patched 2 GiB run passed all five file-delivery checks, but longer and 512 MiB replays reproduced pending saves after gateway restart. IDE recovery remains uncertified; the helper now also requires manual editor-ready observations. See the [Testcontainers matrix and database settings](docs/TESTCONTAINERS.md) and [Dev Containers setup and limits](docs/DEVCONTAINERS.md).
+PostgreSQL and Redis modules **12.1.0** use their default data paths on new anonymous ext4 volumes. Dev Containers CLI **0.89.0** covers image-based startup and Dockerfile builds, local and public registry Features, two official templates, digest locking, workspace sharing, lifecycle commands, environment, exec and restart. Selected registry builds pass, and a fresh Ubuntu base with 155.71 MB and 74.30 MB layers completed through the Docker driver. The UID harness now verifies both published and local image bases, including the CLI-generated UID image, home ownership and non-root workspace writes. CLI 0.89.0 disables automatic UID rewriting on macOS; its Linux-host branch is exercised only with a disposable test preloader. VS Code **1.140.0** with Dev Containers **0.469.0** has terminal, repeated editor-save, window-reload and guest-loopback HTTP forwarding coverage. An ordinary-launch 2 GiB replay passes all five editor-ready stages and a ten-minute soak with six fresh saves and two further gateway restarts on the unchanged VM. Earlier intermittent and 512 MiB pending-save failures remain documented; these bounded passes do not establish all-day IDE reliability. See the [Testcontainers matrix and database settings](docs/TESTCONTAINERS.md) and [Dev Containers setup and limits](docs/DEVCONTAINERS.md).
+
+Follow-up checks separated covered-window timer delays from a guest I/O deadlock. A scoped Containerization 0.42.0 patch passes concurrent duplex stress and a full 15-minute IDE API soak with 37 saves. See [patched guest setup and the stream regression](docs/DEVCONTAINERS.md#large-duplex-exec-regression). The stock guest remains affected; the validated image requires `DOCKAIR_INIT_IMAGE`. A separate host `VMNET_FAILURE`/NO-CARRIER condition recovered after restarting the native services. All 28 native development cases pass with the selected patched guest, covering builds, Compose, Dev Containers and Testcontainers. All-day/low-memory IDE behavior and the gateway-inspect reconnect race remain unverified.
 
 ## Development and verification
 
@@ -269,8 +275,8 @@ Default tests use a fixture runtime and exercise the real Docker CLI when instal
 
 ## Next milestones
 
-1. Resolve the remaining IDE pending-save/reconnect failure, then complete the stricter soak and low-memory recovery checks; verify cold large-image builds and end-to-end UID updates beyond the current controls.
-2. Broader Buildx image-store integration, including local base images and legacy builder-v2 REST clients.
+1. Verify all-day/low-memory IDE recovery and the gateway-inspect reconnect race beyond the passing patched 2 GiB API soak.
+2. Broader Buildx image-store integration and legacy builder-v2 REST clients beyond the verified tagged local-base workflow.
 3. Network connect/disconnect when Apple exposes a supported attachment-update API.
 4. Optional host inference integration, filesystem notifications and measured VM resource management.
 

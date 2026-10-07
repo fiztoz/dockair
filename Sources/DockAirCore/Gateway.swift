@@ -7,6 +7,7 @@ public actor Gateway {
     let mutations = MutationGate()
     let observedExits = ExitObservations()
     let buildKitExports = BuildKitExports()
+    let buildKitImages = BuildKitImages()
     let buildKitCapacity = BuildKitCapacity()
     var execs: [String: ExecSession] = [:]
     var monitors: [String: Task<Void, Never>] = [:]
@@ -155,6 +156,7 @@ public actor Gateway {
                             record, native, networks: store.snapshot().networks, health: healthStates[record.id]?.json))
                 case "POST start", "POST stop", "POST restart", "POST kill":
                     return try await lifecycle(request, ref: parts[1], action: parts[2])
+                case "POST rename": return try await renameContainer(request, ref: parts[1])
                 case "GET logs": return try await logs(request, ref: parts[1])
                 case "POST exec": return try await execCreate(request, ref: parts[1])
                 case "POST wait": return try await waitContainer(request, ref: parts[1])

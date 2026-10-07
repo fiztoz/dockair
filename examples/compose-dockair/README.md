@@ -17,4 +17,4 @@ docker compose -p dockair-demo down -v
 
 Run these commands from this directory. Each service has one vCPU and a 256 MiB memory limit. The worker's `unless-stopped` policy resumes unexpected exits while respecting manual stops. Health failures affect readiness only; they do not restart the container.
 
-This example verifies a Compose subset. Default networking, service DNS and network aliases remain future work. See the [Compose matrix](../../docs/COMPOSE.md) and [compatibility contract](../../docs/COMPATIBILITY.md).
+This example verifies a Compose subset with networking disabled. Default networking, scoped service DNS and aliases have separate examples in the [Compose matrix](../../docs/COMPOSE.md). See the [compatibility contract](../../docs/COMPATIBILITY.md) for supported behavior.

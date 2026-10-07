@@ -40,6 +40,12 @@ extension Gateway {
         for key in ["target", "platform"] where !request.value(key).isEmpty {
             arguments += ["--" + key, request.value(key)]
         }
+        // The native CLI reconciles shared builder configuration before each
+        // build. Preserve it so a classic build cannot disrupt Buildx sessions.
+        let builder = try await runtime.containers().first { $0["id"].string == "buildkit" }
+        let settings = try classicBuildSettings(
+            builder: builder, environment: buildRunner.environment ?? ProcessInfo.processInfo.environment)
+        arguments += settings.arguments
         let directory = store.directory + "/builds/context-" + newID()
         try privateDirectory(directory)
         do {
@@ -57,7 +63,7 @@ extension Gateway {
             throw error
         }
         let command = arguments
-        let runner = buildRunner
+        let runner = ProcessRunner(binary: buildRunner.binary, environment: settings.environment)
         let runtime = runtime
         return Response(contentType: "application/json") { output in
             defer { try? FileManager.default.removeItem(atPath: directory) }
@@ -82,6 +88,31 @@ extension Gateway {
             }
         }
     }
+}
+
+func classicBuildSettings(builder: JSON?, environment: [String: String]) throws
+    -> (arguments: [String], environment: [String: String])
+{
+    guard let builder else { return ([], environment) }
+    let configuration = builder["configuration"]
+    let cpus = configuration["resources"]["cpus"].int
+    let memory = configuration["resources"]["memoryInBytes"].int
+    guard cpus > 0, memory > 0 else { throw invalid("invalid shared builder resources") }
+    var arguments = ["--cpus", String(cpus), "--memory", String(memory)]
+    var environment = environment
+    for key in ["NO_COLOR", "BUILDKIT_COLORS"] {
+        environment.removeValue(forKey: key)
+        if let value = configuration["initProcess"]["environment"].strings.first(where: { $0.hasPrefix(key + "=") }) {
+            environment[key] = String(value.dropFirst(key.count + 1))
+        }
+    }
+    if configuration["ssh"].bool {
+        guard let agent = environment["SSH_AUTH_SOCK"], !agent.isEmpty else {
+            throw unsupported("classic build without the existing builder's SSH agent")
+        }
+        arguments += ["--ssh", "default"]
+    }
+    return (arguments, environment)
 }
 
 func archivePath(_ name: String) throws -> String {

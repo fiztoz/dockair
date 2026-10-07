@@ -130,7 +130,11 @@ func nativeDockerCLI() async throws {
                 "FROM alpine:3.22\nRUN printf built > /proof.txt\nENTRYPOINT [\"cat\"]\nCMD [\"/proof.txt\"]\n".utf8
             ).write(
                 to: URL(fileURLWithPath: context + "/Dockerfile"))
+            let builderBefore = try await runtime.container("buildkit")
             _ = try await call(["build", "--tag", tag, context])
+            let builderAfter = try await runtime.container("buildkit")
+            #expect(builderAfter["configuration"]["creationDate"] == builderBefore["configuration"]["creationDate"])
+            #expect(builderAfter["status"]["startedDate"] == builderBefore["status"]["startedDate"])
             _ = try await call(["image", "inspect", tag])
             let builtName = name + "-built"
             _ = try await call(["run", "-d", "--name", builtName, "--network", "none", tag])

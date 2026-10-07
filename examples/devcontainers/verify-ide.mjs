@@ -38,6 +38,7 @@ if (mode === "prepare") {
     dataDir: join(directory, "state"), dockerConfig: join(directory, "docker-config"),
     codeData: join(directory, "code-data"), codeExtensions: join(directory, "code-extensions"),
     dockerWrapper: join(directory, "docker"), extension,
+    initImage: process.env.DOCKAIR_INIT_IMAGE ?? null,
     protocolVersion: 3,
     proofLines: stages.map(stage => "ide-" + stage + "-ok:" + randomBytes(8).toString("hex")),
     checkpoints: [],
@@ -73,8 +74,10 @@ if (mode === "prepare") {
   await writeFile(session.dockerWrapper, [
     "#!/bin/sh", "unset DOCKER_CONTEXT", "export DOCKER_BUILDKIT=1",
     "export DOCKER_HOST=" + quote(environment.DOCKER_HOST), "export DOCKER_CONFIG=" + quote(session.dockerConfig),
-    "exec " + quote(docker) + ' "$@"', "",
+    "export DOCKAIR_DOCKER_BIN=" + quote(docker),
+    "exec " + quote(process.execPath) + " " + quote(join(example, "../../scripts/docker-reconnect.mjs")) + ' "$@"', "",
   ].join("\n"), { mode: 0o700 });
+  session.dockerReconnect = { script: join(example, "../../scripts/docker-reconnect.mjs"), timeoutSeconds: 30 };
   await writeFile(join(session.codeData, "User/settings.json"), JSON.stringify({
     "dev.containers.dockerPath": session.dockerWrapper,
     "dev.containers.logLevel": "debug",
@@ -110,6 +113,17 @@ if (mode === "prepare") {
     }
     session.codeArgs = ["--force-renderer-accessibility", "--user-data-dir", session.codeData, "--extensions-dir", session.codeExtensions,
       "--new-window", session.workspace];
+    if (process.env.DOCKAIR_IDE_TIMER_CONTROL === "1") {
+      session.codeArgs.unshift("--disable-background-timer-throttling");
+    }
+    if (process.env.DOCKAIR_IDE_API_PROBE === "1") {
+      const probe = join(directory, "api-probe");
+      await cp(join(example, "api-probe"), probe, { recursive: true });
+      await symlink(probe, join(session.codeExtensions, "dockair-local-test.dockair-api-probe-0.0.1"));
+      const authority = "dev-container+" + Buffer.from(JSON.stringify({ hostPath: session.workspace, localDocker: false })).toString("hex");
+      session.codeArgs = session.codeArgs.slice(0, -1).concat(["--folder-uri", "vscode-remote://" + authority + session.remoteWorkspace]);
+      session.apiProbe = { log: join(directory, "api-probe.jsonl"), seconds: 900 };
+    }
     await writeFile(manifest, JSON.stringify(session, null, 2));
     console.log(JSON.stringify({ session: manifest, code, codeArgs: session.codeArgs, containerID: session.containerID }, null, 2));
     console.log("In the integrated guest terminal, write the terminal proof shown in docs/DEVCONTAINERS.md.");
@@ -127,6 +141,13 @@ if (mode === "prepare") {
   assert.equal(session.workspace, join(session.directory, "dockair-workspace"));
   assert.equal(session.dataDir, join(session.directory, "state"));
   assert.equal(session.dockerConfig, join(session.directory, "docker-config"));
+  if (mode === "cleanup") {
+    // A failed/cancelled API runner may already have stopped this private
+    // gateway. Reopen only its recorded store so cleanup can be repeated.
+    const env = { ...hostEnvironment };
+    if (session.initImage) env.DOCKAIR_INIT_IMAGE = session.initImage;
+    await execute(dockair, ["start", "--data-dir", session.dataDir, "--socket", session.socket], { ...options, env });
+  }
   assert.equal(session.dockerWrapper, join(session.directory, "docker"));
   const environment = { ...hostEnvironment, DOCKER_HOST: "unix://" + session.socket, DOCKER_CONFIG: session.dockerConfig };
   const docker = async args => (await execute(session.dockerWrapper, args,
@@ -160,7 +181,9 @@ if (mode === "prepare") {
   };
   const restartGateway = async () => {
     await execute(dockair, ["stop", "--data-dir", session.dataDir, "--socket", session.socket], { ...options, env: hostEnvironment });
-    await execute(dockair, ["start", "--data-dir", session.dataDir, "--socket", session.socket], { ...options, env: hostEnvironment });
+    const env = { ...hostEnvironment };
+    if (session.initImage) env.DOCKAIR_INIT_IMAGE = session.initImage;
+    await execute(dockair, ["start", "--data-dir", session.dataDir, "--socket", session.socket], { ...options, env });
     return new Date().toISOString();
   };
   if (mode === "forward-check") {
@@ -299,10 +322,14 @@ if (mode === "prepare") {
     for (const id of ids) {
       await docker(["rm", "--force", "--volumes", id]);
     }
+    // rm --volumes removes anonymous volumes; Code's named cache remains.
+    // This endpoint uses only the recorded disposable fixture's private store.
+    const volumes = (await docker(["volume", "ls", "--format", "{{.Name}}"])).trim().split(/\s+/).filter(Boolean);
+    for (const volume of volumes) await docker(["volume", "rm", volume]);
     const built = (await docker(["image", "ls", "--format", "{{.Repository}}:{{.Tag}}"]))
       .trim().split(/\s+/).filter(reference => reference.startsWith(session.imagePrefix + ":"));
     for (const image of new Set(built)) await docker(["image", "rm", image]);
     await execute(dockair, ["stop", "--data-dir", session.dataDir, "--socket", session.socket], { ...options, env: hostEnvironment });
-    console.log("IDE test containers, image tags and private gateway removed; profile and proof files retained in " + session.directory);
+    console.log("IDE test containers, private named volumes, image tags and private gateway removed; profile and proof files retained in " + session.directory);
   }
 }

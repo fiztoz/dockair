@@ -13,4 +13,4 @@ fi
 if [[ -z "${DEVELOPER_DIR:-}" && -d /Applications/Xcode.app/Contents/Developer ]]; then
   export DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer
 fi
-exec xcrun swift test -j "${JOBS:-8}" --filter native
+exec xcrun swift test -j "${JOBS:-8}" --filter "${FILTER:-native}"

@@ -1,0 +1,10 @@
+{
+  "name": "dockair-api-probe",
+  "displayName": "DockAir disposable API probe",
+  "publisher": "dockair-local-test",
+  "version": "0.0.1",
+  "engines": { "vscode": "^1.90.0" },
+  "activationEvents": ["onStartupFinished"],
+  "extensionKind": ["ui"],
+  "main": "./extension.js"
+}

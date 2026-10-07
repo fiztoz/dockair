@@ -130,6 +130,11 @@ func nativeServiceDNSAndCompose() async throws {
             _ = try await call(compose + ["stop", "-t", "1"])
             _ = try await call(compose + ["start", "--wait", "--wait-timeout", "45"])
             #expect(try await call(["exec", reader, "wget", "-qO-", "http://web:8080/"]) == "dns-ready")
+            _ = try await call(compose + ["up", "-d", "--force-recreate", "--wait", "--wait-timeout", "45"])
+            #expect(try await call(compose + ["ps", "-q"]) != originalIDs)
+            #expect(
+                try await call(compose + ["exec", "-T", "reader", "wget", "-qO-", "http://api.internal:8080/"])
+                    == "dns-ready")
             _ = try await call(compose + ["down", "-t", "1"])
             _ = try await call(["rm", "-f", String(other)])
             _ = try await call(["network", "rm", String(otherNetwork)])

@@ -76,8 +76,13 @@ extension Gateway {
             &config, bindings: bindings, excluding: reservedHostPorts(snapshot: snapshot, native: nativePorts))
         defer { reservations.release() }
         let (mounts, created) = try store.resolveMounts(config)
+        // A renamed Docker container retains its native identity. Compose can
+        // then reuse the old Docker name while both VMs still exist.
+        let runtimeName =
+            snapshot.containers.values.contains { $0.runtimeName.lowercased() == name.lowercased() }
+            ? "dockair-" + id.prefix(48) : String(name)
         var record = ContainerRecord(
-            id: id, name: String(name), runtimeName: String(name), created: nowString(),
+            id: id, name: String(name), runtimeName: runtimeName, created: nowString(),
             config: config, platform: platform, mounts: mounts)
         var nativeCreated = false
         do {
@@ -143,6 +148,33 @@ extension Gateway {
         eventLabels["name"] = .string(record.name)
         eventLabels["image"] = record.config["Image"]
         emit("container", action, record.id, labels: eventLabels)
+        return Response()
+    }
+
+    func renameContainer(_ request: Request, ref: String) async throws -> Response {
+        guard request.body.isEmpty, request.query.keys.allSatisfy({ $0 == "name" }),
+            request.query["name"]?.count == 1
+        else { throw invalid("rename needs exactly one name and no body") }
+        let requested = request.value("name")
+        let name = requested.hasPrefix("/") ? String(requested.dropFirst()) : requested
+        try checkName(name)
+        let (record, native) = try await lookup(ref)
+        if let native, native["configuration"]["labels"]["io.dockair.id"].string != record.id {
+            throw conflict("container ownership changed before rename")
+        }
+        if record.serviceDNSPath != nil && discoveryName(name) == "dockair-dns-ready.invalid" {
+            throw invalid("reserved container DNS name")
+        }
+        try store.update { snapshot in
+            guard !snapshot.containers.values.contains(where: { $0.name.lowercased() == name.lowercased() }) else {
+                throw conflict("container name is already in use: \(name)")
+            }
+            snapshot.containers[record.id]?.name = name
+        }
+        var labels = record.config["Labels"]
+        labels["name"] = .string(name)
+        labels["oldName"] = .string("/" + record.name)
+        emit("container", "rename", record.id, labels: labels)
         return Response()
     }
 

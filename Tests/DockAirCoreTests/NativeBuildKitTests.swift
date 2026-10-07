@@ -37,6 +37,9 @@ func nativeBuildKitSessions() async throws {
     let automaticTag = String(builder) + ":automatic"
     let driverTag = String(builder) + ":docker-driver"
     let driverLoadTag = String(builder) + ":docker-load"
+    let localBaseName = String(builder) + "-base"
+    let localBaseTag = localBaseName + ":latest"
+    let derivedTag = String(builder) + ":derived"
     @Sendable func call(_ arguments: [String]) async throws -> String {
         FileHandle.standardError.write(Data("Checking docker \(arguments.joined(separator: " "))\n".utf8))
         let result = try await docker.run(arguments, timeout: .seconds(240))
@@ -47,10 +50,28 @@ func nativeBuildKitSessions() async throws {
         }
         return String(decoding: result.stdout + result.stderr, as: UTF8.self)
     }
+    @Sendable func removeProofContainer() async throws {
+        let deadline = ContinuousClock.now.advanced(by: .seconds(30))
+        while true {
+            do {
+                _ = try await call(["rm", String(builder)])
+                return
+            } catch let error as APIError {
+                // Process exit precedes VM teardown. The API deliberately
+                // returns a retryable error after its five-second budget.
+                guard error.description.contains("native VM teardown is still in progress; retry removal"),
+                    ContinuousClock.now < deadline
+                else { throw error }
+                try await Task.sleep(for: .milliseconds(100))
+            }
+        }
+    }
     @Sendable func cleanup() async {
         await dockerServer.stop()
         for record in store.snapshot().containers.values { try? await runtime.delete(record.runtimeName, force: true) }
-        for tag in [imageTag, loadTag, automaticTag, driverTag, driverLoadTag] { try? await runtime.deleteImage(tag) }
+        for tag in [imageTag, loadTag, automaticTag, driverTag, driverLoadTag, localBaseTag, derivedTag] {
+            try? await runtime.deleteImage(tag)
+        }
         for name in [String(builder), automaticBuilder] {
             _ = try? await docker.run(["buildx", "rm", name], timeout: .seconds(10))
         }
@@ -63,7 +84,7 @@ func nativeBuildKitSessions() async throws {
             tag, "cat", "/result",
         ])
         #expect(result.trimmingCharacters(in: .whitespacesAndNewlines) == "session-context")
-        _ = try await call(["rm", String(builder)])
+        try await removeProofContainer()
     }
     do {
         _ = try await call([
@@ -146,6 +167,43 @@ func nativeBuildKitSessions() async throws {
         ])
         #expect(try String(contentsOfFile: driverOutput + "/result", encoding: .utf8) == "session-context")
         #expect(try FileManager.default.contentsOfDirectory(atPath: driverOutput) == ["result"])
+        let localContext = directory + "/local-context"
+        try privateDirectory(localContext)
+        try Data("FROM alpine:3.22\nRUN dd if=/dev/zero of=/base-data bs=1024 count=160\nENV DOCKAIR_BASE=local\n".utf8)
+            .write(to: URL(fileURLWithPath: localContext + "/Dockerfile"))
+        _ = try await call(["buildx", "build", "--tag", localBaseTag, localContext])
+        // A local image name matching a Dockerfile stage must not replace that
+        // stage. Source policy applies only to resolved image sources.
+        try Data(
+            """
+            ARG BASE_IMAGE=alpine:3.22
+            FROM alpine:3.22 AS \(localBaseName)
+            RUN printf stage-correct > /stage
+            FROM ${BASE_IMAGE}
+            RUN test "$DOCKAIR_BASE" = local && test "$(wc -c < /base-data)" = 163840
+            COPY --from=\(localBaseName) /stage /stage
+            CMD ["cat", "/stage"]
+            """.utf8
+        ).write(to: URL(fileURLWithPath: localContext + "/Dockerfile"))
+        _ = try await call([
+            "buildx", "build", "--no-cache", "--build-arg", "BASE_IMAGE=" + localBaseTag,
+            "--tag", derivedTag, localContext,
+        ])
+        #expect(
+            try await call([
+                "run", "--name", String(builder), "--network", "none", "--memory", "256m", "--cpus", "1", derivedTag,
+            ]).trimmingCharacters(in: .whitespacesAndNewlines) == "stage-correct")
+        try await removeProofContainer()
+        // An explicit pull must consult the registry rather than silently
+        // substituting the native local-only base.
+        let pull = try await docker.run(
+            [
+                "buildx", "build", "--pull", "--progress", "plain", "--build-arg", "BASE_IMAGE=" + localBaseTag,
+                localContext,
+            ], timeout: .seconds(60))
+        let pullOutput = String(decoding: pull.stdout + pull.stderr, as: UTF8.self)
+        #expect(pull.code != 0)
+        #expect(pullOutput.contains("failed to resolve source metadata for docker.io/library/" + localBaseTag))
         await cleanup()
         #expect(try await runtime.container("buildkit")["status"]["state"].string == "running")
     } catch {

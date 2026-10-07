@@ -16,7 +16,7 @@ test:
 	$(SWIFT) test -j $(JOBS) $(if $(FILTER),--filter "$(FILTER)")
 
 test-native:
-	./scripts/verify-native.sh
+	FILTER="$(FILTER)" ./scripts/verify-native.sh
 
 check:
 	$(SWIFT) format lint --strict --recursive Sources Tests Package.swift

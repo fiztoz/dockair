@@ -37,6 +37,21 @@ actor FixtureRuntime: ContainerRuntime {
     var buildKitConnections = 0
     var buildKitFinished = 0
     var loadedImageArchives: [Data] = []
+    var imageBlobs: [String: Data] = [:]
+    var imageBlobReads = 0
+    func useImageBlobs(_ blobs: [String: Data]) { imageBlobs = blobs }
+    func imageBlobSize(_ digest: String) throws -> Int64 {
+        guard let data = imageBlobs[digest] else { throw missing("image blob", digest) }
+        return Int64(data.count)
+    }
+    func imageBlob(_ digest: String, offset: Int64, length: Int) throws -> Data {
+        imageBlobReads += 1
+        guard let data = imageBlobs[digest], offset >= 0, offset <= data.count else {
+            throw missing("image blob", digest)
+        }
+        let start = Int(offset)
+        return data.subdata(in: start..<min(start + length, data.count))
+    }
     var imageLoadReferences = ["docker.io/library/loaded:latest"]
     var failImageLoad = false
     private var holdImageLoad = false

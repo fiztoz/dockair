@@ -33,7 +33,7 @@ final class BuildKitLease: Sendable {
 struct BuildKitLink: Sendable {
     let raw: DuplexConnection
     let channel: any Channel
-    let multiplexer: HTTP2StreamMultiplexer.SendableView
+    let multiplexer: NIOHTTP2Handler.StreamMultiplexer
 
     static func make(
         on loop: any EventLoop, mode: NIOHTTP2Handler.ParserMode,
@@ -50,7 +50,7 @@ struct BuildKitLink: Sendable {
             }
         }
         let raw = Mutex<DuplexConnection?>(nil)
-        let mux = Mutex<HTTP2StreamMultiplexer.SendableView?>(nil)
+        let mux = Mutex<NIOHTTP2Handler.StreamMultiplexer?>(nil)
         let rawChannel: any Channel
         do {
             rawChannel = try await ClientBootstrap(group: loop)
@@ -69,7 +69,15 @@ struct BuildKitLink: Sendable {
         do {
             let channel = try await ClientBootstrap(group: loop)
                 .channelInitializer { channel in
-                    channel.configureHTTP2Pipeline(mode: mode) { stream in
+                    var configuration = NIOHTTP2Handler.ConnectionConfiguration()
+                    // gRPC's bandwidth-delay probes exceed the web-oriented
+                    // 200 control frames/30s default during large local layers.
+                    // Retain a bounded rate alongside connection/stream limits.
+                    configuration.controlFrameRateLimit.maximumCount = 16384
+                    return channel.configureHTTP2Pipeline(
+                        mode: mode, connectionConfiguration: configuration,
+                        streamConfiguration: .init()
+                    ) { stream in
                         guard streams.register(stream) else {
                             return stream.eventLoop.makeFailedFuture(APIError(503, "too many BuildKit streams"))
                         }
@@ -81,7 +89,9 @@ struct BuildKitLink: Sendable {
                             stream.closeFuture.whenComplete { _ in task?.cancel() }
                             return stream.eventLoop.makeSucceededFuture(())
                         } catch { return stream.eventLoop.makeFailedFuture(error) }
-                    }.map { multiplexer in mux.withLock { $0 = multiplexer.sendableView } }
+                    }.map { multiplexer in
+                        mux.withLock { $0 = multiplexer }
+                    }
                 }.withConnectedSocket(descriptors[1]).get()
             return Self(raw: raw.withLock { $0! }, channel: channel, multiplexer: mux.withLock { $0! })
         } catch {

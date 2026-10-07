@@ -32,6 +32,7 @@ The additional [compose-dns example](../examples/compose-dns/README.md) uses a d
 | Stop, restart and removal | Records disappear and return as native addresses change |
 | Helper restart | Running guests receive the helper's new IPv4 address through their read-only resolver files |
 | Gateway restart | Keeps the existing helper run and resumes publication |
+| Forced recreation after recovery | Creates new workload IDs under the original Compose names and restores alias-based HTTP |
 | DNS transport | UDP, TCP, empty successful AAAA replies for local names, and upstream resolution of `example.com` |
 | `compose stop/start`, `down` | Restores healthy services, then removes workloads, networks and helpers |
 
@@ -55,9 +56,23 @@ The [compose-multinet example](../examples/compose-multinet/README.md) has a fro
 
 All attachments must be selected at container creation. Apple Container 1.3.1 has no public attachment-update operation, so a changed network list requires recreation. DNS visibility follows verified memberships; it does not enforce network traffic isolation.
 
+## Application development matrix
+
+The [Compose development example](../examples/compose-development/README.md) exercises a Dockerfile-built Python HTTP app and PostgreSQL with an ext4 database volume through DockAir 0.19.0. Its `nativeComposeDevelopment` regression runs the dependency-free Node verifier against a private gateway and unique project.
+
+| Workflow | Coverage |
+| --- | --- |
+| `up -d --build --wait` | Docker-driver Buildx builds the app; database and app become healthy |
+| Service DNS and writes | App connects to `db`, reads a counter and commits an increment |
+| Automatic loopback port | Host HTTP requests use the address returned by `compose port` |
+| Host source edit | Changed `message.txt` is visible in the app through its bind mount |
+| App force recreation | App receives a new container ID and retains the database counter |
+| `down`, then `up --wait` | Database receives a new container ID while retaining its data on the named ext4 volume |
+| Cleanup | `down --volumes --rmi local` removes the unique project, data volume and app image |
+
 ## Outside this matrix
 
-Dynamic port allocation, network connect/disconnect, gateway priorities, Docker Buildx sessions, `docker update`, `compose watch`, Swarm deployment options and arbitrary existing Compose stacks are not supported by this matrix. The Opossum example is a separate native integration.
+Dynamic network connect/disconnect, gateway priorities, `docker update`, `compose watch`, Swarm deployment options and arbitrary existing Compose stacks are not supported by this matrix. Additional Buildx operations have their own [build matrix](BUILDKIT.md). The Opossum example is a separate native integration.
 
 The 0.6.2 verification also exercises this matrix alongside the optional four-gateway stress workload, retaining the examples' original health settings. Exec startup now has a separate budget, and the terminal harness retries notifications during Docker's initial resize. See the [timing verification record](VERIFICATION.md#062-health-timeouts-and-terminal-timing).
 
@@ -75,6 +90,9 @@ make check FILTER=nativeMultipleNetworks DOCKAIR_TEST_RUNTIME=/usr/local/bin/con
 # Focused Compose + supervision run, also testing inherited image HEALTHCHECK:
 make check FILTER=nativeSupervisionAndCompose \
   DOCKAIR_TEST_RUNTIME=/usr/local/bin/container DOCKAIR_TEST_BUILD=1
+
+# Dockerfile app, host edits, PostgreSQL writes and persistence:
+make test-native FILTER=nativeComposeDevelopment DOCKAIR_TEST_BUILD=1
 ```
 
 Use the path to the installed Apple `container` binary. The Apple service must already be running. The Compose test keeps registry credentials isolated while retaining the user's installed CLI plugin directories. See the exact tested versions and results in [VERIFICATION.md](VERIFICATION.md).

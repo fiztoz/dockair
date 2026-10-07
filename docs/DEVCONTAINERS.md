@@ -1,6 +1,6 @@
 # Dev Containers on DockAir
 
-DockAir 0.18 verifies image-based startup and Dockerfile builds with a local v2 Feature using **Dev Containers CLI 0.89.0**, **Node 26.2.0** and **Alpine 3.22**. With **VS Code 1.140.0 / Dev Containers 0.469.0**, one patched 2 GiB run passed all five file-delivery checkpoints, but a fresh longer replay reproduced pending saves and remote extension-host timeouts. The patched 512 MiB comparison passed initial/repeated saves and normal window reload, then stalled after gateway restart. IDE recovery and sustained responsiveness remain uncertified. The broader CLI scenario also exercises official registry templates and the public `common-utils` Feature with a digest lock. A separate 2 GiB Code session verifies editor HTTP forwarding. These results cover the selected configurations; arbitrary templates, Features and Compose-based Dev Containers remain unverified.
+DockAir 0.19 verifies image-based startup and Dockerfile builds with a local v2 Feature using **Dev Containers CLI 0.89.0**, **Node 26.2.0** and **Alpine 3.22**, plus a Compose-built Python/PostgreSQL CLI workspace. With **VS Code 1.140.0 / Dev Containers 0.469.0**, one patched 2 GiB run passed all five file-delivery checkpoints, but a fresh longer replay reproduced pending saves and remote extension-host timeouts. The patched 512 MiB comparison passed initial/repeated saves and normal window reload, then stalled after gateway restart. A later ordinary-launch 2 GiB replay passes all five editor-ready stages and a ten-minute/two-restart soak on the unchanged VM. The later investigation traced one failure to a guest I/O deadlock and separately reproduced covered-window timer delays. The patched guest plus timer flag passes a 15-minute API soak with 37 saves; a fresh 512 MiB API replay also passes 37 document rounds and two timed gateway outages using the new client helper. Repeated Code launches against an older 512 MiB guest still reproduce long delays, and all-day stability remains unverified. The broader CLI scenario also exercises official registry templates and the public `common-utils` Feature with a digest lock. A separate 2 GiB Code session verifies editor HTTP forwarding. These results cover the selected configurations; arbitrary templates, Features and Compose workspaces remain unverified.
 
 ## Image-based workflow
 
@@ -36,7 +36,27 @@ The [build configuration](../examples/devcontainers/build/.devcontainer/devconta
 | Reuse and restart | Repeated `up` and stop/up retain the same container ID and installed tool |
 | Cleanup | Containers, anonymous volumes and the uniquely tagged build image are removed |
 
-This verifies a local Feature with no external dependencies. The separate registry scenario below exercises one public Feature; arbitrary installers, dependency ordering and end-to-end UID rewriting remain uncertified. The CLI appends Feature stages to the Dockerfile, so this scenario does not require a separately loaded local base image.
+This verifies a local Feature with no external dependencies. The separate registry scenario below exercises one public Feature, and the UID scenario exercises a derived local base. Arbitrary installers and dependency ordering remain unverified. The CLI appends Feature stages to the Dockerfile, so this scenario does not require a separately loaded local base image.
+
+## Compose application workspace
+
+The [Compose configuration](../examples/devcontainers/compose/.devcontainer/devcontainer.json) selects the `app` service and `/app` workspace from the [Python/PostgreSQL development example](../examples/compose-development/README.md), with root, no UID update or environment probe, and the normal application command. The [verifier](../examples/devcontainers/verify-compose.mjs) copies the application into its temporary workspace. `nativeDevContainersCompose` passed with CLI 0.89.0 and Compose 5.6.0.
+
+| Operation | Evidence |
+| --- | --- |
+| Build and startup | CLI-generated Compose build and run overrides start the application and PostgreSQL |
+| Guest application | HTTP on guest loopback returns the expected message after database initialization over service DNS |
+| Workspace and environment | Exec uses `/app`, receives `remoteEnv` and writes a file visible on the host |
+| Lifecycle | `postCreateCommand` runs once; `postStartCommand` runs again after stop/up |
+| Reuse and restart | Repeated `up` and stop/up retain the app's container ID |
+| Cleanup | The unique project, database volume and generated app image are removed |
+
+Compose 5.6.0 uses Buildx Bake. With the CLI's ordinary host temporary directory, its generated Dockerfile is outside the build context and Bake rejects it before contacting DockAir. The verifier sets `TMPDIR` only for its child processes to `.devcontainer/generated` inside the temporary workspace. This retains Bake's ordinary filesystem entitlement checks without a wildcard grant. The fixture verifies this explicit configuration; ordinary host-temp paths and GUI attachment/recovery for the Compose workspace are not certified. See [Bake's filesystem entitlements](https://docs.docker.com/reference/cli/docker/buildx/bake/#allow-extra-privileged-entitlement---allow).
+
+```sh
+make test-native FILTER=nativeDevContainersCompose \
+  DOCKAIR_TEST_BUILD=1 DOCKAIR_TEST_DEVCONTAINERS=1
+```
 
 ## Registry templates and Features
 
@@ -44,19 +64,65 @@ The [registry scenario](../examples/devcontainers/verify-registry.mjs) downloads
 
 A second case applies `ghcr.io/devcontainers/templates/docker-existing-dockerfile:1.3.2` and uses its generated `.devcontainer/Dockerfile` / `..` context unchanged. A supplied Alpine Dockerfile creates a proof file, and the same registry Feature installs Git. The script verifies the proof, tool and frozen-lock reuse. These two templates cover image and Dockerfile configurations; they do not certify every template or Feature installer. Feature options disable Zsh/Oh My Zsh, package upgrades and user creation.
 
-The passing registry run used a populated builder cache. Initial native image pulling exceeded the 180-second client deadline, and two cold Docker-driver builds lost their streams while downloading the larger base-image layers (`connection is draining`). An independent native `container build` using the same public base completed and populated the builder cache; subsequent DockAir builds passed. Cold large-image download behavior remains unresolved. The harness does not automatically warm the builder or conceal a failed cold run. Pulled public images and builder cache remain; only test containers and tags matching the temporary workspace hash are removed.
+The original registry run used a populated builder cache after cold download failures. Version 0.19 fixes premature HTTP/2 stream closure and permits bounded gRPC bandwidth-probe traffic. A fresh Docker-driver build from `mcr.microsoft.com/devcontainers/base:ubuntu-24.04` downloaded its 155.71 MB, 74.30 MB, 28.86 MB and 13.46 MB layers, then returned a proof through local output. The original Alpine registry fixture and additional cold images remain separate checks. The harness does not reset shared cache or automatically warm the builder to hide a failure.
 
-## UID rewrite controls
+## UID rewrites and local base images
 
-The [UID scenario](../examples/devcontainers/verify-uid.mjs) builds the pinned CLI's actual `scripts/updateUID.Dockerfile` using the public Alpine Dev Container base. It checks the rewritten `vscode` UID/GID and home ownership in a real guest. If the requested host GID belongs to another existing group, the CLI script preserves the old GID; on this machine host UID/GID `503:20` becomes guest `503:1000`, because Alpine's `dialout` group already owns GID 20.
+The [UID scenario](../examples/devcontainers/verify-uid.mjs) builds the pinned CLI's actual `scripts/updateUID.Dockerfile` using the public Alpine Dev Container base, checks rewritten `vscode` IDs and home ownership, and derives another UID image from a previously loaded local-only build. If the requested host GID belongs to another existing group, the CLI script preserves the old GID; on this machine host `503:20` becomes guest `503:1000`, because Alpine's `dialout` group already owns GID 20. Expectations are derived from each base's group table.
 
-CLI 0.89.0 disables automatic UID updates on macOS. A temporary Node preloader changes only that test process's platform to Linux, exercising the CLI's UID branch with the actual host IDs. Its generated UID build uses the previously built local image and fails. The CLI wraps the build error without the underlying Docker stderr, so the script independently replays the UID build with modern Buildx: BuildKit tries to resolve the local-only tag from Docker Hub and rejects it. The scenario passes only if the public-image rewrite succeeds and both expected local-image controls fail at their specified stages. This is explicit blocker coverage, not a working end-to-end UID update or a native Linux-host certification. The preloader does not modify the installed CLI.
+CLI 0.89.0 disables automatic UID updates on macOS. A temporary Node preloader changes only the test process's platform to Linux and exercises the CLI's UID branch with actual host IDs. Its generated local-base UID build now succeeds. The scenario verifies the derived image, `developer` UID/GID and home ownership, non-root Feature execution, and a workspace write reaching the host. A separate modern Buildx invocation repeats the local-base UID derivation. This verifies the forced CLI branch on this macOS gateway; it does not certify a native Linux host. The preloader leaves the installed CLI unchanged.
+
+Docker-driver Buildx resolves tagged native images through a read-only OCI session store. Source policies match escaped, anchored image references and leave Dockerfile stage names intact. Explicit `--pull` bypasses native-image policy injection. The separate raw remote BuildKit proxy does not provide this adapter.
 
 ## VS Code staged editor verification
 
 The manual [IDE helper](../examples/devcontainers/verify-ide.mjs) prepares a private gateway, an isolated VS Code profile and a Docker wrapper bound to that gateway. It uses the installed Dev Containers extension and copies the build configuration with **2 GiB RAM and one CPU** for the IDE. The copy sets `shutdownAction: "none"` so closing the test client cannot stop the guest and invalidate recovery verification. **Reopen in Container** reuses the CLI-created container and installs the matching Alpine arm64 VS Code server. The integrated guest terminal executes the Feature tool and architecture check; subsequent remote-editor saves pass independent exact-content checks on both host and guest.
 
+New fixtures use the [Docker reconnect helper](../scripts/docker-reconnect.mjs). For the selected local Unix socket, it retries `inspect` only on missing/refused socket connection errors for up to 30 seconds. It waits for that socket before starting `exec`, then launches the command exactly once. API errors, permission failures, explicit host/context overrides and other commands pass through without retries. Inspection output is buffered up to 16 MiB so failed-attempt `[]` output cannot contaminate the successful JSON. Cancellation stops waiting and forwards its signal. A socket can still disappear between the exec preflight and its single launch; the helper does not replay that command. The generated wrapper pins the actual Node/Docker paths and endpoint, and the session retains its selected init image across gateway restarts. Existing fixtures keep their original wrapper until recreated.
+
+To use the helper with your ordinary DockAir endpoint, generate an executable wrapper:
+
+```sh
+node scripts/make-docker-wrapper.mjs
+# For a different gateway:
+node scripts/make-docker-wrapper.mjs --socket /absolute/private/docker.sock --output ./bin/docker-ide-private
+```
+
+The [generator](../scripts/make-docker-wrapper.mjs) prints the absolute `dev.containers.dockerPath` setting to add to your Code settings. Its default is `DOCKAIR_SOCKET`, then `DOCKAIR_HOME/docker.sock`, then `~/.dockair/docker.sock`. It pins Node/Docker paths and the chosen endpoint while preserving the ordinary Docker configuration. It only creates the wrapper; it does not change Code settings, start a gateway or select a global Docker context. The selected gateway still needs the patched guest configuration described below. Reload the remote window after setting the path.
+
 The first corrected 2 GiB run passed all five file checkpoints and final verification, retaining its original container ID and native start time. A later replay showed why file delivery alone is insufficient: its settled challenge initially missed the host file, then reached disk while Code continued displaying a dirty marker and pending save. The 512 MiB replay also left its post-reconnect edit pending despite host-file delivery. Protocol 3 therefore adds explicit manual editor-ready observations; neither failing replay passed the stricter baseline or entered the optional soak. An independent raw exec replay proved output loss at the old 64-frame queue limit, and the fix waits for socket delivery instead of dropping burst output. It does not resolve every IDE symptom. The [run ledger](VERIFICATION.md) retains the failures and the earlier passing file-delivery replay.
+
+A later default 2 GiB session passed protocol 3's baseline, then stalled on its sixth soak save. A separate isolated launch with `--disable-background-timer-throttling` passed all five baseline stages and six fresh editor-ready saves over **643.354 seconds**, including two additional gateway restarts without a VM restart. Window placement changed to recover desktop-tool input, and occlusion during that successful soak is unconfirmed. A same-profile ordinary launch without the flag also passes all five stages and six fresh editor-ready saves over **641.700 seconds**, with two additional gateway restarts. Those bounded passes do not eliminate the earlier intermittent failures.
+
+A later automated API probe reproduced **36–37 second save/write delays with the ordinary window covered**, after earlier operations passed. The first timer-flag comparison passed 28 saves over 332 seconds; the covered replay passed **29 saves over 476.550 seconds**, with no five-second warnings. See the [verification ledger](VERIFICATION.md). To prepare an isolated timer comparison, use `DOCKAIR_IDE_TIMER_CONTROL=1 node examples/devcontainers/verify-ide.mjs prepare` and launch its printed arguments. This records the flag in the session; it changes no global Code setting and does not fix the separate native duplex-stream failure below. The flag must reach a newly started Code process; passing it to an already running ordinary instance is not sufficient evidence. Automated API checks do not replace manual editor-ready observations.
+
+Gateway restart can also trigger Dev Containers' misleading `Container no longer exists` error when its inspection races with the temporarily missing Docker socket. Check the guest with `docker inspect` after DockAir is running, then reload/reopen the Dev Container connection. The observed guest survived with its original start time. Automatic recovery from that race is not verified.
+
+### Large duplex exec regression
+
+The native-backed [stream check](../examples/devcontainers/verify-exec-stream.mjs) creates a uniquely labelled guest and runs five exact 5 MiB stdin/stdout round trips. It bounds each transfer and removes its own guest after success or failure:
+
+```sh
+node examples/devcontainers/verify-exec-stream.mjs
+node examples/devcontainers/verify-exec-stream.mjs --native
+node examples/devcontainers/verify-exec-stream.mjs --stress
+node examples/devcontainers/verify-exec-stream.mjs --native --stress
+```
+
+Select DockAir with `DOCKER_HOST`, or set `DOCKAIR_VERIFY_DOCKER` to an isolated fixture's Docker wrapper. `DOCKAIR_VERIFY_IMAGE` selects a different image; the default is `alpine:3.22`. The native comparison uses Apple Container directly for exec while retaining the same owned-guest setup and cleanup. `--stress` adds twelve concurrent 50 MiB transfers, paused readers with an unrelated-exec deadline, delayed stdin consumption, stderr, EOF, nonzero exit, terminal output and cancellation under backpressure. Transfers verify exact hashes/counts and have 20-second deadlines.
+
+The failure was traced to a circular pipe wait in the guest's shared `vminitd` I/O thread. The [Containerization 0.42.0 patch](../scripts/patches/containerization-0.42.0-io-backpressure.patch) adds bounded nonblocking output with writable-event resumption. A matched unpatched guest stalls; the patched guest passes the transfer/lifecycle controls and a full **15-minute API soak with 37 saves**, including mixed Docker/native transfer stress. This fixes the measured native deadlock. Keep the timer flag for the separate covered-window delay; all-day reliability and the earlier gateway-inspect reconnect race are not certified by this run.
+
+Use a patched guest image only for the selected DockAir gateway:
+
+```sh
+# Rebuild the pinned guest image:
+node scripts/build-guest-init.mjs
+# Use the image tag printed by the helper (already loaded on the validation host):
+DOCKAIR_INIT_IMAGE=dockair-vminit:0.42.0-io-0e5c9c706907 ./bin/dockair start
+```
+
+The setting applies at gateway startup and explicitly selects the init image for **new guests**. An already running gateway must be stopped and restarted with the setting; existing guests must be recreated to use the patch. It does not replace Apple's default image or installed executables. The repository Dockerfile rebuild completed, and the rebuilt image passes both saved stress modes including cancellation. Restarting the native container services recovered the separate host `VMNET_FAILURE`/NO-CARRIER condition. The [verification ledger](VERIFICATION.md) retains the failed controls and recovery evidence. The final concurrent matrix passes all **28 native development cases**, with the shared builder unchanged. These results support the documented workflows with the patched guest and timer workaround. You can use other applications and cover the IDE normally. During a measured save/build test, avoid sleep, reloading the test window, or restarting the gateway/native services; ordinary resource contention can still slow work.
 
 To repeat the manual check after building `bin/dockair` and installing the pinned CLI:
 
@@ -106,7 +172,7 @@ Close that isolated VS Code window before cleanup:
 node examples/devcontainers/verify-ide.mjs cleanup /private/tmp/dockair-ide-SESSION/session.json
 ```
 
-`checkpoint` requires the operator's `--editor-ready` confirmation, compares exact host and guest file contents, verifies the workspace ownership label, the unchanged running guest and a `.vscode-server` process, then saves an ordered timestamped record including `editorReady: true`. The helper does not inspect the GUI itself. Failed proof checks clear any prior completion flag and record the failing stage; each verification Docker call has a 30-second deadline. `check` requires all five readiness records and the recorded gateway restart before repeating those checks. Earlier protocol-2 sessions contain file evidence but lack these readiness records; prepare a fresh run for protocol 3. The helper never writes `ide-proof.txt`; perform the saves in the remote editor. These are manual observations with independent content checks, not an unattended GUI test or proof of arbitrary-session reliability. `cleanup` selects containers by the exact temporary workspace label, removes that workspace's generated image tags and stops only its private gateway. The profile, logs and proof files remain in the printed temporary directory. The helper's disposable profile trusts the fixture authored by this repository; use it only for this check.
+`checkpoint` requires the operator's `--editor-ready` confirmation, compares exact host and guest file contents, verifies the workspace ownership label, the unchanged running guest and a `.vscode-server` process, then saves an ordered timestamped record including `editorReady: true`. The helper does not inspect the GUI itself. Failed proof checks clear any prior completion flag and record the failing stage; each verification Docker call has a 30-second deadline. `check` requires all five readiness records and the recorded gateway restart before repeating those checks. Earlier protocol-2 sessions contain file evidence but lack these readiness records; prepare a fresh run for protocol 3. The helper never writes `ide-proof.txt`; perform the saves in the remote editor. These are manual observations with independent content checks, not an unattended GUI test or proof of arbitrary-session reliability. `cleanup` selects containers by the exact temporary workspace label, removes named volumes from that fixture's private store and its generated image tags, and stops only its private gateway. The profile, logs and proof files remain in the printed temporary directory. The helper's disposable profile trusts the fixture authored by this repository; use it only for this check.
 
 ### Longer reconnect and save check
 
@@ -115,6 +181,31 @@ After the five stages and `check` pass, start an optional soak with `soak-next S
 `soak-check SESSION --editor-ready` requires the last fresh save to be at least ten minutes after soak start and at least 60 seconds after the final gateway restart; its challenge must have been issued after that restart. It repeats the exact-content and unchanged-guest checks and records `soak.verifiedAt`. A pending challenge, too few saves, insufficient elapsed time or missing recovery cannot pass. The same commands support the 512 MiB configuration. This is a bounded manual soak, not a claim of indefinite IDE reliability.
 
 If Code retains a dirty marker, pending save or connection error, run `editor-failed SESSION` instead of confirming readiness. It records the operator's observation at the next stage and clears completion flags, including any soak result. Preserve the logs and proof, close the isolated client, then run normal cleanup. A disk-content success cannot override an unresolved client failure.
+
+### Automated API recovery check
+
+The disposable [API probe](../examples/devcontainers/api-probe/extension.js) measures `workspace.fs` write/read and `WorkspaceEdit` / `TextDocument.save` independently. Every successful document round requires a clean document and exact read-back; fresh filenames and reopening avoid Code's cached-model lifetime. The probe operates only in the selected remote test workspace and never writes the manual `ide-proof.txt`. Its local JSONL log records operation durations, failures and the client run ID.
+
+Prepare a separate fixture with the patched guest and timer workaround:
+
+```sh
+DOCKAIR_INIT_IMAGE=dockair-vminit:0.42.0-io-0e5c9c706907 \
+DOCKAIR_IDE_MEMORY=512m DOCKAIR_IDE_TIMER_CONTROL=1 DOCKAIR_IDE_API_PROBE=1 \
+  node examples/devcontainers/verify-ide.mjs prepare
+node examples/devcontainers/verify-ide-api.mjs run /private/tmp/dockair-ide-SESSION/session.json
+```
+
+`run` launches only that isolated client, waits for remote activation, and schedules two eight-second gateway outages across fresh document rounds after the probe reaches its one-minute cadence. The [outage control](../examples/devcontainers/verify-reconnect.mjs) first proves that ordinary inspection fails while the socket is absent, then checks recovered JSON, a single exec write, prompt genuine-missing-container errors and the unchanged native start time. The fifteen-minute check requires both outages within the same API run, different fresh rounds, a document API call actually waiting across each outage, successful open/clean saves, identical final host/guest contents and no operation exceeding 30 seconds. Stale schedules fail before stopping the gateway. It records `apiProbeResults`, separately from manual editor-ready flags. The runner closes its client and removes that fixture's test resources on completion or failure, retaining its profile, manifest and logs. Use a fresh fixture dedicated to this check; restarting the local client against an old 512 MiB guest can retain multiple Code server generations and has reproduced long delays.
+
+For an already active API fixture, individual controls are available:
+
+```sh
+node examples/devcontainers/verify-reconnect.mjs /private/tmp/dockair-ide-SESSION/session.json --during-save
+node examples/devcontainers/verify-ide-api.mjs /private/tmp/dockair-ide-SESSION/session.json --reconnect
+node --test scripts/tests/docker-reconnect.test.mjs
+```
+
+The first command requires an active probe past its initial two-minute phase. The final check waits for neither an unfinished probe nor operator input: run it after the probe's `completed` event. These are supported-API and native-identity checks; they do not create manual GUI observations or establish all-day stability, debugger behavior or arbitrary non-root/Compose IDE recovery.
 
 ## Editor HTTP forwarding
 
@@ -170,6 +261,6 @@ The `up` result includes the container ID for later `docker stop` or `docker rm 
 
 `HostConfig.Mounts` accepts `Consistency: "cached"` for bind mounts as an advisory hint using Apple's ordinary VirtioFS behavior. It does not select a different cache implementation or promise a synchronization deadline. Explicit `consistent` / `delegated` modes, hints on named volumes and cache options in the short `-v` syntax remain unsupported. Host-to-guest file notification delivery is unverified; the test checks file contents through explicit reads.
 
-Host-backed workspace binds do not provide arbitrary Linux ownership changes. Both workspace examples run as root. Executing a Feature tool as the existing UID 1000 user does not certify non-root workspace writes or ownership changes. New anonymous and opt-in named [ext4 volumes](LINUX_VOLUMES.md) provide separate Linux storage semantics. The public-image UID rewrite control passes, but forced CLI UID updates and local-image `FROM` still need image-store integration. Buildx's Docker and remote driver workflows are documented in [BUILDKIT.md](BUILDKIT.md). A separate root IDE session verifies one loopback HTTP tunnel through Code's Ports view. Forwarding recovery, debugger attachment, shell environment probes, GUI tooling, remote IDE extension installation and non-root VS Code sessions remain unverified.
+Host-backed workspace binds do not provide arbitrary Linux ownership changes. Both workspace examples run as root. The separate UID scenario verifies non-root workspace writes with the rewritten host UID and the CLI's group-collision behavior; it does not establish arbitrary ownership changes. New anonymous and opt-in named [ext4 volumes](LINUX_VOLUMES.md) provide separate Linux storage semantics. Published-image and local-base UID rewrites pass, including the forced CLI Linux-host branch. Buildx's Docker and remote driver workflows are documented in [BUILDKIT.md](BUILDKIT.md). A separate root IDE session verifies one loopback HTTP tunnel through Code's Ports view. Forwarding recovery, debugger attachment, shell environment probes, GUI tooling, remote IDE extension installation and non-root VS Code sessions remain unverified.
 
 The workflow follows the [official CLI](https://github.com/devcontainers/cli/tree/v0.89.0), the [v2 Feature specification](https://github.com/devcontainers/spec/blob/main/docs/specs/devcontainer-features.md) and its [startup/build path](https://github.com/devcontainers/cli/blob/v0.89.0/src/spec-node/singleContainer.ts). DockAir's [compatibility contract](COMPATIBILITY.md) applies to every generated Docker request.
