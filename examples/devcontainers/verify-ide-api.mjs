@@ -5,6 +5,7 @@ import { readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { promisify } from "node:util";
 import { fileURLToPath } from "node:url";
+import { validateAPIEvidence } from "./ide-api-evidence.mjs";
 
 const execute = promisify(execFile);
 if (process.argv[2] === "run") {
@@ -102,22 +103,8 @@ assert.equal(manifest, join(session.directory, "session.json"));
 assert.equal(session.workspace, join(session.directory, "dockair-workspace"));
 assert.equal(session.dockerWrapper, join(session.directory, "docker"));
 const entries = (await readFile(join(session.directory, "api-probe.jsonl"), "utf8")).trim().split("\n").map(JSON.parse);
-const activation = entries.findLast(entry => entry.event === "activation" && entry.scheme === "vscode-remote");
-assert.ok(activation, "launch the prepared API-probe client and wait for remote activation");
-assert.equal(activation.remote, "dev-container");
-const run = entries.filter(entry => entry.run === activation.run);
-assert.ok(!run.some(entry => ["failed", "error"].includes(entry.event)), "the API probe recorded a failure");
-assert.ok(run.filter(entry => entry.event === "end").every(entry => entry.elapsedMs <= 30_000), "a delayed operation cannot certify responsiveness");
-const completed = run.find(entry => entry.event === "completed");
-assert.ok(completed, "wait for the full fifteen-minute API probe to complete");
-const elapsedMs = Date.parse(completed.at) - Date.parse(activation.at);
-assert.ok(elapsedMs >= 900_000, "the measured run must last at least fifteen minutes");
-const documents = run.filter(entry => entry.event === "document-round-ok");
-const files = run.filter(entry => entry.event === "fs-round-ok");
-assert.ok(documents.length >= 6 && files.length >= 6);
-const states = run.filter(entry => entry.event === "save-state");
-assert.equal(states.length, documents.length);
-assert.ok(states.every(entry => entry.saved && !entry.dirty && !entry.closed));
+const { activation, run, completed, elapsedMs, documents, files, restarts } =
+  validateAPIEvidence(entries, session.reconnectChecks, { recovery });
 const options = { timeout: 35_000, maxBuffer: 4 * 1024 * 1024 };
 const docker = async args => (await execute(session.dockerWrapper, args, options)).stdout;
 const [details] = JSON.parse(await docker(["inspect", "--type", "container", session.containerID]));
@@ -132,20 +119,6 @@ for (const [filename, kind, round] of [
   assert.ok(value.startsWith(kind + ":" + activation.run + ":" + round + ":"));
   assert.match(value, /^[^\n]+\n$/);
   assert.equal(await docker(["exec", session.containerID, "cat", session.remoteWorkspace + "/" + filename]), value);
-}
-const restarts = (session.reconnectChecks ?? []).filter(check => check.execOnce && check.apiRun === activation.run
-  && Date.parse(check.startedAt) >= Date.parse(activation.at)
-  && Date.parse(check.completedAt) <= Date.parse(completed.at));
-if (recovery) {
-  assert.ok(restarts.length >= 2, "replay at least two timed gateway outages during the same API run");
-  assert.ok(new Set(restarts.map(check => check.saveRound)).size >= 2, "the outages must challenge different fresh saves");
-  for (const check of restarts) {
-    const starts = run.filter(entry => entry.event === "start" && entry.round === check.saveRound && entry.kind.startsWith("document."));
-    assert.ok(starts.some(start => Date.parse(start.at) >= Date.parse(check.inspectionStartedAt)
-      && Date.parse(start.at) < Date.parse(check.gatewayReadyAt)
-      && run.some(end => end.event === "end" && end.kind === start.kind && end.round === start.round
-        && Date.parse(end.at) >= Date.parse(check.gatewayReadyAt))), "a fresh document API call must actually wait across each outage");
-  }
 }
 const result = {
   run: activation.run, activationAt: activation.at, completedAt: completed.at, elapsedMs,

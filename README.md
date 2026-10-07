@@ -244,12 +244,14 @@ Node.js Testcontainers **12.1.0** has native coverage for a `GenericContainer` H
 
 PostgreSQL and Redis modules **12.1.0** use their default data paths on new anonymous ext4 volumes. Dev Containers CLI **0.89.0** covers image-based startup and Dockerfile builds, local and public registry Features, two official templates, digest locking, workspace sharing, lifecycle commands, environment, exec and restart. Selected registry builds pass, and a fresh Ubuntu base with 155.71 MB and 74.30 MB layers completed through the Docker driver. The UID harness now verifies both published and local image bases, including the CLI-generated UID image, home ownership and non-root workspace writes. CLI 0.89.0 disables automatic UID rewriting on macOS; its Linux-host branch is exercised only with a disposable test preloader. VS Code **1.140.0** with Dev Containers **0.469.0** has terminal, repeated editor-save, window-reload and guest-loopback HTTP forwarding coverage. An ordinary-launch 2 GiB replay passes all five editor-ready stages and a ten-minute soak with six fresh saves and two further gateway restarts on the unchanged VM. Earlier intermittent and 512 MiB pending-save failures remain documented; these bounded passes do not establish all-day IDE reliability. See the [Testcontainers matrix and database settings](docs/TESTCONTAINERS.md) and [Dev Containers setup and limits](docs/DEVCONTAINERS.md).
 
-Follow-up checks separated covered-window timer delays from a guest I/O deadlock. A scoped Containerization 0.42.0 patch passes concurrent duplex stress and a full 15-minute IDE API soak with 37 saves. See [patched guest setup and the stream regression](docs/DEVCONTAINERS.md#large-duplex-exec-regression). The stock guest remains affected; the validated image requires `DOCKAIR_INIT_IMAGE`. A separate host `VMNET_FAILURE`/NO-CARRIER condition recovered after restarting the native services. All 28 native development cases pass with the selected patched guest, covering builds, Compose, Dev Containers and Testcontainers. All-day/low-memory IDE behavior and the gateway-inspect reconnect race remain unverified.
+Follow-up checks separated covered-window timer delays from a guest I/O deadlock. A scoped Containerization 0.42.0 patch passes concurrent duplex stress and a full 15-minute IDE API soak with 37 saves. See [patched guest setup and the stream regression](docs/DEVCONTAINERS.md#large-duplex-exec-regression). The stock guest remains affected; the validated image requires `DOCKAIR_INIT_IMAGE`. A separate host `VMNET_FAILURE`/NO-CARRIER condition recovered after restarting the native services. All 28 native development cases pass with the selected patched guest, covering builds, Compose, Dev Containers and Testcontainers. A later fresh 512 MiB API run also passed two timed gateway outages with the scoped reconnect client. An accumulated-state client-relaunch run failed responsiveness checks; all-day and repeated-client low-memory reliability remain unresolved. See the [automated API recovery check](docs/DEVCONTAINERS.md#automated-api-recovery-check) for the exact boundary.
 
 ## Development and verification
 
+The combined gate requires Node.js 22 or newer for offline client and evidence-verifier regressions; these tests need no npm install, editor or native VM. `make test` runs only Swift tests, and `make test-scripts` runs only the offline Node tests.
+
 ```sh
-make check          # Swift formatting and tests
+make check          # Swift formatting/tests and offline Node tests
 make build          # bin/dockair
 
 # Real Docker CLI / Apple microVM tests (the Apple service must be running):
@@ -275,7 +277,7 @@ Default tests use a fixture runtime and exercise the real Docker CLI when instal
 
 ## Next milestones
 
-1. Verify all-day/low-memory IDE recovery and the gateway-inspect reconnect race beyond the passing patched 2 GiB API soak.
+1. Verify all-day and repeated-client low-memory IDE recovery beyond the passing fresh 512 MiB two-outage API run; retain the failed accumulated-state replay as an unresolved case.
 2. Broader Buildx image-store integration and legacy builder-v2 REST clients beyond the verified tagged local-base workflow.
 3. Network connect/disconnect when Apple exposes a supported attachment-update API.
 4. Optional host inference integration, filesystem notifications and measured VM resource management.

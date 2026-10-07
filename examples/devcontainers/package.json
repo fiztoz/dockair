@@ -3,7 +3,7 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "test": "node --test ../../scripts/tests/docker-reconnect.test.mjs"
+    "test": "node --test ../../scripts/tests/*.test.mjs"
   },
   "dependencies": {
     "@devcontainers/cli": "0.89.0"

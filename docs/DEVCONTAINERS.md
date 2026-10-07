@@ -186,6 +186,8 @@ If Code retains a dirty marker, pending save or connection error, run `editor-fa
 
 The disposable [API probe](../examples/devcontainers/api-probe/extension.js) measures `workspace.fs` write/read and `WorkspaceEdit` / `TextDocument.save` independently. Every successful document round requires a clean document and exact read-back; fresh filenames and reopening avoid Code's cached-model lifetime. The probe operates only in the selected remote test workspace and never writes the manual `ide-proof.txt`. Its local JSONL log records operation durations, failures and the client run ID.
 
+The [evidence validator](../examples/devcontainers/ide-api-evidence.mjs) requires paired, unique operation starts/ends, finite nonnegative durations of at most 30 seconds, and complete, ordered successful rounds with matching clean/open save states. It rejects stalled round scheduling or completion more than 90 seconds after the last successful round; elapsed wall time alone cannot certify a soak. Outages must be distinct, ordered eight-second gaps in the selected run, with both an API operation spanning recovery and the challenged round successfully saved/read back afterward. Older runs cannot supply missing evidence. The final verifier still checks the running native identity and exact host/guest file contents; synthetic log tests do not replace those checks.
+
 Prepare a separate fixture with the patched guest and timer workaround:
 
 ```sh
@@ -202,10 +204,12 @@ For an already active API fixture, individual controls are available:
 ```sh
 node examples/devcontainers/verify-reconnect.mjs /private/tmp/dockair-ide-SESSION/session.json --during-save
 node examples/devcontainers/verify-ide-api.mjs /private/tmp/dockair-ide-SESSION/session.json --reconnect
-node --test scripts/tests/docker-reconnect.test.mjs
+make test-scripts  # all offline reconnect, generated-wrapper and evidence tests
 ```
 
 The first command requires an active probe past its initial two-minute phase. The final check waits for neither an unfinished probe nor operator input: run it after the probe's `completed` event. These are supported-API and native-identity checks; they do not create manual GUI observations or establish all-day stability, debugger behavior or arbitrary non-root/Compose IDE recovery.
+
+The reconnect client bounds local inspection attempts as well as retry delays by one 30-second budget. A hung inspection is terminated without emitting incomplete JSON; cancellation forwards the caller's signal and escalates to killing a signal-resistant Docker client after 250 ms. The diagnostic `DOCKAIR_DOCKER_TIMEOUT_MS` override accepts an integer from 1 through 30000 to shorten inspection/socket-preflight waits; other values retain the default. It never imposes a runtime limit on an already launched exec or replays that command. Explicit host/context overrides (including attached `-H…`/`-c…` forms), remote endpoints, genuine API errors and mutations remain non-retried. Offline tests cover these boundaries and are included in `make check`/CI with Node.js 22 or newer; no npm packages or live containers are needed.
 
 ## Editor HTTP forwarding
 

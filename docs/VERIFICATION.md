@@ -1,5 +1,31 @@
 # Swift verification record
 
+## Offline IDE recovery hardening (2026-10-07)
+
+**Summary.** This continuation hardens the existing reconnect client and its evidence gate; it does **not** establish new live IDE reliability. Hung local inspections now obey their budget, cancellation reaps a signal-resistant Docker client, and known Docker global options before `inspect` retain recovery without overriding explicit endpoint selection. The final API verifier rejects incomplete or contradictory traces before running its existing native-identity and host/guest content checks.
+
+### Root cause and fix
+
+- `scripts/docker-reconnect.mjs` previously checked the retry deadline only after awaiting the child. A hung child never returned to that check; forwarding a signal once also left the wrapper waiting if the child ignored it. Each retried inspection now has a timer for the **remaining shared budget**. Timeout discards partial JSON and returns a diagnostic; cancellation forwards the original signal and escalates after 250 ms, then preserves the caller's signal. Ordinary exec is never replayed or given an execution-duration limit. The optional shorter-budget diagnostic setting is documented in [Dev Containers](DEVCONTAINERS.md#automated-api-recovery-check).
+- Command detection assumed `inspect`/`exec` occupied the first argument. It now consumes known global option values before locating the command. Explicit long and attached short host/context overrides still opt out. Subprocess regressions also check generated-wrapper quoting, selected-endpoint isolation, permissions, failure propagation and refusal to overwrite unrelated files.
+- `verify-ide-api.mjs` previously counted success records and tested individual end durations, without proving complete paired operations or a successful challenged round. Synthetic traces demonstrated acceptance of unmatched/duplicate operations, a missing challenged success, duplicate outage evidence, negative durations, invalid timestamps, stale completion and success evidence removed into another run. `ide-api-evidence.mjs` now validates producer ordering, complete contiguous rounds, unique starts/ends/save states, finite bounded timing, recent round cadence/completion, and distinct outage-to-success relationships. The real Docker identity/content checks and separation from manual editor flags remain in the caller.
+
+The prior CI gate ran Swift checks only. `make check` now includes all offline Node tests, with Node 22 configured in CI; `make test` remains Swift-only and `make test-scripts` is the standalone offline gate. No npm dependency installation is needed for these tests.
+
+### Experiment ledger and validation
+
+| Experiment | Result and boundary |
+| --- | --- |
+| Archived original helper with three new focused regressions | **0/3 passed**: hung inspection exceeded the shortened budget, signal-resistant child blocked cancellation, and a global-option-prefixed inspection failed instead of retrying. Each watchdog cleaned its disposable processes. |
+| Independent default-budget control, with no timeout override | Original helper still waited at **32,010 ms** and required the watchdog. Updated helper returned status 1 at **30,043 ms**, with the timeout diagnostic and no partial stdout. Both used deliberately hung fake Docker clients, not native containers. |
+| Original API verifier against 17 producer-shaped synthetic cases | **9 passed / 8 failed assertions**: the eight malformed cases above were incorrectly accepted. The healthy trace and existing rejection/identity controls passed. |
+| Updated offline suite | **39/39 passed**: 14 reconnect, 5 generated-wrapper and 20 verifier tests. Verifier tests execute the real checker against disposable manifests/files plus an explicitly fake Docker client, including retained identity and host/guest mismatch rejection. |
+| Retained real success-log replay, `dockair-ide-fqZniZ` | Pure validation accepts **37 document / 37 filesystem rounds**, two outages, **917,632 ms**. This reuses the October 6 log; it neither launches Code nor rechecks today's guest. |
+| Retained failed-log replay, `dockair-ide-Pn7P2d` | Rejected because the API probe recorded a failure. The earlier accumulated-state failure is not reclassified as a success. |
+| Combined local gate | `make check` passes on Node **26.2.0**: **39 Node tests**, strict Swift formatting, **140 enabled Swift tests / 165 total / 25 native skips**. Swift tests took **2.008 s**. Node 22 CI execution has not been observed in this session. |
+
+No native VM, Apple service, shared builder or ordinary Code profile was changed. No fresh fifteen-minute/all-day soak was run. Repeated-client and accumulated-state low-memory reliability remain unresolved; this change makes future recovery evidence stricter rather than claiming that workload fixed.
+
 ## IDE inspection recovery and 512 MiB follow-up (2026-10-06)
 
 The continuation resumes the remaining IDE-recovery task. Docker CLI **29.8.2**, Dev Containers **0.469.0** and the selected `dockair-vminit:0.42.0-io-0e5c9c706907` guest are used. Times in this record are UTC.
