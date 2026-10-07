@@ -252,6 +252,7 @@ final class ExitObservations: Sendable {
         var runByContainer: [String: String] = [:]
         var runs: [String: Run] = [:]
         var registrations: [UUID: Registration] = [:]
+        var pendingRemovalCodes: [String: Int32] = [:]
 
         mutating func prune(_ runID: String) {
             guard let run = runs[runID], run.waiters == 0, runByContainer[run.container] != runID else { return }
@@ -312,6 +313,7 @@ final class ExitObservations: Sendable {
 
     func started(container: String, runID: String) {
         state.withLock { state in
+            state.pendingRemovalCodes.removeValue(forKey: container)
             let previous = state.runByContainer.updateValue(runID, forKey: container)
             if state.runs[runID] == nil { state.runs[runID] = Run(container: container) }
             state.runs[runID]?.failure = nil
@@ -332,10 +334,19 @@ final class ExitObservations: Sendable {
     func failure(_ runID: String) -> String? { state.withLock { $0.runs[runID]?.failure } }
     func runID(container: String) -> String? { state.withLock { $0.runByContainer[container] } }
     func code(_ runID: String) -> Int32? { state.withLock { $0.runs[runID]?.code } }
+    /// Preserve a positively known native-removal result across metadata-save
+    /// failure in this gateway. This is not a removal notification or durable state.
+    func setPendingRemovalCode(container: String, code: Int32?) {
+        state.withLock { $0.pendingRemovalCodes[container] = code }
+    }
+    func pendingRemovalCode(container: String) -> Int32? {
+        state.withLock { $0.pendingRemovalCodes[container] }
+    }
     /// Removal retires the container while already registered wait
     /// responses retain their result. Their last release prunes the run.
     func retire(container: String, exitCode: Int32?) {
         state.withLock { state in
+            state.pendingRemovalCodes.removeValue(forKey: container)
             for (id, registration) in state.registrations where registration.container == container {
                 state.registrations[id]?.removed = true
                 state.registrations[id]?.removalCode = exitCode

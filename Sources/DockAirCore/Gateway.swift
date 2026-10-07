@@ -120,6 +120,7 @@ public actor Gateway {
             return try Response(json: ["message": "DockAir is stopping; containers continue running"])
         case "GET /containers/json": return try await listContainers(request)
         case "POST /containers/create": return try await createContainer(request)
+        case "POST /containers/prune": return try await pruneContainers(request)
         case "GET /images/json": return try await listImages(request)
         case "POST /images/create": return try pullImage(request)
         case "POST /images/load": return try await loadImages(request)

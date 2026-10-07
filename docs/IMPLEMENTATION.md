@@ -35,6 +35,7 @@ DockAir targets macOS and Apple's container stack. Swift lets it use public nati
 | Sources/DockAirCore/HTTP.swift, HTTPConnections.swift | Private Unix sockets, bounded HTTP requests, response streams, connection/task drainage and local client |
 | Gateway.swift, Containers.swift | Routing, lifecycle, ownership and exit observation |
 | ContainerUpdate.swift | Store-only restart-policy updates, request validation and pending-retry reassessment |
+| ContainerPrune.swift | Validated label selection and sequential non-forcing removal of quiescent managed containers |
 | AutoRemove.swift | Reconciled removal after native teardown, anonymous-volume cleanup and persistence retries |
 | Runtime.swift | Apple Swift/XPC clients, native configuration, images, networks and exec |
 | NativeExitObservation.swift | Native wait submission before start, buffered exit replies and independent observation cancellation |

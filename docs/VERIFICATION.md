@@ -1,5 +1,32 @@
 # Swift verification record
 
+## Quiescent container prune and removal-result retry (2026-10-08)
+
+**Implemented:** `POST /containers/prune` / `docker container prune` selects managed, quiescent created/stopped/missing-native records and delegates to the existing non-forcing deletion path under the mutation gate. Running/transitional/unknown native states, active exit observers, pending restarts and mismatched ownership are skipped. All volumes are retained. The response reports committed IDs and an unmeasured `SpaceReclaimed: 0`. Errors stop the batch without undoing prior removals; cancellation does not begin another item after current cleanup returns.
+
+Filters are limited to `label` and `label!`, in existing array/boolean-set encodings. Unsupported filters, including `until`, are rejected before effects. Positive conditions are conjunctive; a negative group excludes the conjunction of its active conditions, with an empty group selecting nothing. This follows the label-group implementation in [Moby 26.1.0 prune](https://raw.githubusercontent.com/moby/moby/v26.1.0/daemon/prune.go) and [MatchKVList](https://raw.githubusercontent.com/moby/moby/v26.1.0/api/types/filters/parse.go), rather than the current CLI documentation's generic OR wording. This is an explicit API subset, not full prune equivalence. Image, volume and network pruning remain unsupported; a multi-endpoint `docker system prune` can complete its container step before failing elsewhere.
+
+### Short regression evidence
+
+- **14 new Swift test functions**, including parameterized route/filter/failure matrices and a real Docker CLI fixture, cover API 1.41–1.45/unversioned routing; idempotence; label existence/value and positive/negative groups; malformed/unsupported requests before deletion; created/exited/dead selection with running/transitional/pending/observer/foreign/untracked controls; named/anonymous volume retention; sequential partial failure and destroy events; failed-save retry and removed waiters; pending exec/scheduler cleanup; observed exit 17; and cancellation during a native-delete fixture that deliberately ignores cancellation until released.
+- The first focused run exposed an incorrect test oracle: the fixture named `neither` still has `team=red`, so the key-only `label=team` condition must include it. Only that expected list was corrected; key/value matching logic was not weakened.
+- `containerPruneDockerClient` uses **Docker CLI 29.8.2**, **Node 26.2.0**, an explicit private Unix socket and private Docker configuration. Unsupported mixed `until` filters preserve the candidate; CLI label/negative-label flags remove only the intended ID, retain controls and remain idempotent. Docker's `--force` bypasses its confirmation prompt; the fixture proves no native forced deletion occurs.
+- Final `make check` passes **39 JavaScript tests** (13.838 s), Node syntax checks, strict Swift formatting and **193 enabled Swift tests / 218 total / 25 native skips** (2.388 s, excluding compilation). The new real-client fixture passes in **0.620 s**. All 25 tracked JavaScript files are parsed by the Node-only gate; no TypeScript source was introduced.
+- `make build` passes in **75.27 s**, refreshing repository-local `bin/dockair` (**0.19.0 / API 1.45**) without installing or restarting a service. `git diff --check` and **135 local Markdown link targets** pass. No release or push was performed.
+- An initial cold review identified the retry defect below. After its correction, a separate bounded read-only review found no remaining concrete blocker. These reviews are static evidence, not native validation.
+
+### Removal-save retry RCA
+
+**Symptom / root cause:** the shared deletion path successfully deleted a never-started native container, then a metadata save failed. It computed removal status only after that save, so a retry saw no native snapshot and lost the previously established zero status. The registered removed waiter stayed pending until retry, but then completed with an unknown code. Earlier assertions checked completion, not the status value.
+
+**Reproduction:** strengthening `containerPruneFailedSaveRetainsMetadataAndWaiterUntilRetry` to require status zero failed with `waiter.removal.code == nil` before the fix. The fixture replaces `state.json` with a directory to force the real Store commit to fail after native deletion.
+
+**Fix:** compute the known result before native deletion, retain it in `ExitObservations.pendingRemovalCodes` only after successful native deletion/already-absent handling, and notify removed waiters only after metadata commits. A retry uses the receipt only if the native resource is absent and no persisted/observed exit code is available. Any present native resource, a newly observed run, or completed retirement clears the temporary receipt.
+
+**Validation / boundary:** the original failing assertion now passes. A replacement native run invalidates the old zero, an arbitrary missing-native record without a receipt remains unknown, an observed exit 17 is preserved, and new observation/retirement clear the receipt. It is in-memory, scoped to this gateway, and does not recover a result across a gateway restart or make native deletion and Store commit atomic. External native changes remain outside a cross-client transaction guarantee.
+
+All execution in this slice used offline fixtures or repository-local builds. No real prune, native VM/build workflow, shared-builder change, service restart, remote CI or long-run soak was performed. Long-run work remains deferred.
+
 ## Digest-qualified native-local BuildKit inputs (2026-10-07)
 
 **Implemented:** the Docker-driver image-source adapter now accepts native-local `repository@sha256:…` and `repository:tag@sha256:…` records when their explicit digest exactly equals the validated native root descriptor. It reuses the existing source-policy and read-only OCI reverse-session store. A digest-qualified record creates only the supplied pinned alias and canonical repository/digest alias, never a mutable tag or implicit `latest`. Mismatching index/manifest digests are skipped before descriptor authorization. Tagged aliases, native `buildReference` precedence, caller pull/custom-policy bypasses, nested frontend propagation, session limits and content bounds remain unchanged.

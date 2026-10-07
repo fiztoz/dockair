@@ -296,6 +296,7 @@ extension Gateway {
             guard runtimeError(error).status == 404 else { throw error }
             native = nil
         }
+        if native != nil { observedExits.setPendingRemovalCode(container: record.id, code: nil) }
         if let native, native["configuration"]["labels"]["io.dockair.id"].string != record.id {
             throw conflict("container ownership changed before removal")
         }
@@ -309,9 +310,22 @@ extension Gateway {
             if record.restartPending { throw conflict("container is restarting; use force to remove it") }
             if record.exitCode != nil, record.observedStart != nil { try await awaitNativeTeardown(record) }
         }
+        let removalCode: Int32?
+        if let native, native["status"]["startedDate"].optionalString == nil {
+            removalCode = 0
+        } else if native == nil || record.observedStart == native?["status"]["startedDate"].optionalString {
+            removalCode =
+                record.exitCode ?? observedExits.code(observedExits.runID(container: record.id) ?? "")
+                ?? (native == nil ? observedExits.pendingRemovalCode(container: record.id) : nil)
+        } else {
+            removalCode = nil
+        }
         do { try await runtime.delete(record.runtimeName, force: request.flag("force")) } catch {
             if runtimeError(error).status != 404 { throw error }
         }
+        // Native deletion and metadata commit are separate effects. Retain a
+        // known result for a same-gateway retry, but do not finish waiters yet.
+        observedExits.setPendingRemovalCode(container: record.id, code: removalCode)
         await removeExecs(container: record.id)
         if automatic {
             // Retain the container record until anonymous-volume cleanup and
@@ -341,14 +355,6 @@ extension Gateway {
         restartBackoff.removeValue(forKey: record.id)
         monitorRunIDs.removeValue(forKey: record.id)
         monitorStarts.removeValue(forKey: record.id)
-        let removalCode: Int32?
-        if let native, native["status"]["startedDate"].optionalString == nil {
-            removalCode = 0
-        } else if native == nil || record.observedStart == native?["status"]["startedDate"].optionalString {
-            removalCode = record.exitCode ?? observedExits.code(observedExits.runID(container: record.id) ?? "")
-        } else {
-            removalCode = nil
-        }
         observedExits.retire(container: record.id, exitCode: removalCode)
         ConsoleInput.remove(directory: store.directory, id: record.terminalID)
         if request.flag("v") && !automatic {

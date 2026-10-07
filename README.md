@@ -108,6 +108,16 @@ docker rm exit-demo
 
 DockAir resumes observation of runs that remain alive after a gateway restart. A run whose exit was missed (for example, one that finishes while DockAir is stopped) still has an unknown exit code. DockAir reports this explicitly; it does not reconstruct historical native events.
 
+## Container cleanup
+
+`docker container prune` removes quiescent created, stopped and stale/missing-native containers managed by DockAir. Prefer a label selector and retain Docker's confirmation prompt:
+
+```sh
+docker container prune --filter 'label=purpose=local-dev'
+```
+
+Running/transitional containers, pending restarts, active exit observations and replaced native ownership are skipped. Named and anonymous volumes are retained. `label` and `label!` filters are supported; `until` is rejected before deletion. All positive label conditions must match; a negative group excludes containers matching every condition in that group. Reclaimed bytes are not measured (`SpaceReclaimed: 0`). A failure stops the batch without undoing earlier removals. Use the container-specific command: image/volume/network/system pruning is unsupported, and a multi-endpoint `docker system prune` may remove containers before failing on another endpoint. See the [compatibility contract](docs/COMPATIBILITY.md).
+
 ## Restart policies, health checks and Compose
 
 ```sh

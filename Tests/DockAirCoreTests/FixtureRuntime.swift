@@ -5,6 +5,19 @@ import Foundation
 
 actor FixtureRuntime: ContainerRuntime {
     var createCount = 0
+    var deleteAttempts: [String] = []
+    var forcedDeletes: [String] = []
+    var failingDeletes: Set<String> = []
+    func failDelete(_ name: String) { failingDeletes.insert(name) }
+    private var heldDeletion: String?
+    private var deletionContinuation: CheckedContinuation<Void, Never>?
+    var deletionPending: Bool { deletionContinuation != nil }
+    func pauseDeletion(_ name: String) { heldDeletion = name }
+    func releaseDeletion() {
+        heldDeletion = nil
+        deletionContinuation?.resume()
+        deletionContinuation = nil
+    }
     var records: [String: JSON] = [:]
     var networkRecords: [String: JSON] = [:]
     var listedImages: [JSON] = [fixtureImage]
@@ -181,7 +194,11 @@ actor FixtureRuntime: ContainerRuntime {
             throw conflict("container is not running")
         }
     }
-    func delete(_ name: String, force: Bool) throws {
+    func delete(_ name: String, force: Bool) async throws {
+        deleteAttempts.append(name)
+        if force { forcedDeletes.append(name) }
+        if heldDeletion == name { await withCheckedContinuation { deletionContinuation = $0 } }
+        if failingDeletes.contains(name) { throw APIError(502, "fixture delete failure") }
         if deleteRequiresStopped, !force, records[name]?["status"]["state"].string == "running" {
             throw conflict("native VM is still running")
         }
