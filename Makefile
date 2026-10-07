@@ -1,4 +1,4 @@
-.PHONY: build test test-scripts test-native check format clean
+.PHONY: build test check-syntax test-scripts test-native check format clean
 
 # Full Xcode includes Swift Testing; do not change the user's global xcode-select.
 DEVELOPER_DIR ?= $(shell if test -d /Applications/Xcode.app/Contents/Developer; then echo /Applications/Xcode.app/Contents/Developer; else xcode-select -p; fi)
@@ -16,8 +16,14 @@ build:
 test:
 	$(SWIFT) test -j $(JOBS) $(if $(FILTER),--filter "$(FILTER)")
 
+# --check is parse-only in Node, but can execute scripts in compatibility runtimes.
+# Refuse those runtimes before enumerating any repository entry points.
+check-syntax:
+	"$(NODE)" -e 'if (process.versions.bun || process.release.name !== "node" || process.versions.node.split(".")[0] !== "26") { console.error("Syntax checks require Node.js 26"); process.exit(1); }'
+	git ls-files -z -- '*.js' '*.mjs' '*.cjs' | xargs -0 -n1 "$(NODE)" --check
+
 # Node.js 26 offline regressions; no npm packages or native VMs required.
-test-scripts:
+test-scripts: check-syntax
 	"$(NODE)" --test scripts/tests/*.test.mjs
 
 test-native:

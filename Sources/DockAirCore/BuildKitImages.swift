@@ -53,19 +53,33 @@ actor BuildKitImages {
             let reference = (nativeReference.isEmpty ? configuration["name"].string : nativeReference)
                 .replacingOccurrences(of: "registry-1.docker.io/", with: "docker.io/", options: .anchored)
             let descriptor = configuration["descriptor"]
-            guard validBuildKitDescriptor(descriptor), !reference.contains("@"),
+            guard validBuildKitDescriptor(descriptor),
                 !reference.hasPrefix("sha256:"), !reference.isEmpty, !reference.contains("*"),
                 reference.utf8.count <= 4096
             else { continue }
-            let pinned = imageRepository(reference) + "@" + descriptor["digest"].string
+            let repository = imageRepository(reference)
+            let digest = descriptor["digest"].string
+            let pinned = repository + "@" + digest
+            let sources: [String]
+            if reference.contains("@") {
+                let parts = reference.split(separator: "@", omittingEmptySubsequences: false)
+                guard parts.count == 2, !repository.isEmpty, !parts[0].hasSuffix(":"),
+                    parts[1] == digest, !reference.contains("?"),
+                    reference.rangeOfCharacter(from: .whitespacesAndNewlines.union(.controlCharacters)) == nil
+                else { continue }
+                // A stored digest reference must name this exact root. Never
+                // substitute an index for a manifest, or expose a naked tag.
+                sources = [reference, pinned]
+            } else {
+                sources = [reference, pinned, reference + "@" + digest]
+            }
             let update = BuildKitField.encode([
                 .string(1, "oci-layout://" + pinned),
                 .init(
                     number: 2, wire: 2, bytes: BuildKitField.encode([.string(1, "oci.session"), .string(2, session)])),
                 .init(number: 2, wire: 2, bytes: BuildKitField.encode([.string(1, "oci.store"), .string(2, storeID)])),
             ])
-            for source in [reference, pinned, reference + "@" + descriptor["digest"].string]
-            where selectors.insert(source).inserted {
+            for source in sources where selectors.insert(source).inserted {
                 let selector = BuildKitField.encode([
                     .string(1, "^" + NSRegularExpression.escapedPattern(for: "docker-image://" + source) + "$"),
                     // EXACT keeps the original identifier during conversion.

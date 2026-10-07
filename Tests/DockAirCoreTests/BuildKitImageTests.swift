@@ -92,8 +92,8 @@ private func imageSolve(_ session: String = "fixture", attributes: [(String, Str
     #expect(try await images.rewrite(otherFrontend, images: [image]).1 == nil)
 }
 
-@Test(arguments: [0, 1, 2, 3, 4, 5])
-func nativeImageSessionAuthorizesBlobsAndStreamsExactRanges(mode: Int) async throws {
+@Test(arguments: [0, 1, 2, 3, 4, 5], [false, true])
+func nativeImageSessionAuthorizesBlobsAndStreamsExactRanges(mode: Int, digestReference: Bool) async throws {
     let layer = Data((0..<1_800_000).map { UInt8($0 % 251) })
     let layerDescriptor = blobDescriptor(layer, media: "application/vnd.oci.image.layer.v1.tar+gzip")
     let config = Data("{}".utf8)
@@ -103,10 +103,11 @@ func nativeImageSessionAuthorizesBlobsAndStreamsExactRanges(mode: Int) async thr
     let runtime = FixtureRuntime()
     await runtime.useImageBlobs([descriptor["digest"].string: manifest, layerDescriptor["digest"].string: layer])
     let images = BuildKitImages()
+    let reference = "docker.io/library/local" + (digestReference ? "@" + descriptor["digest"].string : ":latest")
     let (message, session) = try await images.rewrite(
         imageSolve(),
         images: [
-            ["configuration": ["name": "docker.io/library/local:latest", "descriptor": descriptor]]
+            ["configuration": ["name": .string(reference), "descriptor": descriptor]]
         ])
     let fields = try BuildKitField.parse(message)
     let policy = try BuildKitField.parse(#require(fields.first { $0.number == 12 }).bytes)

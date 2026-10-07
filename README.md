@@ -46,7 +46,7 @@ If the context already exists, skip its creation. For a custom data directory, u
 
 Published ports need Local Network access for Apple's `container-runtime-linux` helper. If macOS requests it, allow access for that helper; its setting is under Privacy & Security → Local Network.
 
-DockAir’s executable, gateway, runtime adapter and tests are Swift. SwiftNIO serves the Docker API; Apple’s `ContainerAPIClient` manages containers, images, networking and sandbox processes over XPC. Classic builds invoke Apple’s Swift `container build` command; Buildx sessions connect to its native BuildKit daemon. Apple Container owns the microVMs. Stopping DockAir leaves running containers intact.
+DockAir’s executable, gateway, runtime adapter and unit tests are Swift; client verification scripts use JavaScript on Node.js 26. SwiftNIO serves the Docker API; Apple’s `ContainerAPIClient` manages containers, images, networking and sandbox processes over XPC. Classic builds invoke Apple’s Swift `container build` command; Buildx sessions connect to its native BuildKit daemon. Apple Container owns the microVMs. Stopping DockAir leaves running containers intact.
 
 ## Commands
 
@@ -209,7 +209,7 @@ DOCKER_BUILDKIT=1 docker build -t my-app:dev .
 docker image inspect my-app:dev
 ```
 
-This verifies single-platform tagged builds, context/secret transfer, `--load`, local output and `--iidfile`. Apple's builder must already be running. Images available only in Apple's image store are not synchronized back into BuildKit for use in `FROM`; use registry-resolvable base images. See [BuildKit support and limits](docs/BUILDKIT.md).
+Native checks cover single-platform tagged builds, context/secret transfer, `--load`, local output, `--iidfile` and tagged local-only base images. Apple's builder must already be running. The Docker driver serves native-local `FROM` images through a read-only image session rather than synchronizing stores. Digest-qualified local references are also handled when the requested digest exactly matches the stored root descriptor; this added path has policy/HTTP/2 fixture coverage, not a fresh native Buildx run. See [BuildKit support and limits](docs/BUILDKIT.md).
 
 The separate remote-driver endpoint remains available:
 
@@ -255,7 +255,7 @@ Follow-up checks separated covered-window timer delays from a guest I/O deadlock
 
 ## Development and verification
 
-All Node-side scripts and tests use **JavaScript on Node.js 26**; there is no TypeScript or Bun requirement. The offline regressions use Node's built-in `node:test` runner and the same Node executable for helper subprocesses. `.nvmrc` selects Node 26 locally (`nvm use`) and in CI. No npm install, editor or native VM is required for the offline suite. `make test` invokes the Swift suite; its optional real-client checks use installed CLIs. `make test-scripts` runs only the JavaScript tests.
+All Node-side scripts and tests use **JavaScript on Node.js 26**; there is no TypeScript or Bun requirement. The offline regressions use Node's built-in `node:test` runner and the same Node executable for helper subprocesses. `.nvmrc` selects Node 26 locally (`nvm use`) and in CI. No npm install, editor or native VM is required for the offline suite. `make test` invokes the Swift suite; its optional real-client checks use installed CLIs. `make check-syntax` validates tracked JavaScript with Node's parse-only `--check`, rejecting other runtimes before enumerating files. `make test-scripts` runs that preflight and the JavaScript tests.
 
 ```sh
 make check          # Swift formatting/tests and offline JavaScript/Node 26 tests
