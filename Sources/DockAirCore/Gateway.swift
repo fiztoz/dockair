@@ -134,6 +134,7 @@ public actor Gateway {
         case "POST /volumes/prune": return try pruneVolumes(request, apiMinor: apiMinor)
         case "GET /networks": return try await listNetworks(request)
         case "POST /networks/create": return try await createNetwork(request)
+        case "POST /networks/prune": return try await pruneNetworks(request)
         case "GET /events": return try events(request)
         case "POST /auth":
             throw unsupported("Docker credential synchronization; authenticate with container registry login")

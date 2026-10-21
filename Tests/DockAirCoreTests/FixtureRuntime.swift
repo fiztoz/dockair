@@ -304,7 +304,10 @@ actor FixtureRuntime: ContainerRuntime {
             "status": ["ipv4Subnet": "10.0.0.0/24", "ipv4Gateway": "10.0.0.1"],
         ]
     }
-    func deleteNetwork(_ name: String) { networkRecords.removeValue(forKey: name) }
+    func deleteNetwork(_ name: String) throws {
+        if failingDeletes.contains(name) { throw APIError(502, "fixture network delete failure") }
+        networkRecords.removeValue(forKey: name)
+    }
     func checkDNSResolver(_ address: String) -> Bool { true }
 }
 struct FixtureProcess: RuntimeProcess {

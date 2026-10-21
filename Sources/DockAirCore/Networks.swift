@@ -129,21 +129,7 @@ extension Gateway {
         }
         if request.method == "DELETE" {
             guard name != "default", let record else { throw conflict("the default bridge cannot be removed") }
-            let id = record["ID"].string
-            if store.snapshot().containers.values.contains(where: {
-                let nets = containerNetworkNames($0)
-                return nets.contains(name) || nets.contains(id)
-            }) {
-                throw conflict("network \(name) is in use")
-            }
-            try await removeServiceDNS(record)
-            do { try await runtime.deleteNetwork(name) } catch { if runtimeError(error).status != 404 { throw error } }
-            try store.update { $0.networks.removeValue(forKey: record["ID"].string) }
-            if record["ServiceDNS"].bool {
-                let directory = try serviceDNSDirectory(id)
-                try? FileManager.default.removeItem(atPath: directory)
-            }
-            emit("network", "destroy", record["ID"].string, labels: record["Labels"])
+            try await removeNetwork(record)
             return Response()
         }
         if request.method == "GET" {
@@ -166,6 +152,54 @@ extension Gateway {
             return try Response(json: result)
         }
         throw unsupported("network operation \(request.method)")
+    }
+}
+
+extension Gateway {
+    /// Shared by network removal and prune. Apple networks are addressed by
+    /// name, so native deletion requires DockAir's ownership label: a network
+    /// recreated outside DockAir under the same name keeps running, and only
+    /// DockAir's stale record and service DNS helper are removed.
+    func removeNetwork(_ record: JSON) async throws {
+        let id = record["ID"].string
+        let name = record["Name"].string
+        if networkInUse(record) { throw conflict("network \(name) is in use") }
+        let native = try await runtime.networks().first { $0["id"].string == name }
+        if try await nativeNetworkAttachments(record) { throw conflict("network \(name) has attached containers") }
+        try await removeServiceDNS(record)
+        if let native, native["configuration"]["labels"]["io.dockair.id"].string == id {
+            do { try await runtime.deleteNetwork(name) } catch {
+                if runtimeError(error).status != 404 { throw error }
+            }
+        }
+        try store.update { $0.networks.removeValue(forKey: id) }
+        if record["ServiceDNS"].bool {
+            let directory = try serviceDNSDirectory(id)
+            try? FileManager.default.removeItem(atPath: directory)
+        }
+        emit("network", "destroy", id, labels: record["Labels"])
+    }
+
+    /// Any DockAir container record, including stopped ones: Apple attaches
+    /// networks at creation, so removing one would break a later start.
+    func networkInUse(_ record: JSON) -> Bool {
+        store.snapshot().containers.values.contains {
+            let names = containerNetworkNames($0)
+            return names.contains(record["Name"].string) || names.contains(record["ID"].string)
+        }
+    }
+
+    /// Native attachments, including containers started outside DockAir.
+    /// The network's own service DNS helper is removed with it.
+    func nativeNetworkAttachments(_ record: JSON) async throws -> Bool {
+        let name = record["Name"].string
+        let helper = serviceDNSName(record["ID"].string)
+        return try await runtime.containers().contains { native in
+            native["id"].string != helper
+                && (native["status"]["networks"].array + native["configuration"]["networks"].array).contains {
+                    $0["network"].string == name
+                }
+        }
     }
 }
 
