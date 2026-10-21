@@ -307,8 +307,15 @@ actor FixtureRuntime: ContainerRuntime {
     }
     var exportContent = Data("fixture-rootfs-tar".utf8)
     var exports: [String] = []
+    /// Simulates a guest that exits while Apple still reports it running.
+    var stopDuringExport: Set<String> = []
+    func stopDuringNextExport(_ name: String) { stopDuringExport.insert(name) }
     func export(_ name: String, to archive: String) throws {
         if failingDeletes.contains(name) { throw APIError(502, "fixture export failure") }
+        if stopDuringExport.remove(name) != nil {
+            records[name]?["status"]["state"] = "stopped"
+            throw APIError(500, "cannot snapshot disk: container is not running")
+        }
         try exportContent.write(to: URL(fileURLWithPath: archive))
         exports.append(name)
     }

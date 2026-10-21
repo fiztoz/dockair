@@ -1,5 +1,9 @@
 # Swift verification record
 
+## Export retry after a just-exited guest (2026-10-22)
+
+**Fixed:** on Apple Container 1.6.0, the full native suite showed `docker commit` immediately after a foreground `docker run` failing with `cannot snapshot disk: container is not running`. Apple still reported the container as running, chose its snapshot export path, and the guest had already exited. Export and commit now retry once through Apple's stopped path when the first attempt began from a running state and Apple records the stop within five seconds; a container already stopped at the first attempt is not retried. `exportRetriesThroughTheStoppedPathWhenTheGuestExitsMidSnapshot` in `StatsExportTests.swift` covers both branches.
+
 ## Docker-shaped image references (2026-10-22)
 
 **Fixed:** image list and inspect reported every native store name in `RepoTags`, including digest-only references such as `redis@sha256:...`, Apple's stock `vminit@sha256:...` and untagged commits. Docker CLI 29.9.2 silently omits images whose `RepoTags` hold a digest reference, so these images were invisible in `docker images`, including with `--filter dangling=true`, although the API returned them. Names are now split like Docker: tagged names in `RepoTags`, digest references (repository plus digest) in `RepoDigests`, and ID-only names in neither. Found by `NativeCommitTests.swift` on Apple Container 1.6.0; `imageReferencesSplitTagsFromDigestsLikeDocker` in `CoreTests.swift` covers the mapping, and the image prune client fixture now matches images by tag, digest reference or ID.

@@ -209,3 +209,30 @@ func exportStreamsTheNativeRootfsArchive(state: String) async throws {
         #expect(await f.runtime.exports.isEmpty)
     }
 }
+
+@Test func exportRetriesThroughTheStoppedPathWhenTheGuestExitsMidSnapshot() async throws {
+    try await withStatsFixture { f in
+        // A stopped container's failure is deterministic and is not retried.
+        let stopped = try await f.container("broken-stopped", state: "stopped")
+        await f.runtime.stopDuringNextExport(stopped.runtimeName)
+        #expect(try await f.get("/containers/broken-stopped/export").status == 500)
+        #expect(await f.runtime.exports.isEmpty)
+        let record = try await f.container("exiting", state: "running")
+        await f.runtime.stopDuringNextExport(record.runtimeName)
+        let server = try await GatewayServer.start(gateway: f.gateway, socket: f.directory + "/docker.sock")
+        do {
+            let result = try await ProcessRunner(binary: "/usr/bin/curl").run(
+                [
+                    "--silent", "--show-error", "--fail", "--unix-socket", server.socket,
+                    "http://localhost/v1.45/containers/exiting/export",
+                ], timeout: .seconds(10))
+            #expect(result.code == 0, "\(String(decoding: result.stderr, as: UTF8.self))")
+            #expect(String(decoding: result.stdout, as: UTF8.self) == "fixture-rootfs-tar")
+            #expect(await f.runtime.exports == [record.runtimeName])
+            await server.stop()
+        } catch {
+            await server.stop()
+            throw error
+        }
+    }
+}

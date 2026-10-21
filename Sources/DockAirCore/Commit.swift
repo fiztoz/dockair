@@ -52,7 +52,7 @@ extension Gateway {
         let blobs = layout + "/blobs/sha256"
         try FileManager.default.createDirectory(atPath: blobs, withIntermediateDirectories: true)
         let staged = workspace.directory + "/rootfs.tar"
-        try await runtime.export(record.runtimeName, to: staged)
+        try await exportRootfs(record, to: staged, running: native["status"]["state"].string == "running")
         let layer = try await Task.detached { try moveIntoBlobs(staged, blobs: blobs) }.value
 
         let now = ISO8601DateFormatter().string(from: Date())
