@@ -49,6 +49,8 @@ public protocol ContainerRuntime: Sendable {
     func tag(_ reference: String, target: String) async throws
     func push(_ reference: String) async throws
     func deleteImage(_ reference: String) async throws
+    /// Apple's fully qualified store key for a user-supplied image reference.
+    func normalizeImageReference(_ reference: String) throws -> String
     /// Apple's per-sandbox statistics for a running container.
     func stats(_ name: String) async throws -> JSON
     /// Flatten a running or stopped container's root filesystem into a tar.
@@ -96,6 +98,7 @@ extension ContainerRuntime {
     public func reconnect(_ name: String) async throws -> any RuntimeProcess {
         throw unsupported("runtime process reconnection")
     }
+    public func normalizeImageReference(_ reference: String) throws -> String { reference }
     public func stats(_ name: String) async throws -> JSON { throw unsupported("container statistics in this runtime") }
     public func export(_ name: String, to archive: String) async throws {
         throw unsupported("container export in this runtime")
@@ -402,6 +405,9 @@ public struct NativeRuntime: ContainerRuntime {
     public func deleteImage(_ reference: String) async throws {
         try await ClientImage.delete(
             reference: ClientImage.normalizeReference(reference, containerSystemConfig: config))
+    }
+    public func normalizeImageReference(_ reference: String) throws -> String {
+        try ClientImage.normalizeReference(reference, containerSystemConfig: config)
     }
     public func stats(_ name: String) async throws -> JSON { try JSON.encode(await client.stats(id: name)) }
     public func export(_ name: String, to archive: String) async throws {

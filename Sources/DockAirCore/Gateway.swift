@@ -130,6 +130,7 @@ public actor Gateway {
         case "POST /grpc": return try await dockerBuildKit(request, session: false)
         case "POST /session": return try await dockerBuildKit(request, session: true)
         case "POST /build": return try await build(request)
+        case "POST /commit": return try await commitContainer(request)
         case "GET /volumes": return try listVolumes(request)
         case "POST /volumes/create": return try createVolume(request)
         case "POST /volumes/prune": return try pruneVolumes(request, apiMinor: apiMinor)

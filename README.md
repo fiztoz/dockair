@@ -105,6 +105,15 @@ docker export -o rootfs.tar my-container
 
 `docker stats` reads Apple's per-container statistics once per second: memory usage and limit, guest CPU time, process count, block I/O and network bytes. CPU% is guest CPU time over wall time, so 100% is one fully used vCPU and a two-vCPU container can reach 200%, as in Docker. Memory is shown without a cache subtraction; packet counters, throttling and per-CPU figures are zero. A named container that is not running reports zeroed values, and `--no-stream` waits about a second to prime its CPU delta. `docker export` writes the root filesystem of a running or stopped container as a tar; running containers are snapshotted first, so the archive is crash-consistent rather than quiesced. It is staged under the DockAir data directory first, which needs free space equal to the archive size, and excludes bind and volume mounts and tmpfs. See the [compatibility contract](docs/COMPATIBILITY.md).
 
+## Committing containers
+
+```sh
+docker commit --change 'CMD ["serve"]' web my/web:snapshot
+docker commit web                      # untagged (dangling) image
+```
+
+`docker commit` turns a running or stopped container into an image: Apple's root filesystem export becomes one squashed, uncompressed layer over the source image's configuration, loaded into Apple's shared image store. The result does not share layers with the base image, so commits use more store space than Docker's diff layers, and the history has a single entry. Container create-time settings and `--change` instructions (`CMD`, `ENTRYPOINT`, `ENV`, `LABEL`, `EXPOSE`, `VOLUME`, `WORKDIR`, `USER`, `STOPSIGNAL`) are merged over the image configuration with Docker's rules, and the Entrypoint/Cmd split is preserved. `--pause` is accepted but has no effect: Apple has no pause primitive, so a running container is disk-snapshotted and the image is crash-consistent rather than quiesced. Bind and volume mounts and tmpfs are not included. Untagged commits are stored as `dockair.invalid/committed@<digest>` and show as dangling images. Staging needs free space of about twice the root filesystem under the DockAir data directory, and other mutations wait while the export and load run. See the [compatibility contract](docs/COMPATIBILITY.md).
+
 ## Exit status
 
 DockAir observes exits through Apple’s Swift process client and saves the result:
