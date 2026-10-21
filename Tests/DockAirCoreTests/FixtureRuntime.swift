@@ -297,6 +297,26 @@ actor FixtureRuntime: ContainerRuntime {
     func tag(_ reference: String, target: String) {}
     func push(_ reference: String) { pushed.append(reference) }
     func deleteImage(_ reference: String) {}
+    var infrastructure: Set<String> = []
+    var untagged: [String] = []
+    var garbageCollections = 0
+    var garbageBytes: Int64 = 0
+    func setInfrastructure(_ references: Set<String>) { infrastructure = references }
+    func setGarbageBytes(_ bytes: Int64) { garbageBytes = bytes }
+    func infrastructureImages() -> Set<String> { infrastructure }
+    func untagImage(_ storeReference: String) throws {
+        if failingDeletes.contains(storeReference) { throw APIError(502, "fixture untag failure") }
+        guard let index = listedImages.firstIndex(where: { imageStoreReference($0) == storeReference }) else {
+            throw missing("image", storeReference)
+        }
+        listedImages.remove(at: index)
+        untagged.append(storeReference)
+    }
+    func collectImageGarbage() -> Int64 {
+        garbageCollections += 1
+        defer { garbageBytes = 0 }
+        return garbageBytes
+    }
     func networks() -> [JSON] { Array(networkRecords.values) }
     func createNetwork(name: String, internalOnly: Bool, subnet: String, labels: [String: String]) {
         networkRecords[name] = [

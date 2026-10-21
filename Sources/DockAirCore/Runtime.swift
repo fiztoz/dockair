@@ -49,6 +49,12 @@ public protocol ContainerRuntime: Sendable {
     func tag(_ reference: String, target: String) async throws
     func push(_ reference: String) async throws
     func deleteImage(_ reference: String) async throws
+    /// Exact store references of the configured init and builder images.
+    func infrastructureImages() async throws -> Set<String>
+    /// Remove one exact native store reference without normalizing it.
+    func untagImage(_ storeReference: String) async throws
+    /// Delete content and snapshots no image references; returns freed bytes.
+    func collectImageGarbage() async throws -> Int64
     /// Load a validated OCI-layout tar into the shared native image store.
     func loadImages(from archive: String) async throws -> [String]
     /// Read immutable OCI content for a build session's authorized descriptors.
@@ -85,6 +91,15 @@ extension ContainerRuntime {
     }
     public func reconnect(_ name: String) async throws -> any RuntimeProcess {
         throw unsupported("runtime process reconnection")
+    }
+    public func infrastructureImages() async throws -> Set<String> {
+        throw unsupported("image pruning in this runtime")
+    }
+    public func untagImage(_ storeReference: String) async throws {
+        throw unsupported("image pruning in this runtime")
+    }
+    public func collectImageGarbage() async throws -> Int64 {
+        throw unsupported("image pruning in this runtime")
     }
     public func start(_ name: String) async throws -> any RuntimeProcess { try await start(name, stdin: nil) }
     public func pull(_ reference: String, platform: String) async throws {
@@ -379,6 +394,25 @@ public struct NativeRuntime: ContainerRuntime {
     public func deleteImage(_ reference: String) async throws {
         try await ClientImage.delete(
             reference: ClientImage.normalizeReference(reference, containerSystemConfig: config))
+    }
+    public func infrastructureImages() async throws -> Set<String> {
+        var result: Set<String> = []
+        for reference in [config.build.image, config.vminit.image] {
+            result.insert(reference)
+            if let normalized = try? ClientImage.normalizeReference(reference, containerSystemConfig: config) {
+                result.insert(normalized)
+            }
+        }
+        return result
+    }
+    public func untagImage(_ storeReference: String) async throws {
+        // Store keys are already normalized; dangling keys may not parse.
+        try await ClientImage.delete(reference: storeReference, garbageCollect: false)
+    }
+    public func collectImageGarbage() async throws -> Int64 {
+        // Apple's store lock serializes this with pull/load ingestion commits.
+        let (_, freed) = try await ClientImage.cleanUpOrphanedBlobs()
+        return Int64(clamping: freed)
     }
     public func loadImages(from archive: String) async throws -> [String] {
         try Task.checkCancellation()

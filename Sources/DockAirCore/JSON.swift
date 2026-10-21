@@ -132,7 +132,10 @@ func imageRepository(_ reference: String) -> String {
 }
 func imageIsDangling(_ image: JSON) -> Bool {
     let name = image["configuration"]["name"].string
-    return name.isEmpty || name.contains("<none>") || name.hasPrefix("sha256:")
+    if name.isEmpty || name.contains("<none>") || name.hasPrefix("sha256:") { return true }
+    // Like Docker and Apple's own prune, a digest-only reference has no tag.
+    let repository = name.split(separator: "@", maxSplits: 1, omittingEmptySubsequences: false)[0]
+    return !(repository.split(separator: "/").last ?? "").contains(":")
 }
 func checkFields(_ json: JSON, allowed: Set<String>) throws {
     guard case .object = json else {

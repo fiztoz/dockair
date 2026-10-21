@@ -126,6 +126,7 @@ public actor Gateway {
         case "GET /images/json": return try await listImages(request)
         case "POST /images/create": return try pullImage(request)
         case "POST /images/load": return try await loadImages(request)
+        case "POST /images/prune": return try await pruneImages(request)
         case "POST /grpc": return try await dockerBuildKit(request, session: false)
         case "POST /session": return try await dockerBuildKit(request, session: true)
         case "POST /build": return try await build(request)
