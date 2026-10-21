@@ -1,6 +1,6 @@
 # Dev Containers on DockAir
 
-DockAir 0.19 verifies image-based startup and Dockerfile builds with a local v2 Feature using **Dev Containers CLI 0.89.0**, **Node 26.2.0** and **Alpine 3.22**, plus a Compose-built Python/PostgreSQL CLI workspace. With **VS Code 1.140.0 / Dev Containers 0.469.0**, one patched 2 GiB run passed all five file-delivery checkpoints, but a fresh longer replay reproduced pending saves and remote extension-host timeouts. The patched 512 MiB comparison passed initial/repeated saves and normal window reload, then stalled after gateway restart. A later ordinary-launch 2 GiB replay passes all five editor-ready stages and a ten-minute/two-restart soak on the unchanged VM. The later investigation traced one failure to a guest I/O deadlock and separately reproduced covered-window timer delays. The patched guest plus timer flag passes a 15-minute API soak with 37 saves; a fresh 512 MiB API replay also passes 37 document rounds and two timed gateway outages using the new client helper. Repeated Code launches against an older 512 MiB guest still reproduce long delays, and all-day stability remains unverified. The broader CLI scenario also exercises official registry templates and the public `common-utils` Feature with a digest lock. A separate 2 GiB Code session verifies editor HTTP forwarding. These results cover the selected configurations; arbitrary templates, Features and Compose workspaces remain unverified.
+DockAir 0.20 targets Apple Container 1.6.x. The results below were recorded on 0.19 with Apple Container 1.3.1 and the patched 0.42.0 guest; on 1.6.0 only the exec stream check was re-run (see [Large duplex exec regression](#large-duplex-exec-regression)). The 0.19 verification covers image-based startup and Dockerfile builds with a local v2 Feature using **Dev Containers CLI 0.89.0**, **Node 26.2.0** and **Alpine 3.22**, plus a Compose-built Python/PostgreSQL CLI workspace. With **VS Code 1.140.0 / Dev Containers 0.469.0**, one patched 2 GiB run passed all five file-delivery checkpoints, but a fresh longer replay reproduced pending saves and remote extension-host timeouts. The patched 512 MiB comparison passed initial/repeated saves and normal window reload, then stalled after gateway restart. A later ordinary-launch 2 GiB replay passes all five editor-ready stages and a ten-minute/two-restart soak on the unchanged VM. The later investigation traced one failure to a guest I/O deadlock and separately reproduced covered-window timer delays. The patched guest plus timer flag passes a 15-minute API soak with 37 saves; a fresh 512 MiB API replay also passes 37 document rounds and two timed gateway outages using the new client helper. Repeated Code launches against an older 512 MiB guest still reproduce long delays, and all-day stability remains unverified. The broader CLI scenario also exercises official registry templates and the public `common-utils` Feature with a digest lock. A separate 2 GiB Code session verifies editor HTTP forwarding. These results cover the selected configurations; arbitrary templates, Features and Compose workspaces remain unverified.
 
 ## Image-based workflow
 
@@ -111,18 +111,19 @@ node examples/devcontainers/verify-exec-stream.mjs --native --stress
 
 Select DockAir with `DOCKER_HOST`, or set `DOCKAIR_VERIFY_DOCKER` to an isolated fixture's Docker wrapper. `DOCKAIR_VERIFY_IMAGE` selects a different image; the default is `alpine:3.22`. The native comparison uses Apple Container directly for exec while retaining the same owned-guest setup and cleanup. `--stress` adds twelve concurrent 50 MiB transfers, paused readers with an unrelated-exec deadline, delayed stdin consumption, stderr, EOF, nonzero exit, terminal output and cancellation under backpressure. Transfers verify exact hashes/counts and have 20-second deadlines.
 
-The failure was traced to a circular pipe wait in the guest's shared `vminitd` I/O thread. The [Containerization 0.42.0 patch](../scripts/patches/containerization-0.42.0-io-backpressure.patch) adds bounded nonblocking output with writable-event resumption. A matched unpatched guest stalls; the patched guest passes the transfer/lifecycle controls and a full **15-minute API soak with 37 saves**, including mixed Docker/native transfer stress. This fixes the measured native deadlock. Keep the timer flag for the separate covered-window delay; all-day reliability and the earlier gateway-inspect reconnect race are not certified by this run.
+History: the stock Containerization 0.42.0 guest (Apple Container 1.3.x) deadlocked on large duplex exec transfers. The failure was a circular pipe wait in the guest's shared `vminitd` I/O thread. DockAir 0.19.0 carried a scoped 0.42.0 patch (bounded nonblocking output with writable-event resumption) that passed the transfer/lifecycle controls, a 15-minute API soak with 37 saves and the 28-case concurrent matrix.
 
-Use a patched guest image only for the selected DockAir gateway:
+The deadlock is fixed upstream by [containerization#933](https://github.com/apple/containerization/pull/933), included in Containerization 0.47.0 and later. Apple Container 1.6.0 ships a stock guest with the fix (apple/containerization 0.52.1). Verified on 2026-10-22 on the stock 1.6.0 guest, with no patch and no `DOCKAIR_INIT_IMAGE`:
 
-```sh
-# Rebuild the pinned guest image:
-node scripts/build-guest-init.mjs
-# Use the image tag printed by the helper (already loaded on the validation host):
-DOCKAIR_INIT_IMAGE=dockair-vminit:0.42.0-io-0e5c9c706907 ./bin/dockair start
-```
+| Check | Result |
+| --- | --- |
+| `verify-exec-stream.mjs` (default) through DockAir | 5/5 exact 5 MiB round trips |
+| `verify-exec-stream.mjs --stress` through DockAir | 24 rounds, all exact, no stalls or timeouts |
+| `verify-exec-stream.mjs --native --stress` directly through Apple | 24 rounds, all exact, no stalls or timeouts |
 
-The setting applies at gateway startup and explicitly selects the init image for **new guests**. An already running gateway must be stopped and restarted with the setting; existing guests must be recreated to use the patch. It does not replace Apple's default image or installed executables. The repository Dockerfile rebuild completed, and the rebuilt image passes both saved stress modes including cancellation. Restarting the native container services recovered the separate host `VMNET_FAILURE`/NO-CARRIER condition. The [verification ledger](VERIFICATION.md) retains the failed controls and recovery evidence. The final concurrent matrix passes all **28 native development cases**, with the shared builder unchanged. These results support the documented workflows with the patched guest and timer workaround. You can use other applications and cover the IDE normally. During a measured save/build test, avoid sleep, reloading the test window, or restarting the gateway/native services; ordinary resource contention can still slow work.
+The 0.42.0 patch tooling (`scripts/build-guest-init.mjs`, `scripts/guest-init/`, `scripts/patches/containerization-0.42.0-io-backpressure.patch`) was removed. Not re-certified on 1.6.0: the 15-minute IDE API soak, the 28-case concurrent Dev Containers matrix, and the timer-flag investigation; those results remain 0.19 / 1.3.1 evidence. Keep the timer flag for the separate covered-window delay; all-day reliability and the earlier gateway-inspect reconnect race are not certified.
+
+`DOCKAIR_INIT_IMAGE` still selects any init image for **new guests**; it is not required with the stock 1.6.0 guest. The setting applies at gateway startup: stop and restart the gateway with it, and recreate existing guests to use a different image. Without it, DockAir uses the pinned default `ghcr.io/apple/containerization/vminit:0.52.1` (Apple's configured image if the runtime provides one). Restarting the native container services recovered the separate host `VMNET_FAILURE`/NO-CARRIER condition; the [verification ledger](VERIFICATION.md) retains the failed controls and recovery evidence. During a measured save/build test, avoid sleep, reloading the test window, or restarting the gateway/native services; ordinary resource contention can still slow work.
 
 To repeat the manual check after building `bin/dockair` and installing the pinned CLI:
 
@@ -188,10 +189,9 @@ The disposable [API probe](../examples/devcontainers/api-probe/extension.js) mea
 
 The [evidence validator](../examples/devcontainers/ide-api-evidence.mjs) requires paired, unique operation starts/ends, finite nonnegative durations of at most 30 seconds, and complete, ordered successful rounds with matching clean/open save states. It rejects stalled round scheduling or completion more than 90 seconds after the last successful round; elapsed wall time alone cannot certify a soak. Outages must be distinct, ordered eight-second gaps in the selected run, with both an API operation spanning recovery and the challenged round successfully saved/read back afterward. Older runs cannot supply missing evidence. The final verifier still checks the running native identity and exact host/guest file contents; synthetic log tests do not replace those checks.
 
-Prepare a separate fixture with the patched guest and timer workaround:
+Prepare a separate fixture with the timer workaround (the 15-minute soak was recorded with the 0.42.0 patched guest and is not re-run on 1.6.0; `DOCKAIR_INIT_IMAGE` may additionally be set to select another init image):
 
 ```sh
-DOCKAIR_INIT_IMAGE=dockair-vminit:0.42.0-io-0e5c9c706907 \
 DOCKAIR_IDE_MEMORY=512m DOCKAIR_IDE_TIMER_CONTROL=1 DOCKAIR_IDE_API_PROBE=1 \
   node examples/devcontainers/verify-ide.mjs prepare
 node examples/devcontainers/verify-ide-api.mjs run /private/tmp/dockair-ide-SESSION/session.json

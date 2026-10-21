@@ -1,6 +1,6 @@
 # Compose verification matrix
 
-Verified on 2026-09-11 with DockAir **0.7.0**, Docker CLI **29.8.0**, Compose **5.5.1** and Apple Container **1.3.1**. DockAir targets a defined Compose subset. The example at [examples/compose-dockair](../examples/compose-dockair/README.md) has two Alpine services, a shared named volume and a health dependency. Both services use `network_mode: none`; their communication is through files.
+Verified on 2026-09-11 with DockAir **0.7.0**, Docker CLI **29.8.0**, Compose **5.5.1** and Apple Container **1.3.1** (not re-run on 1.6.0). DockAir targets a defined Compose subset. The example at [examples/compose-dockair](../examples/compose-dockair/README.md) has two Alpine services, a shared named volume and a health dependency. Both services use `network_mode: none`; their communication is through files.
 
 ## Tested lifecycle
 
@@ -54,7 +54,7 @@ The [compose-multinet example](../examples/compose-multinet/README.md) has a fro
 | Network changes | `connect` and `disconnect` fail explicitly without changing attachments; removing an attached network fails as in use |
 | Attachment boundary | A separate workload starts with four distinct native interfaces; five endpoints fail before creating workload or helper resources |
 
-All attachments must be selected at container creation. Apple Container 1.3.1 has no public attachment-update operation, so a changed network list requires recreation. DNS visibility follows verified memberships; it does not enforce network traffic isolation.
+All attachments must be selected at container creation. Apple Container 1.6.0 has no public attachment-update operation, so a changed network list requires recreation. DNS visibility follows verified memberships; it does not enforce network traffic isolation.
 
 ## Application development matrix
 

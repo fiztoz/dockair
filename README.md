@@ -1,12 +1,12 @@
 # DockAir
 
-A working Docker Engine API gateway for **Apple Container 1.3.x** on Apple Silicon. DockAir exposes a private Unix socket, translates supported Docker operations through Apple’s public Swift/XPC clients, and brokers named volumes as shared host directories.
+A working Docker Engine API gateway for **Apple Container 1.6.x** on Apple Silicon. DockAir exposes a private Unix socket, translates supported Docker operations through Apple’s public Swift/XPC clients, and brokers named volumes as shared host directories.
 
-This repository started as [research](docs/README.md). Version **0.19.0** adds Compose container recreation and Docker-driver builds from local native images, including the Dev Containers CLI UID-derived image workflow. Dev Containers Dockerfile builds, local and selected registry Features, two official templates and a manual VS Code forwarding probe have repeatable native scenarios. Journaled Linux ext4 volumes let PostgreSQL/Redis Testcontainers modules use their default data paths. Buildx's Docker driver, Ryuk cleanup, automatic ports, multiple networks with scoped DNS, supervision and terminal recovery remain available. The research's full Docker/Compose/Buildx parity, GPU proxy, guest filesystem agent and memory ballooning remain roadmap items. The [compatibility contract](docs/COMPATIBILITY.md) is the source of truth for shipped behavior.
+This repository started as [research](docs/README.md). Version **0.20.0** targets Apple Container **1.6.x** only (Swift packages pinned to apple/container 1.6.0 and apple/containerization 0.52.1) and rejects 1.3.x; it also adds volume, network and image prune, container stats, container export and `docker commit` since 0.19.0. DockAir 0.19.0 remains the Apple Container 1.3.x release. Compose container recreation and Docker-driver builds from local native images, including the Dev Containers CLI UID-derived image workflow, remain available. Dev Containers Dockerfile builds, local and selected registry Features, two official templates and a manual VS Code forwarding probe have repeatable native scenarios. Journaled Linux ext4 volumes let PostgreSQL/Redis Testcontainers modules use their default data paths. Buildx's Docker driver, Ryuk cleanup, automatic ports, multiple networks with scoped DNS, supervision and terminal recovery remain available. The research's full Docker/Compose/Buildx parity, GPU proxy, guest filesystem agent and memory ballooning remain roadmap items. The [compatibility contract](docs/COMPATIBILITY.md) is the source of truth for shipped behavior.
 
 ## Quick start
 
-Requirements: macOS 26+, Apple Silicon, Xcode with Swift 6.2 or newer, Docker CLI, and the signed [Apple Container 1.3.x release](https://github.com/apple/container/releases/tag/1.3.1). Docker Desktop is not required.
+Requirements: macOS 26+, Apple Silicon, Xcode with Swift 6.2 or newer, Docker CLI, and the signed [Apple Container 1.6.x release](https://github.com/apple/container/releases/tag/1.6.0). Docker Desktop is not required.
 
 ```sh
 make build
@@ -28,7 +28,7 @@ docker rm -f dockair-web
 unset DOCKER_HOST
 ```
 
-For development workspaces and sustained exec traffic, use the [patched guest setup](docs/DEVCONTAINERS.md#large-duplex-exec-regression): build the image once with `node scripts/build-guest-init.mjs`, then start the gateway with `DOCKAIR_INIT_IMAGE=dockair-vminit:0.42.0-io-0e5c9c706907`. This requires Node.js and selects the fix for new guests; the stock Containerization 0.42.0 guest can deadlock under duplex backpressure.
+The stock Apple Container 1.6.0 guest includes the upstream exec I/O fix, so no patched guest image is needed for sustained exec traffic; see [Large duplex exec regression](docs/DEVCONTAINERS.md#large-duplex-exec-regression).
 
 If `DOCKER_CONTEXT` is set, unset it before using `DOCKER_HOST`, or pass `docker --host unix:///your/socket/path ...` explicitly. DockAir does not replace Docker's global socket or change your current Docker context.
 
@@ -216,7 +216,7 @@ docker compose -p dockair-multi -f examples/compose-multinet/compose.yaml exec -
 docker compose -p dockair-multi -f examples/compose-multinet/compose.yaml down --timeout 1
 ```
 
-Up to four DockAir-created networks can be selected at creation. Each endpoint keeps its own aliases. Apple Container 1.3.1 has no public attachment-update API, so `docker network connect` and `disconnect` return `501`; recreate the container to change its networks.
+Up to four DockAir-created networks can be selected at creation. Each endpoint keeps its own aliases. Apple Container 1.6.0 has no public attachment-update API, so `docker network connect` and `disconnect` return `501`; recreate the container to change its networks.
 
 ## Shared volumes
 
@@ -314,7 +314,7 @@ Node.js Testcontainers **12.1.0** has native coverage for a `GenericContainer` H
 
 PostgreSQL and Redis modules **12.1.0** use their default data paths on new anonymous ext4 volumes. Dev Containers CLI **0.89.0** covers image-based startup and Dockerfile builds, local and public registry Features, two official templates, digest locking, workspace sharing, lifecycle commands, environment, exec and restart. Selected registry builds pass, and a fresh Ubuntu base with 155.71 MB and 74.30 MB layers completed through the Docker driver. The UID harness now verifies both published and local image bases, including the CLI-generated UID image, home ownership and non-root workspace writes. CLI 0.89.0 disables automatic UID rewriting on macOS; its Linux-host branch is exercised only with a disposable test preloader. VS Code **1.140.0** with Dev Containers **0.469.0** has terminal, repeated editor-save, window-reload and guest-loopback HTTP forwarding coverage. An ordinary-launch 2 GiB replay passes all five editor-ready stages and a ten-minute soak with six fresh saves and two further gateway restarts on the unchanged VM. Earlier intermittent and 512 MiB pending-save failures remain documented; these bounded passes do not establish all-day IDE reliability. See the [Testcontainers matrix and database settings](docs/TESTCONTAINERS.md) and [Dev Containers setup and limits](docs/DEVCONTAINERS.md).
 
-Follow-up checks separated covered-window timer delays from a guest I/O deadlock. A scoped Containerization 0.42.0 patch passes concurrent duplex stress and a full 15-minute IDE API soak with 37 saves. See [patched guest setup and the stream regression](docs/DEVCONTAINERS.md#large-duplex-exec-regression). The stock guest remains affected; the validated image requires `DOCKAIR_INIT_IMAGE`. A separate host `VMNET_FAILURE`/NO-CARRIER condition recovered after restarting the native services. All 28 native development cases pass with the selected patched guest, covering builds, Compose, Dev Containers and Testcontainers. A later fresh 512 MiB API run also passed two timed gateway outages with the scoped reconnect client. An accumulated-state client-relaunch run failed responsiveness checks; all-day and repeated-client low-memory reliability remain unresolved. See the [automated API recovery check](docs/DEVCONTAINERS.md#automated-api-recovery-check) for the exact boundary.
+Follow-up checks separated covered-window timer delays from a guest I/O deadlock. The deadlock affected the stock Containerization 0.42.0 guest and is fixed upstream in 0.47.0+; the stock Apple Container 1.6.0 guest passes the duplex stress through DockAir and directly through Apple (24 rounds each), and the 0.42.0 patch tooling was removed. See [the stream regression history and results](docs/DEVCONTAINERS.md#large-duplex-exec-regression). The 15-minute IDE API soak and the 28-case concurrent Dev Containers matrix passed with the earlier 0.42.0 patched guest and have not been re-run on 1.6.0. A separate host `VMNET_FAILURE`/NO-CARRIER condition recovered after restarting the native services. The earlier 28-native-case development run (builds, Compose, Dev Containers and Testcontainers) used the patched 0.42.0 guest. A later fresh 512 MiB API run also passed two timed gateway outages with the scoped reconnect client. An accumulated-state client-relaunch run failed responsiveness checks; all-day and repeated-client low-memory reliability remain unresolved. See the [automated API recovery check](docs/DEVCONTAINERS.md#automated-api-recovery-check) for the exact boundary.
 
 ## Development and verification
 

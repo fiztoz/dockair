@@ -1,5 +1,23 @@
 # Swift verification record
 
+## Apple Container 1.6.0 upgrade (DockAir 0.20.0) (2026-10-22)
+
+**Changed:** DockAir 0.20.0 targets Apple Container 1.6.x only (signed release 1.6.0, commit `ca4884f`). Swift packages are pinned to apple/container 1.6.0 and apple/containerization 0.52.1; the builder shim is 0.13.2. The runtime guard now rejects 1.3.x. This is breaking: install Apple Container 1.6.0 (`container system stop`, install the signed package from <https://github.com/apple/container/releases/tag/1.6.0>, `container system start`). DockAir 0.19.0 remains the 1.3.x release. Docker side unchanged: API 1.41-1.45, Docker CLI 29.9.2 verified.
+
+**Pinned defaults for Swift-package consumers:** init image `ghcr.io/apple/containerization/vminit:0.52.1` and builder `ghcr.io/apple/container-builder-shim/builder:0.13.2`. The builder default previously resolved to tag `0.0.0`, because Apple's release build flags are absent for package consumers.
+
+**Workarounds checked against 1.6.0 sources:** retained, XPC stdio descriptor transfer copies and the string-encoded `KILL` signal for exec processes (`ClientProcess.kill` still encodes an integer). The explicit `useInit` assignment is now redundant but harmless; it is fixed upstream in 1.6.0.
+
+**Duplex exec deadlock:** [containerization#933](https://github.com/apple/containerization/pull/933) (in 0.47.0 and later) fixes the shared `vminitd` I/O stall. On the stock 1.6.0 guest, `examples/devcontainers/verify-exec-stream.mjs` passed: default mode 5/5 exact 5 MiB round trips through DockAir; `--stress` 24 rounds through DockAir and `--native --stress` 24 rounds directly through Apple, all exact, with no stalls or timeouts. The 0.42.0 patch tooling (`scripts/build-guest-init.mjs`, `scripts/guest-init/`, `scripts/patches/containerization-0.42.0-io-backpressure.patch`) was therefore removed. `DOCKAIR_INIT_IMAGE` still selects any init image for new guests.
+
+**Native suite:** `make test-native` (31 Swift Testing tests, including the new `nativeImagePrune`, `nativeDockerStatsAndExport` and `nativeDockerCommitRoundTrip`) passed in 85 s on Apple Container 1.6.0 with the stock guest, after two fixes it found (see the two 2026-10-22 entries below): digest-only image names reported in `RepoDigests`, and export/commit retried through Apple's stopped path.
+
+**Security fixes gained since 1.3.1:** GHSA-4587-w9mm-xxvh and GHSA-rgqp-277h-gcwj (1.4.1); GHSA-vgrw-36j7-r93w and GHSA-fqxg-rrf3-358v (1.6.0).
+
+**Not re-run on 1.6.0:** the 15-minute IDE API soak and the 28-case concurrent Dev Containers matrix. Earlier Dev Containers, Compose, BuildKit and Testcontainers evidence below was recorded on Apple Container 1.3.1 (patched 0.42.0 guest where noted).
+
+**Builds on 1.6.0:** the native suite has no build test, so builds were smoke-tested separately through a gateway built from this branch: classic `DOCKER_BUILDKIT=0 docker build` with and without `-q`, and `docker buildx build --load` with the Docker driver (Buildx 0.38.1), each producing a runnable image. Apple's build moved to a CLI plugin in 1.6.0, and `container build --quiet` never exits ([apple/container#2387](https://github.com/apple/container/issues/2387), open); DockAir therefore no longer passes `--quiet` and withholds the progress stream itself for `q=1` (`quietClassicBuildsNeverPassQuietToApple`). The dedicated Buildx and Dev Containers build matrices were not re-run.
+
 ## Export retry after a just-exited guest (2026-10-22)
 
 **Fixed:** on Apple Container 1.6.0, the full native suite showed `docker commit` immediately after a foreground `docker run` failing with `cannot snapshot disk: container is not running`. Apple still reported the container as running, chose its snapshot export path, and the guest had already exited. Export and commit now retry once through Apple's stopped path when the first attempt began from a running state and Apple records the stop within five seconds; a container already stopped at the first attempt is not retried. `exportRetriesThroughTheStoppedPathWhenTheGuestExitsMidSnapshot` in `StatsExportTests.swift` covers both branches.
