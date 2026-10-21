@@ -39,6 +39,8 @@ DockAir targets macOS and Apple's container stack. Swift lets it use public nati
 | VolumePrune.swift | Validated label/`all` selection, Moby anonymous-volume label, measured sequential removal of unreferenced volumes |
 | NetworkPrune.swift | Validated label/age selection of unused custom networks and sequential removal through the shared ownership-checked `removeNetwork` |
 | ImagePrune.swift | Validated dangling/label/age selection of unused images grouped by index digest, protection of images used by any native container and of infrastructure images, sequential exact-reference untagging, then store-wide orphan collection through the `ContainerRuntime` primitives `infrastructureImages`, `untagImage` (no store-wide collection) and `collectImageGarbage` (Apple's `cleanUpOrphanedBlobs`, reporting freed bytes) |
+| Stats.swift | Moby-compatible stream/`one-shot` parsing, one-second sampling with `precpu_stats` carry-over, empty frames for non-running or ownership-replaced containers, and the Apple `ContainerStats` to `StatsJSON` mapping with synthetic per-vCPU `system_cpu_usage`, through `ContainerRuntime.stats` |
+| Export.swift | Ownership and state checks, private archive workspace, native rootfs flattening through `ContainerRuntime.export`, then streaming of the staged tar with workspace release after the response |
 | PruneTime.swift | Bounded duration/calendar/Unix cutoff parsing and exact second/nanosecond age comparison |
 | AutoRemove.swift | Reconciled removal after native teardown, anonymous-volume cleanup and persistence retries |
 | Runtime.swift | Apple Swift/XPC clients, native configuration, images, networks and exec |

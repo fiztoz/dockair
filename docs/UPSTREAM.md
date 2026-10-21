@@ -34,12 +34,12 @@ No public client API for post-create network connect/disconnect, pause/unpause, 
 
 ## Already available on the pinned 1.3.1 client
 
-`ContainerClient` exposes `stats(id:)` (memory usage/limit, CPU microseconds, network and block I/O bytes, process count), `export(id:archive:)`, `copyIn`/`copyOut` and `diskUsage(id:)`. These can back `docker stats`, `docker export` and, with an OCI archive builder, `docker commit` without changing the pin.
+`ContainerClient` exposes `stats(id:)` (memory usage/limit, CPU microseconds, network and block I/O bytes, process count), `export(id:archive:)`, `copyIn`/`copyOut` and `diskUsage(id:)`. `docker stats` and `docker export` now use `stats(id:)` and `export(id:archive:)`; with an OCI archive builder the same primitives can back `docker commit` without changing the pin.
 
 ## Candidate work, in recommended order
 
-1. `docker stats` via `ContainerClient.stats`; CPU percentage requires sampling deltas.
-2. `docker export` via `ContainerClient.export`.
+1. ~~`docker stats` via `ContainerClient.stats`; CPU percentage requires sampling deltas.~~ Done: `GET /containers/{id}/stats` with a synthetic per-vCPU `system_cpu_usage` for the CLI's delta formula.
+2. ~~`docker export` via `ContainerClient.export`.~~ Done: `GET /containers/{id}/export`, staged in a private workspace before streaming.
 3. Upgrade to container 1.6.0 / containerization 0.52.1 for the security fixes and #933, after installing 1.6.0 on a test host.
 4. `docker commit` via export plus an OCI layout loaded through the existing image-load path.
 5. Optional: native DNS aliases after the bump; optional: `copyIn`/`copyOut` for archives of running containers.

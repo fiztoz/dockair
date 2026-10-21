@@ -165,6 +165,8 @@ public actor Gateway {
                 case "POST rename": return try await renameContainer(request, ref: parts[1])
                 case "POST update": return try await updateContainer(request, ref: parts[1])
                 case "GET logs": return try await logs(request, ref: parts[1])
+                case "GET stats": return try await containerStats(request, ref: parts[1])
+                case "GET export": return try await exportContainer(request, ref: parts[1])
                 case "POST exec": return try await execCreate(request, ref: parts[1])
                 case "POST wait": return try await waitContainer(request, ref: parts[1])
                 case "POST attach", "GET attach":

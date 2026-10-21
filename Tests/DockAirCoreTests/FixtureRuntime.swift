@@ -297,6 +297,21 @@ actor FixtureRuntime: ContainerRuntime {
     func tag(_ reference: String, target: String) {}
     func push(_ reference: String) { pushed.append(reference) }
     func deleteImage(_ reference: String) {}
+    var statsSamples: [String: JSON] = [:]
+    var statsCalls = 0
+    func setStats(_ name: String, _ sample: JSON) { statsSamples[name] = sample }
+    func stats(_ name: String) throws -> JSON {
+        statsCalls += 1
+        guard let sample = statsSamples[name] else { throw APIError(502, "fixture statistics failure") }
+        return sample
+    }
+    var exportContent = Data("fixture-rootfs-tar".utf8)
+    var exports: [String] = []
+    func export(_ name: String, to archive: String) throws {
+        if failingDeletes.contains(name) { throw APIError(502, "fixture export failure") }
+        try exportContent.write(to: URL(fileURLWithPath: archive))
+        exports.append(name)
+    }
     var infrastructure: Set<String> = []
     var untagged: [String] = []
     var garbageCollections = 0

@@ -49,6 +49,10 @@ public protocol ContainerRuntime: Sendable {
     func tag(_ reference: String, target: String) async throws
     func push(_ reference: String) async throws
     func deleteImage(_ reference: String) async throws
+    /// Apple's per-sandbox statistics for a running container.
+    func stats(_ name: String) async throws -> JSON
+    /// Flatten a running or stopped container's root filesystem into a tar.
+    func export(_ name: String, to archive: String) async throws
     /// Exact store references of the configured init and builder images.
     func infrastructureImages() async throws -> Set<String>
     /// Remove one exact native store reference without normalizing it.
@@ -91,6 +95,10 @@ extension ContainerRuntime {
     }
     public func reconnect(_ name: String) async throws -> any RuntimeProcess {
         throw unsupported("runtime process reconnection")
+    }
+    public func stats(_ name: String) async throws -> JSON { throw unsupported("container statistics in this runtime") }
+    public func export(_ name: String, to archive: String) async throws {
+        throw unsupported("container export in this runtime")
     }
     public func infrastructureImages() async throws -> Set<String> {
         throw unsupported("image pruning in this runtime")
@@ -394,6 +402,10 @@ public struct NativeRuntime: ContainerRuntime {
     public func deleteImage(_ reference: String) async throws {
         try await ClientImage.delete(
             reference: ClientImage.normalizeReference(reference, containerSystemConfig: config))
+    }
+    public func stats(_ name: String) async throws -> JSON { try JSON.encode(await client.stats(id: name)) }
+    public func export(_ name: String, to archive: String) async throws {
+        try await client.export(id: name, archive: URL(fileURLWithPath: archive))
     }
     public func infrastructureImages() async throws -> Set<String> {
         var result: Set<String> = []

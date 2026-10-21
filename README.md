@@ -95,6 +95,16 @@ The existing shell and terminal dimensions survive. Type `exit` to stop it, then
 
 Ordinary `-i` input retains EOF semantics and closes when the gateway stops. Stdin from older gateway versions, externally started runs, and exec sessions cannot be recovered; restart the container through 0.4.0 or newer to enable persistent TTY input. Client connections themselves must reconnect. This recovery depends on the native VM remaining alive and the completed start having been saved in the same data directory.
 
+## Resource usage and filesystem export
+
+```sh
+docker stats                           # live table for running containers
+docker stats --no-stream               # one primed sample
+docker export -o rootfs.tar my-container
+```
+
+`docker stats` reads Apple's per-container statistics once per second: memory usage and limit, guest CPU time, process count, block I/O and network bytes. CPU% is guest CPU time over wall time, so 100% is one fully used vCPU and a two-vCPU container can reach 200%, as in Docker. Memory is shown without a cache subtraction; packet counters, throttling and per-CPU figures are zero. A named container that is not running reports zeroed values, and `--no-stream` waits about a second to prime its CPU delta. `docker export` writes the root filesystem of a running or stopped container as a tar; running containers are snapshotted first, so the archive is crash-consistent rather than quiesced. It is staged under the DockAir data directory first, which needs free space equal to the archive size, and excludes bind and volume mounts and tmpfs. See the [compatibility contract](docs/COMPATIBILITY.md).
+
 ## Exit status
 
 DockAir observes exits through Apple’s Swift process client and saves the result:
