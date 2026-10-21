@@ -37,7 +37,8 @@ const all = [dangling, redis, target, protectedImage, recent, infrastructure, us
 const present = async () => {
   const { status, body } = await http("GET", "/v1.45/images/json");
   assert.equal(status, 200);
-  const names = new Set(body.flatMap(image => image.RepoTags));
+  // Digest-only and ID-named images appear in RepoDigests or only as Id, as in Docker.
+  const names = new Set(body.flatMap(image => [...image.RepoTags, ...image.RepoDigests, image.Id]));
   return all.map(name => names.has(name));
 };
 const prunePath = value => "/v1.45/images/prune?filters=" + encodeURIComponent(JSON.stringify(value));

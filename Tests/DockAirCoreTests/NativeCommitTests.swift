@@ -59,7 +59,8 @@ func nativeDockerCommitRoundTrip() async throws {
             ["images", "--filter", "dangling=true", "--format", "{{.Repository}}@{{.Tag}} {{.ID}}"],
             timeout: .seconds(30))
         let line = output(listed).split(separator: "\n").first { $0.contains(untaggedCommitRepository) }
-        untagged = line.map { String($0.split(separator: " ")[0]).replacingOccurrences(of: "@<none>", with: "") } ?? ""
+        // Docker lists digest-only names as `<none>` tags; remove by image ID.
+        untagged = line.map { String($0.split(separator: " ")[1]) } ?? ""
         #expect(line != nil, "\(output(listed))")
         await cleanup()
     } catch {

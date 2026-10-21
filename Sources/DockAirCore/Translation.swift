@@ -421,12 +421,24 @@ func imageVariant(_ image: JSON, platform: String = "") -> JSON? {
         $0["platform"]["os"].string + "/" + $0["platform"]["architecture"].string == platform
     }
 }
+/// Docker's split of one store name: tagged names are RepoTags, digest
+/// references are RepoDigests. Docker CLI 29 drops images whose RepoTags hold
+/// a digest reference, so digest-only names must appear only in RepoDigests.
+func imageRepoReferences(_ name: String) -> (tags: JSON, digests: JSON) {
+    if name.isEmpty || name.contains("<none>") || name.hasPrefix("sha256:") { return ([], []) }
+    let parts = name.split(separator: "@", maxSplits: 1, omittingEmptySubsequences: false).map(String.init)
+    guard parts.count == 2 else { return ([.string(name)], []) }
+    let repository = imageRepository(parts[0])
+    let tagged = repository != parts[0]
+    return (tagged ? [.string(parts[0])] : [], [.string(repository + "@" + parts[1])])
+}
 func imageSummary(_ image: JSON) -> JSON {
     let variant = imageVariant(image) ?? .null
+    let references = imageRepoReferences(image["configuration"]["name"].string)
     return [
         "Id": image["configuration"]["descriptor"]["digest"], "ParentId": "",
-        "RepoTags": [image["configuration"]["name"]],
-        "RepoDigests": [], "Created": .integer(unixDate(image["configuration"]["creationDate"].string)),
+        "RepoTags": references.tags,
+        "RepoDigests": references.digests, "Created": .integer(unixDate(image["configuration"]["creationDate"].string)),
         "Size": variant["size"], "SharedSize": -1, "VirtualSize": variant["size"],
         "Labels": variant["config"]["config"]["Labels"].isEmpty ? [:] : variant["config"]["config"]["Labels"],
         "Containers": -1,
@@ -434,9 +446,10 @@ func imageSummary(_ image: JSON) -> JSON {
 }
 func imageInspect(_ image: JSON, platform: String) throws -> JSON {
     guard let variant = imageVariant(image, platform: platform) else { throw missing("image platform", platform) }
+    let references = imageRepoReferences(image["configuration"]["name"].string)
     return [
-        "Id": image["configuration"]["descriptor"]["digest"], "RepoTags": [image["configuration"]["name"]],
-        "RepoDigests": [],
+        "Id": image["configuration"]["descriptor"]["digest"], "RepoTags": references.tags,
+        "RepoDigests": references.digests,
         "Created": variant["config"]["created"], "Size": variant["size"], "VirtualSize": variant["size"],
         "Architecture": variant["platform"]["architecture"], "Os": variant["platform"]["os"],
         "Variant": variant["platform"]["variant"],

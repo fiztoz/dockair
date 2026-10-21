@@ -466,3 +466,16 @@ func tarEntry(name: String, content: String, type: UInt8 = 48, end: Bool = true)
     #expect(request.query["changes"] == [#"CMD ["a b"]"#, "ENV A+B=1"])
     #expect(request.value("empty") == "")
 }
+
+@Test func imageReferencesSplitTagsFromDigestsLikeDocker() {
+    let digest = "sha256:" + String(repeating: "a", count: 64)
+    #expect(imageRepoReferences("docker.io/library/alpine:3.22") == (["docker.io/library/alpine:3.22"], []))
+    #expect(
+        imageRepoReferences("docker.io/library/redis@" + digest) == ([], [.string("docker.io/library/redis@" + digest)])
+    )
+    #expect(
+        imageRepoReferences("localhost:5000/app:1@" + digest)
+            == (["localhost:5000/app:1"], [.string("localhost:5000/app@" + digest)]))
+    #expect(imageRepoReferences(digest) == ([], []))
+    #expect(imageRepoReferences("") == ([], []))
+}
