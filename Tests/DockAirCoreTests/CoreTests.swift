@@ -458,3 +458,11 @@ func tarEntry(name: String, content: String, type: UInt8 = 48, end: Bool = true)
     if end { result.append(Data(repeating: 0, count: 1024)) }
     return result
 }
+
+@Test func queryDecodesFormEncodedSpacesLikeGo() throws {
+    let request = try Request(
+        method: "POST", uri: "/commit?comment=two+words&changes=CMD+%5B%22a+b%22%5D&changes=ENV+A%2BB%3D1&empty=")
+    #expect(request.value("comment") == "two words")
+    #expect(request.query["changes"] == [#"CMD ["a b"]"#, "ENV A+B=1"])
+    #expect(request.value("empty") == "")
+}

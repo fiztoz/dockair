@@ -12,9 +12,12 @@ public struct Request: Sendable {
     public let headers: [String: String]
     public let body: Data
     public init(method: String, uri: String, headers: [String: String] = [:], body: Data = Data()) throws {
-        guard let components = URLComponents(string: "http://localhost" + uri), components.fragment == nil else {
+        guard var components = URLComponents(string: "http://localhost" + uri), components.fragment == nil else {
             throw invalid("invalid request URI")
         }
+        // Docker clients form-encode spaces as `+` (Go's url.Values); a literal
+        // plus arrives as %2B. URLComponents alone would keep the `+`.
+        components.percentEncodedQuery = components.percentEncodedQuery?.replacingOccurrences(of: "+", with: "%20")
         self.method = method
         self.path = components.path
         self.headers = headers
