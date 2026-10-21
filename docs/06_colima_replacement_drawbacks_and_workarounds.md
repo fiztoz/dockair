@@ -1,18 +1,18 @@
 # 06. Replacing Colima with Apple Container: Drawbacks & Workarounds
 
-This document provides an in-depth engineering assessment of the drawbacks, friction points, and architectural incompatibilities encountered when attempting to use **Apple Container** (`apple/container`) as a drop-in replacement for **Colima** in Docker-centric development workflows, along with concrete, actionable workarounds and improvisations for each issue.
+This document provides an in-depth engineering assessment of the drawbacks, friction points, and architectural incompatibilities encountered when attempting to use raw **Apple Container** (`apple/container` v1.6.0) as a drop-in replacement for **Colima** in Docker-centric development workflows, along with how **DockAir 0.20.0** (in this repository) and concrete workarounds address each issue.
 
 ---
 
-## 1. Executive Comparison: Colima vs. Apple Container
+## 1. Executive Comparison: Colima vs. Raw Apple Container vs. DockAir + Apple Container
 
-| Dimension | Colima | Apple Container |
-| :--- | :--- | :--- |
-| **Core Architecture** | Single shared Linux VM (Lima + Alpine/Ubuntu) running Docker Engine (`dockerd`) | MicroVM-per-container (Direct `Virtualization.framework` + `vminitd`) |
-| **Control Plane** | Standard Docker REST API over UNIX socket (`~/.colima/default/docker.sock`) | Mach IPC / XPC protocols via `container-apiserver` |
-| **Docker Tooling Drop-in** | **100% Native** (`docker`, `compose`, `buildx`, Testcontainers) | **Partial** (Requires CLI translation or shims) |
-| **Idle Resource Usage** | Constant memory footprint (1.5 – 4 GB RAM) | **0 MB RAM / 0% CPU** when idle |
-| **Security Isolation** | Linux kernel namespaces (Shared VM) | **Hardware ARM EL2 Hypervisor isolation** |
+| Dimension | Colima | Raw Apple Container (v1.6.0) | DockAir 0.20.0 + Apple Container |
+| :--- | :--- | :--- | :--- |
+| **Core Architecture** | Single shared Linux VM (Lima + Alpine/Ubuntu) running `dockerd` | MicroVM-per-container (`Virtualization.framework` + `vminitd`) | MicroVM-per-container + SwiftNIO Docker API Gateway |
+| **Control Plane** | Standard Docker REST API over UNIX socket (`~/.colima/default/docker.sock`) | Mach IPC / XPC protocols via `container-apiserver` | **Docker REST API v1.41–1.45** over `~/.dockair/docker.sock` -> XPC |
+| **Docker Tooling Drop-in** | **100% Native** (`docker`, `compose`, `buildx`, Testcontainers) | **CLI Only** (`container`, `container k8s`, `container build`) | **High Compatibility** (`docker`, `buildx`, `compose`, Node Testcontainers, Dev Containers CLI) |
+| **Idle Resource Usage** | Constant memory footprint (1.5 – 4 GB RAM) | **0 MB RAM / 0% CPU** when idle | **~0 MB VM drain when idle** (lightweight host Swift daemon) |
+| **Security Isolation** | Linux kernel namespaces (Shared VM) | **Hardware ARM EL2 Hypervisor isolation** | **Hardware ARM EL2 Hypervisor isolation** |
 
 ---
 
@@ -25,7 +25,7 @@ This document provides an in-depth engineering assessment of the drawbacks, fric
 │   Docker Ecosystem Tooling (Compose, Testcontainers, Dev Containers, JetBrains)        │
 │                                      │                                                 │
 │                                      ▼ (Expects /var/run/docker.sock REST API)         │
-│                           [ ❌ PROTOCOL MISMATCH ]                                     │
+│                   [ ❌ RAW APPLE CONTAINER / ✅ DOCKAIR GATEWAY ]                      │
 │                                      │                                                 │
 │                                      ▼ (Speaks native XPC / Mach IPC)                  │
 │                               Apple Container                                          │
@@ -34,27 +34,30 @@ This document provides an in-depth engineering assessment of the drawbacks, fric
 
 ---
 
-### Drawback 1: Missing Docker Engine REST API & Unix Socket (`/var/run/docker.sock`)
+### Drawback 1: Missing Docker Engine REST API & Unix Socket (`/var/run/docker.sock`) in Raw Apple Container
 
 #### The Problem
 Colima exposes a standard Docker Engine Unix domain socket (`~/.colima/default/docker.sock`). Setting `export DOCKER_HOST="unix://${HOME}/.colima/default/docker.sock"` allows the entire Docker ecosystem (VS Code Dev Containers, Testcontainers, IntelliJ Docker plugin, Tilt, Skaffold) to interact with it seamlessly.
 
-Apple Container does **not** run `dockerd` and does not provide an HTTP/REST Unix socket. It uses private macOS **Mach IPC / XPC** between the `container` CLI and `container-apiserver`.
-
-#### Incompatibilities
-* **Testcontainers** (Java, Go, Python, Node) crashes immediately with `Cannot connect to the Docker daemon`.
-* **VS Code Dev Containers** fails to build and attach to dev environments.
-* **Docker CLI plugins** (`docker compose`, `docker buildx`) cannot communicate with the runtime.
+Raw Apple Container does **not** run `dockerd` and does not provide an HTTP/REST Unix socket. It uses macOS **Mach IPC / XPC** between the `container` CLI and `container-apiserver`.
 
 #### Workarounds & Improvisations
 
-##### Workaround 1.1: Use `container machine` with Socket Forwarding (Recommended for Testcontainers & Dev Containers)
-Spawning a persistent **Container Machine** running a native Linux Docker daemon provides a 100% compliant Docker socket while maintaining Apple Silicon virtualization efficiency:
+##### Workaround 1.0: Use the **DockAir Gateway** (Shipped in this Repository)
+Start `dockair` to expose a Docker Engine v1.41–1.45 Unix socket (`~/.dockair/docker.sock`) backed directly by Apple Container's public Swift/XPC clients:
+```bash
+./bin/dockair start
+eval "$(./bin/dockair env)"
+docker version
+```
+DockAir 0.20.0 targets Apple Container 1.6.x only and covers a Docker-compatible subset, including `docker stats`, `docker export`, `docker commit` and label/age-filtered container, network, volume and image prune. Some Docker operations remain unsupported because Apple Container 1.6.0 still lacks the underlying capability: network connect/disconnect after creation, pause/unpause and live CPU/memory updates. See the [compatibility contract](COMPATIBILITY.md) for the exact supported surface and limits.
+
+##### Workaround 1.1: Use `container machine` with Socket Forwarding (Alternative for Full Unshimmed `dockerd`)
+Spawning a persistent **Container Machine** running a native Linux Docker daemon provides a 100% compliant Linux `dockerd` while maintaining Apple Silicon virtualization efficiency:
 
 ```bash
 # 1. Initialize and start a persistent Container Machine
-container machine init --name docker-host --cpus 4 --memory 6g
-container machine start docker-host
+container machine create ubuntu:24.04 --name docker-host
 
 # 2. Enter the machine and install standard Docker Engine
 container machine shell docker-host -- bash -c "

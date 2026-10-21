@@ -71,7 +71,7 @@ The architecture is structured around Apple's native inter-process communication
 3. **Security Boundary**: The CLI can run unprivileged, while `container-apiserver` interacts with macOS system entitlements required for `Virtualization.framework` and `vmnet.framework`.
 
 ### 2.2. The Modular Plugin Subsystem
-`container-apiserver` delegates specialized responsibilities to pluggable XPC helpers installed under `/usr/local/libexec/container/plugins/`:
+`container-apiserver` delegates specialized responsibilities to pluggable XPC helpers and library targets installed under `/usr/local/libexec/container/plugins/`:
 
 * **`container-core-images`**:
   * Manages OCI image pulling, layer decompression, and local blob caching.
@@ -79,22 +79,24 @@ The architecture is structured around Apple's native inter-process communication
   * Assembles OCI root filesystems using APFS copy-on-write mechanisms.
 * **`container-network-vmnet`**:
   * Manages virtual network interfaces using Apple's native `vmnet.framework`.
-  * Configures virtual MAC addresses, DHCP leases, local NAT, and host port forwarding.
+  * Configures virtual MAC addresses, DHCP leases, local NAT, and host port forwarding (in v1.5.0, the TCP port forwarder immediately closes the backend channel when a frontend disconnects, and bounds pre-connect buffering).
 * **`container-runtime-linux.<container-id>`**:
   * For every running container, an isolated helper process is spawned.
   * Manages the lifecycle of the container's microVM, monitoring exit codes and forwarding I/O streams.
+* **`ContainerK8s` (`container k8s` Plugin, v1.2.0–1.6.0)**:
+  * Provisions turnkey local Kubernetes clusters inside lightweight Linux worker VMs (`LinuxWorker` / `WorkerProvisioner` protocol), supporting custom CNI manifests (`--cni` in v1.5.0), multi-worker clusters (v1.6.0), matching control-plane versions to node images, and sanitizing guest kubeconfig values (`GHSA-44v5-vx46-ghv6`) before merging with host `~/.kube/config`.
 
 ### 2.3. The Builder Subsystem (`apple/container-builder-shim`)
-Image construction via `container build` is decoupled from individual app microVMs. Apple introduced a dedicated **BuildKit builder microVM** managed via `container builder`:
-* **`apple/container-builder-shim`**: An open-source Swift bridge that connects host CLI commands to an isolated BuildKit daemon (`buildkitd`) running inside its own microVM.
+Image construction via `container build` is decoupled from individual app microVMs. Apple introduced a dedicated **BuildKit builder microVM** managed via `container builder`. As of v1.6.0, `container build` and `container builder` ship as CLI plugins (`#2298`), with the builder logic extracted into a reusable `ContainerBuild` library (`#2370`):
+* **`apple/container-builder-shim` (`0.13.2` in v1.6.0; `0.13.1` in v1.5.0)**: An open-source Swift bridge that connects host CLI commands over vsock (default port `8088`) to an isolated BuildKit daemon (`buildkitd`) running inside its own microVM.
 * **Independent Resource Allocation**: The builder microVM can be independently allocated vCPUs and RAM (e.g., `container builder start --cpus 4 --memory 8g`) so compilation loads do not impact running container services.
-* **Persistent Cache Management**: BuildKit cache mounts (`--mount=type=cache`) and OCI image exports are maintained on a dedicated APFS-backed sparse disk.
+* **Persistent Cache, Secrets & SSH Forwarding**: BuildKit cache mounts (`--mount=type=cache`), build secrets (`--secret`), SSH agent forwarding (`--ssh default`, added in v1.2.0+), and OCI/tar/local image exports (`-o`) are maintained on a dedicated APFS-backed sparse disk.
 
 ---
 
 ## 3. The `apple/containerization` Framework
 
-`apple/containerization` is the core open-source Swift package that abstracts hypervisors and container mechanics into clean Swift protocols.
+`apple/containerization` (**v0.52.1** in Apple Container 1.6.0, up from **v0.47.0** in 1.5.0; upstream tags up to **0.53.0**) is the core open-source Swift package that abstracts hypervisors, OCI content stores, ext4 filesystems (`ContainerizationEXT4`), and container mechanics into clean Swift protocols. Default microVMs in v1.3.0–1.6.0 boot the **Kata Containers 3.32.0 debug kernel (`vmlinux-6.18.35-197-debug`)**. Containerization 0.47.0 and later (including the 0.52.1 pinned by 1.6.0) also include the fix for socket-forwarding hangs and shared `vminitd` I/O stalls (`apple/containerization#933`).
 
 ### Virtualization Backends
 The framework abstracts the hypervisor through the `VirtualMachineManager` protocol:
@@ -205,9 +207,11 @@ Networking is managed through **`vmnet.framework`** and virtio network devices:
 
 * **Dedicated IP per Container**: Each microVM receives a distinct IP address on the internal `vmnet` subnet.
 * **macOS 26 Tahoe Network Isolation**: macOS 26 introduces first-class container-to-container network isolation (`container network create <name>`), allowing user-defined subnets and bridging between microVMs without exposing ports to the host.
-* **macOS Native DNS Integration (`/etc/resolver`)**:
+* **macOS Native DNS Integration (`/etc/resolver`) & Egress Resilience**:
   * Using `sudo container system dns create <domain>` (e.g., `test` or `opossum`), `container-apiserver` registers an authoritative DNS forwarder with macOS at `/etc/resolver/<domain>`.
   * The host Mac can resolve `<container-name>.<domain>` directly to the microVM's IP address without editing `/etc/hosts`.
+  * In **v1.5.0**, container egress automatically recovers after macOS localhost DNS changes without dropping outbound connectivity.
+  * In **v1.6.0**, a network attachment can carry DNS aliases (`alias=` inside `--network`, `#2390`), so a container is also resolvable under additional names on that network.
 
 ---
 
@@ -235,11 +239,18 @@ A key architectural reality of the macOS `Virtualization.framework` is the **abs
 
 ## 9. Security Architecture & Threat Model
 
-| Security Dimension | Traditional Docker on macOS | Apple Container |
+| Security Dimension | Traditional Docker on macOS | Apple Container (v1.6.0) |
 | :--- | :--- | :--- |
 | **Isolation Boundary** | Linux Kernel Namespaces (`cgroups`, `chroot`) | **Hardware Virtualization (ARM EL2 Hypervisor)** |
 | **Kernel Exploitation** | Compromises entire shared Linux VM | **Contained strictly within the single microVM** |
 | **Host Privilege Level** | Often requires root helper daemon | **Rootless by default, unprivileged XPC** |
-| **Credential Storage** | Plaintext JSON or Docker Desktop helper | **macOS Native Keychain Services** |
+| **Credential Storage** | Plaintext JSON or Docker Desktop helper | **macOS Native Keychain Services (`https` default since v1.3)** |
 | **Guest PID 1 Attack Surface** | Full `systemd` / shell / coreutils | **Static `vminitd` (no shell, no libc, no tools)** |
 | **Host-Guest Communication** | Network TCP or Unix socket | **Hardware `virtio-vsock` via Mach IPC** |
+
+### Upstream Security Hardening (v1.2.0 – v1.6.0)
+* **v1.6.0 (`GHSA-vgrw-36j7-r93w`, `GHSA-fqxg-rrf3-358v`)**: Verifies that a registry returns the pinned digest when pulling an image by digest, and prevents `container build` from serving files outside the build context when a symlink is swapped during a read.
+* **v1.5.0 (`GHSA-44v5-vx46-ghv6`)**: Sanitizes guest-supplied kubeconfig values in the `k8s` plugin before merging with host `~/.kube/config`.
+* **v1.4.1 (`GHSA-4587-w9mm-xxvh`, `GHSA-rgqp-277h-gcwj`)**: Rejects symlink traversal for `oci-layout` and `index.json` during OCI image loads, and bounds `UnixType.init(path:)` to the exact `sockaddr_un.sun_path` buffer length.
+* **v1.3.1 (`GHSA-x7pf-2jmj-pgcq`, `GHSA-f689-h8m7-3jp2`, `GHSA-r3h2-rgqf-9hv9`, `CVE-2026-65388`)**: Validates container/process identifiers, OCI descriptor digests, `WWW-Authenticate` realm hosts/schemes, and extended-attribute/filename lengths during layer unpacking.
+* **v1.2.0 (`CVE-2026-64786`, `CVE-2026-64773`, `CVE-2026-64777`)**: Prevents bare-name `Config.Env` host environment leaks, bounds pre-connect TCP forwarder buffers, blocks build-context symlink escapes, and strips special permission bits on archive extraction.

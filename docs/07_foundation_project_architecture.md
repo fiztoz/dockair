@@ -1,6 +1,6 @@
 # 07. Building a Foundation Wrapper for Apple Container: 100% Docker, BuildKit & Compose Compatibility
 
-> **Proposal, not shipped guarantees.** The first implementation is now available in this repository. See [implementation architecture](IMPLEMENTATION.md) and the [compatibility contract](COMPATIBILITY.md). DockAir 0.2 uses Swift and Apple’s public XPC clients. Compose, BuildKit session and guest-agent integration remain future work.
+> **Proposal, not shipped guarantees.** The runnable **DockAir 0.20.0** implementation is available in this repository. See [implementation architecture](IMPLEMENTATION.md) and the [compatibility contract](COMPATIBILITY.md). DockAir 0.20.0 uses Swift and Apple’s public XPC clients (targeting Apple Container 1.6.x, the current upstream release), shipping Docker API v1.41–1.45, Buildx remote/Docker drivers, CoreDNS service discovery, shared/ext4 volume brokering, Compose recreation, Testcontainers (Node.js + Ryuk) and Dev Containers subsets. Host Metal/MLX sidecars, FSEvents-to-inotify guest sync and memory ballooning remain roadmap work.
 
 This document provides a comprehensive technical blueprint and architectural specification for building an open-source foundation platform (named **`DockAir`** / **`apple-container-bridge`**) that wraps around Apple Container (`apple/container` and `apple/containerization`).
 

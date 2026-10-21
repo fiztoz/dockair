@@ -137,7 +137,7 @@ The ultimate goal of this foundation project is to create the **definitive devel
 ### Phase 5: Kubernetes & Cloud Parity (Milestone 5)
 * **Goal**: Extend the runtime to Kubernetes and hybrid server deployments.
 * **Deliverables**:
-  1. **`cri-apple-container` Shim**: Kubernetes Container Runtime Interface plugin allowing local **K3s**, **MicroK8s**, or **Kind** clusters to run pods as hardware-isolated microVMs.
+  1. **Native `container k8s` & `cri-apple-container` Shim**: Apple Container **v1.2.0–1.6.0** now includes a native `container k8s` plugin (`ContainerK8s`) with custom `--cni` manifest support, multi-worker clusters (v1.6.0) and automatic `~/.kube/config` integration for multi-cluster local Kubernetes; a complementary CRI plugin allows **K3s**, **MicroK8s**, or **Kind** clusters to run individual pods as hardware-isolated microVMs.
   2. **Linux Cloud-Hypervisor Parity**: Ensure the same foundation project can manage microVMs on Linux servers (AWS Graviton, bare metal) via the `cloud-hypervisor` backend.
   3. **Orchard Native GUI Integration**: Rich desktop management interface for live telemetry, log inspection, and machine control.
 

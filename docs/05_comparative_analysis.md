@@ -34,20 +34,21 @@ This document provides an objective, benchmark-driven comparative analysis betwe
 
 ## 2. Comprehensive Feature Matrix
 
-| Feature / Dimension | Apple Container | Docker Desktop | OrbStack | Podman (macOS) | Colima / Lima | Firecracker (AWS) |
+| Feature / Dimension | Apple Container (v1.6.0) | Docker Desktop | OrbStack | Podman (macOS) | Colima / Lima | Firecracker (AWS) |
 | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
 | **Isolation Model** | **MicroVM per container** | Shared VM | Optimized Shared VM | Shared VM | Shared VM | MicroVM per task |
 | **Hypervisor Engine** | `Virtualization.framework` | Hypervisor.framework / VZ | Custom VMM / VZ | QEMU / Apple VZ | QEMU / Apple VZ | KVM (Linux only) |
-| **Implementation Language** | **Swift** | Go / Electron / C++ | Swift / Rust / C | Go / C | Go / Bash | Rust |
+| **Implementation Language** | **Swift (Containerization 0.52)** | Go / Electron / C++ | Swift / Rust / C | Go / C | Go / Bash | Rust |
 | **Idle Host Memory Drain** | **0 MB** | 2,500 – 4,000 MB | ~150 – 300 MB | ~1,000 – 2,000 MB | ~1,000 – 2,000 MB | 0 MB (On-demand) |
 | **Cold Startup Latency** | **~400 – 800 ms** | 15 – 30 seconds | ~1 – 2 seconds | 5 – 10 seconds | 8 – 15 seconds | ~125 ms |
 | **Rosetta 2 Linux Emulation** | **Native (`vz.rosetta`)** | Supported (`vz.rosetta`) | Supported (Optimized) | Supported | Supported | N/A (x86_64 native) |
 | **Credential Storage** | **macOS Keychain** | Docker Credential Helper | macOS Keychain | File / Keychain | File-based | N/A |
 | **Filesystem Sharing** | **`virtiofs` + APFS Reflink** | VirtioFS / gRPC-FUSE | Custom Fast Sync | VirtioFS / 9p | VirtioFS / 9p | virtio-block |
-| **Docker Compose Support** | Via **Opossum** / Community | Native (`docker compose`)| Native (`docker compose`)| Native (`podman-compose`)| Native | No |
-| **Named Volume Concurrency** | Single-writer (block); Multi (dir)| Multi-writer (shared ext4)| Multi-writer (shared ext4)| Multi-writer (shared ext4)| Multi-writer (shared ext4)| Single-writer block |
+| **Docker Compose Support** | Via **DockAir** / **Opossum** | Native (`docker compose`)| Native (`docker compose`)| Native (`podman-compose`)| Native | No |
+| **Local Kubernetes** | **Built-in (`container k8s`)** | Built-in (`kubeadm`/Kind) | Built-in (`k3s`) | Via Kind / Minikube | Built-in (`k3s`) | Via Kata / Firekube |
+| **Named Volume Concurrency** | Single-writer (ext4); Multi (dir)| Multi-writer (shared ext4)| Multi-writer (shared ext4)| Multi-writer (shared ext4)| Multi-writer (shared ext4)| Single-writer block |
 | **Guest GPU / Metal Acceleration**| No (Host Sidecar Proxy) | No (CPU only) | No (CPU only) | No (CPU only) | No (CPU only) | No |
-| **OS Prerequisite** | **macOS 26 Tahoe** (Sonoma partial)| macOS 13+ | macOS 12+ | macOS 12+ | macOS 11+ | Linux / KVM |
+| **OS Prerequisite** | **macOS 26 Tahoe** | macOS 13+ | macOS 12+ | macOS 12+ | macOS 11+ | Linux / KVM |
 | **GUI Application** | Community (Orchard / Desktop)| Official GUI | Official Native GUI | Podman Desktop | Third-party / CLI | CLI / API only |
 | **Licensing** | **Open Source (Apache 2.0)**| Proprietary / Commercial | Proprietary Commercial | Open Source (Apache 2.0)| Open Source (MIT) | Open Source (Apache 2.0) |
 

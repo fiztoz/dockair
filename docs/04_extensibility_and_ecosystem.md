@@ -67,6 +67,8 @@ struct AgentSandboxRunner {
 
 `container-apiserver` discovers modular plugins in `/usr/local/libexec/container/plugins/` using macOS **Mach IPC / XPC protocols**.
 
+Since **v1.6.0**, Apple itself uses the same extension model for the CLI: `container build` and `container builder` were extracted into a CLI plugin (`#2298`), backed by the reusable `ContainerBuild` library (`#2370`), alongside the existing `k8s` and `machine` plugins.
+
 ```
 +-------------------------------------------------------------------------------+
 |                             container-apiserver                               |
@@ -91,16 +93,16 @@ struct AgentSandboxRunner {
 
 ## 3. Docker Compatibility Shims (`docker.sock` Emulation)
 
-Because vast portions of the software ecosystem depend on the standard Docker CLI and Docker Engine REST API, community and enterprise projects build **shims** on top of Apple Container:
+Because vast portions of the software ecosystem depend on the standard Docker CLI and Docker Engine REST API, projects such as **DockAir** (shipped in this repository at v0.20.0, targeting Apple Container 1.6.x) build **gateways** on top of Apple Container:
 
 ```
 ┌────────────────────────────────────────────────────────┐
 │  VS Code Dev Containers / Testcontainers / Docker CLI   │
 └───────────────────────────┬────────────────────────────┘
-                            │ (Speaks Docker REST API over /var/run/docker.sock)
+                            │ (Speaks Docker REST API over ~/.dockair/docker.sock)
                             ▼
 ┌────────────────────────────────────────────────────────┐
-│             docker-apiserver-shim                      │
+│             DockAir Swift Gateway                      │
 │   (Translates Docker API requests into XPC calls)       │
 └───────────────────────────┬────────────────────────────┘
                             │ (XPC IPC)
@@ -110,18 +112,16 @@ Because vast portions of the software ecosystem depend on the standard Docker CL
 └────────────────────────────────────────────────────────┘
 ```
 
-* **Testcontainers Integration**: Allows Java, Go, and Python automated test suites that invoke Testcontainers to spin up ephemeral Postgres, Redis, and Kafka microVMs seamlessly.
-* **VS Code Dev Containers**: Allows Visual Studio Code to attach its remote agent directly into an Apple Container microVM.
+* **Testcontainers Integration**: Allows automated test suites (verified with Node.js Testcontainers, Ryuk 0.14.0 cleanup, and Postgres/Redis on ext4 volumes) to spin up ephemeral microVMs seamlessly.
+* **VS Code Dev Containers**: Allows Visual Studio Code and `@devcontainers/cli` to build, attach, and run remote development environments inside Apple Container microVMs.
 
 ---
 
----
+## 4. Multi-Container Orchestration (Opossum, DockAir & Compose Bridges)
 
-## 4. Multi-Container Orchestration (The Rise of Opossum & Compose Bridges)
+While Apple Container CLI focuses on individual microVM lifecycle, developers rely on orchestration tools or Docker API gateways to run `docker-compose.yaml` files across coordinated Apple Container instances.
 
-While Apple Container CLI focuses on individual microVM lifecycle, developers rely on orchestration tools to translate standard `docker-compose.yaml` files into coordinated Apple Container instances.
-
-### 4.1. Opossum: The Standard Apple Container Orchestrator
+### 4.1. Opossum: The Native Apple Container Orchestrator
 **Opossum** (`suruseas/opossum`) is an open-source orchestrator developed specifically for Apple Container on macOS 26 (Tahoe):
 
 ```bash
@@ -149,20 +149,23 @@ opossum down
 3. **Volume Safety**: Converts shared named volumes into directory-based APFS `virtiofs` shares to avoid single-writer block device corruption across microVMs.
 
 ### 4.2. Additional Community Bridges
+* **`DockAir` (this repository)**: Exposes a Docker Engine v1.41–1.45 socket so standard `docker compose up/down` works directly with CoreDNS service discovery, health dependency DAGs, and shared/ext4 volumes.
 * **`Container-Compose` (`Mcrich23/Container-Compose`)**: Python/Swift-based Compose translator for local development stacks.
 * **`Mocker` (`us/mocker`)**: A Docker CLI drop-in alias wrapper translating standard `docker` commands to `container` syntax.
 
 ---
 
-## 5. Kubernetes Integration & CRI (Container Runtime Interface)
+## 5. Kubernetes Integration: Native `container k8s` & CRI
 
-In Kubernetes architectures, container runtimes communicate with the Kubelet via the **CRI (Container Runtime Interface)** gRPC API.
+### 5.1. Built-in Turnkey Kubernetes (`container k8s` in v1.2.0 – v1.6.0)
+Starting in **Apple Container 1.2.0** and expanded through **v1.6.0**, Apple ships a native Kubernetes cluster manager (`ContainerK8s` target / `k8s` plugin):
+* **Instant Multi-Cluster Lifecycle**: `container k8s create [--name <cluster>] [--cpus <n>] [--memory <size>]` provisions lightweight Linux worker VMs (`LinuxWorker`), configures control-plane components matching the node image version (`#2271`), and sanitizes/merges the cluster context into `~/.kube/config` (`GHSA-44v5-vx46-ghv6`).
+* **Custom CNI Support (v1.5.0)**: `container k8s create --cni <manifest.yaml>` allows deploying custom CNI plugins (e.g., Cilium, Calico, Flannel) using the node's configured `iptables` backend (`#2145`) alongside `--read-only-path` and `--masked-path` runtime primitives.
+* **Multi-Worker Clusters (v1.6.0)**: `container k8s create --workers <n>` adds dedicated worker nodes next to the control plane (`#2276`); `container k8s load-image` loads into every node by default or into specific nodes with `--node`, and `--cni NONE` skips CNI installation so you can apply your own.
+* **Direct Local Image Loading**: Images built locally with `container build` can be loaded directly into the cluster without pushing to an external registry.
 
-### Apple Container as a Kata-like MicroVM Runtime
-By building a lightweight CRI shim (e.g., `cri-apple-container`):
-* Kubernetes pods run as **individual microVMs** rather than shared-kernel containers.
-* Enables local Kubernetes distributions (like **K3s**, **MicroK8s**, or **Kind**) on macOS to provide hardware-level multi-tenant pod isolation on developer laptops.
-* Ideal for testing zero-trust Kubernetes network policies locally before cloud deployment.
+### 5.2. Apple Container as a Kata-like MicroVM CRI Runtime
+For pod-per-microVM isolation, a lightweight CRI shim (e.g., `cri-apple-container`) can also map Kubernetes **CRI (Container Runtime Interface)** gRPC calls so individual pods run as hardware-isolated microVMs rather than shared-kernel containers.
 
 ---
 
