@@ -1,0 +1,62 @@
+import Foundation
+import Testing
+
+@testable import DockAirCore
+
+/// A fake `container` that records its arguments, prints progress and
+/// optionally fails, standing in for Apple's build plugin.
+private func fakeContainer(_ directory: String, code: Int32) throws -> String {
+    let path = directory + "/container"
+    try """
+    #!/bin/sh
+    printf '%s\\n' "$@" > "\(directory)/arguments"
+    echo "#1 building with apple"
+    echo "#2 DONE"
+    exit \(code)
+
+    """.write(toFile: path, atomically: true, encoding: .utf8)
+    chmod(path, 0o700)
+    return path
+}
+
+@Test(arguments: [Int32(0), 3])
+func quietClassicBuildsNeverPassQuietToApple(code: Int32) async throws {
+    let directory = try temporaryDirectory()
+    defer { try? FileManager.default.removeItem(atPath: directory) }
+    let runtime = FixtureRuntime()
+    let gateway = Gateway(
+        store: try Store(directory: directory + "/state"), runtime: runtime,
+        containerBinary: try fakeContainer(directory, code: code))
+    let server = try await GatewayServer.start(gateway: gateway, socket: directory + "/docker.sock")
+    do {
+        let context = directory + "/context"
+        try FileManager.default.createDirectory(atPath: context, withIntermediateDirectories: true)
+        try "FROM alpine:3.22\n".write(toFile: context + "/Dockerfile", atomically: true, encoding: .utf8)
+        _ = try await ProcessRunner(binary: "/usr/bin/tar").checked(
+            ["-cf", directory + "/context.tar", "-C", context, "."], timeout: .seconds(10))
+        let result = try await ProcessRunner(binary: "/usr/bin/curl").run(
+            [
+                "--silent", "--show-error", "--unix-socket", server.socket, "--data-binary",
+                "@" + directory + "/context.tar", "-H", "Content-Type: application/x-tar",
+                "http://localhost/v1.45/build?t=quiet:1&q=1",
+            ], timeout: .seconds(10))
+        let body = String(decoding: result.stdout, as: UTF8.self)
+        let arguments = try String(contentsOfFile: directory + "/arguments", encoding: .utf8)
+            .split(separator: "\n").map(String.init)
+        #expect(!arguments.contains("--quiet"))
+        #expect(!arguments.contains("-q"))
+        #expect(arguments.contains("quiet:1"))
+        // Progress is withheld; a failure still reports the build log tail.
+        #expect(!body.contains("\"stream\""))
+        if code == 0 {
+            #expect(body.contains("\"aux\""))
+        } else {
+            #expect(body.contains("exited 3"))
+            #expect(body.contains("building with apple"))
+        }
+        await server.stop()
+    } catch {
+        await server.stop()
+        throw error
+    }
+}

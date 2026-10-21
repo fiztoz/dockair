@@ -1,5 +1,6 @@
 import Darwin
 import Foundation
+import Synchronization
 import zlib
 
 let maxBuildBytes = 512 << 20
@@ -34,7 +35,10 @@ extension Gateway {
                 arguments += [flag, key + "=" + value]
             }
         }
-        for (key, flag) in [("nocache", "--no-cache"), ("pull", "--pull"), ("q", "--quiet")] where request.flag(key) {
+        // Apple's `container build --quiet` never exits (apple/container#2387),
+        // so quiet builds run normally and DockAir withholds the progress stream.
+        let quiet = request.flag("q")
+        for (key, flag) in [("nocache", "--no-cache"), ("pull", "--pull")] where request.flag(key) {
             arguments.append(flag)
         }
         for key in ["target", "platform"] where !request.value(key).isEmpty {
@@ -68,11 +72,22 @@ extension Gateway {
         return Response(contentType: "application/json") { output in
             defer { try? FileManager.default.removeItem(atPath: directory) }
             do {
+                let withheld = Mutex(Data())
                 let code = try await runner.stream(command) { _, data in
-                    try await output.json(["stream": .string(String(decoding: data, as: UTF8.self))])
+                    guard quiet else {
+                        return try await output.json(["stream": .string(String(decoding: data, as: UTF8.self))])
+                    }
+                    // Keep a bounded tail so a failed quiet build still explains itself.
+                    withheld.withLock {
+                        $0.append(data)
+                        if $0.count > 65536 { $0.removeFirst($0.count - 65536) }
+                    }
                 }
                 guard code == 0 else {
-                    throw CommandError(code: code, description: "Apple Container build exited \(code)")
+                    let tail = withheld.withLock { String(decoding: $0, as: UTF8.self) }
+                    throw CommandError(
+                        code: code,
+                        description: "Apple Container build exited \(code)" + (tail.isEmpty ? "" : ":\n" + tail))
                 }
                 if let tag = tags.first {
                     let image = try await runtime.image(tag)
