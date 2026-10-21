@@ -132,7 +132,7 @@ public struct NativeRuntime: ContainerRuntime {
         }
         let health = try await ClientHealthCheck.ping(timeout: .seconds(10))
         guard compatibleRuntimeVersion(health.apiServerVersion) else {
-            throw APIError(502, "DockAir requires Apple Container 1.3.x; found \(health.apiServerVersion)")
+            throw APIError(502, "DockAir requires Apple Container 1.6.x; found \(health.apiServerVersion)")
         }
         let loaded = try await ConfigurationLoader.load(configurationFiles: [
             ConfigurationLoader.configurationFile(in: FilePath(health.appRoot.path), of: .appRoot),
@@ -148,14 +148,16 @@ public struct NativeRuntime: ContainerRuntime {
             reference.normalize()
             return reference.description
         }
-        // Apple's release build injects its vminit version through C build flags.
-        // A Swift package consumer must provide the matching pinned release default.
+        // Apple's release build injects its vminit and builder versions through C
+        // build flags. A Swift package consumer must provide the pinned defaults.
         let vminit = VminitConfig(
             image: self.initImage
-                ?? (loaded.vminit.image == "vminit:latest"
-                    ? "ghcr.io/apple/containerization/vminit:0.42.0" : loaded.vminit.image))
+                ?? (loaded.vminit.image == "vminit:latest" ? pinnedVminitImage : loaded.vminit.image))
+        let build = BuildConfig(
+            rosetta: loaded.build.rosetta, cpus: loaded.build.cpus, memory: loaded.build.memory,
+            image: loaded.build.image.hasSuffix("/builder:0.0.0") ? pinnedBuilderImage : loaded.build.image)
         config = ContainerSystemConfig(
-            build: loaded.build, container: loaded.container, dns: loaded.dns,
+            build: build, container: loaded.container, dns: loaded.dns,
             kernel: loaded.kernel, machine: loaded.machine, network: loaded.network,
             registry: loaded.registry, vminit: vminit)
     }
@@ -211,7 +213,7 @@ public struct NativeRuntime: ContainerRuntime {
             }
                 + (record.serviceDNSPath.map { ["\($0):/etc/resolv.conf:ro"] } ?? [])
         )
-        // The upstream full initializer does not assign useInit in 1.3.1.
+        // The full initializer did not assign useInit before 1.6.0; keep it explicit.
         management.useInit = h["Init"].bool
         let resource = Flags.Resource(
             cpus: h["NanoCpus"].int > 0 ? h["NanoCpus"].int / 1_000_000_000 : nil,
@@ -486,7 +488,7 @@ struct NativeProcess: RuntimeProcess {
     }
 }
 
-/// Apple Container 1.3.1's XPC serializer consumes descriptors with POSIX close,
+/// Apple Container's XPC serializer (1.3.1–1.6.0) consumes descriptors with POSIX close,
 /// leaving FileHandle unaware. Transfer independent descriptors whose wrappers
 /// do not close on deallocation; the original owners retain valid handles.
 /// These copies must be passed directly to bootstrap/createProcess, which consume
@@ -511,7 +513,7 @@ func xpcTransferStdio(_ handles: [FileHandle?]) throws -> [FileHandle?] {
     }
 }
 
-/// Apple's 1.3.1 ClientProcess.kill encodes an integer, but ContainersHarness expects a string.
+/// Apple's ClientProcess.kill (1.3.1–1.6.0) encodes an integer, but ContainersHarness expects a string.
 /// Keep this compatibility correction at the pinned XPC adapter boundary.
 func signalNativeProcess(container: String, process: String) async throws {
     let request = XPCMessage(route: .containerKill)
@@ -531,8 +533,11 @@ func linuxVMArch(_ platform: String) -> (arch: String, rosetta: Bool) {
 }
 func compatibleRuntimeVersion(_ version: String) -> Bool {
     version.range(
-        of: #"^(container-apiserver version )?1\.3\.[0-9]+( \(build: [^)]+\))?$"#, options: .regularExpression) != nil
+        of: #"^(container-apiserver version )?1\.6\.[0-9]+( \(build: [^)]+\))?$"#, options: .regularExpression) != nil
 }
+/// The Apple Container 1.6.0 release defaults, matching the pinned packages.
+let pinnedVminitImage = "ghcr.io/apple/containerization/vminit:0.52.1"
+let pinnedBuilderImage = "ghcr.io/apple/container-builder-shim/builder:0.13.2"
 
 extension JSON { var optionalString: String? { string.isEmpty ? nil : string } }
 
