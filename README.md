@@ -116,7 +116,18 @@ DockAir resumes observation of runs that remain alive after a gateway restart. A
 docker container prune --filter 'label=purpose=local-dev' --filter 'until=24h'
 ```
 
-Running/transitional containers, pending restarts, active exit observations and replaced native ownership are skipped. Named and anonymous volumes are retained. `label`, `label!` and `until` filters are supported. `until` selects creation times at or before one cutoff, using a duration such as `24h`, a Unix timestamp or a calendar timestamp; it is not a last-exit filter. Invalid cutoffs are rejected before deletion, and unknown creation timestamps are retained when filtering by age. All positive label conditions must match; a negative group excludes containers matching every condition in that group. Reclaimed bytes are not measured (`SpaceReclaimed: 0`). A failure stops the batch without undoing earlier removals. Use the container-specific command: image/volume/network/system pruning is unsupported, and a multi-endpoint `docker system prune` may remove containers before failing on another endpoint. See the [compatibility contract](docs/COMPATIBILITY.md).
+Running/transitional containers, pending restarts, active exit observations and replaced native ownership are skipped. Named and anonymous volumes are retained. `label`, `label!` and `until` filters are supported. `until` selects creation times at or before one cutoff, using a duration such as `24h`, a Unix timestamp or a calendar timestamp; it is not a last-exit filter. Invalid cutoffs are rejected before deletion, and unknown creation timestamps are retained when filtering by age. All positive label conditions must match; a negative group excludes containers matching every condition in that group. Reclaimed bytes are not measured (`SpaceReclaimed: 0`). A failure stops the batch without undoing earlier removals. Use the container-specific command: image/network/system pruning is unsupported, and a multi-endpoint `docker system prune` may remove containers or volumes before failing on another endpoint. See the [compatibility contract](docs/COMPATIBILITY.md).
+
+## Volume cleanup
+
+`docker volume prune` removes DockAir-brokered volumes that no container record references, including created, stopped and never-started containers. Prefer a label selector and retain Docker's confirmation prompt:
+
+```sh
+docker volume prune --filter 'label=purpose=local-dev'
+docker volume prune --all --filter 'label=purpose=local-dev'
+```
+
+With API 1.42+ (and unversioned paths), the default removes only anonymous volumes, identified by Moby's `com.docker.volume.anonymous` label; `--all` includes named volumes. API 1.41 clients prune every unused volume. New anonymous volumes from `-v /path`, image `VOLUME` declarations, `Volumes` configuration and unnamed `docker volume create` carry that label. Anonymous volumes created by earlier DockAir versions lack it and are retained by default; remove them with `--all` or `docker volume rm`. `label`, `label!` and `all` filters are supported with the same label semantics as container prune; other filters such as `until` and `dangling` are rejected before deletion. `SpaceReclaimed` is the allocated size of each removed volume's backing, measured before removal. Removal is sequential and not transactional: a failure stops the batch without restoring earlier removals, and removed data cannot be recovered. See the [compatibility contract](docs/COMPATIBILITY.md).
 
 ## Restart policies, health checks and Compose
 

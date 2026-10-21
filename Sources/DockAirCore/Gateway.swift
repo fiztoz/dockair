@@ -72,12 +72,14 @@ public actor Gateway {
 
     private func route(_ request: Request) async throws -> Response {
         var path = request.path
+        var apiMinor = 45
         if let match = path.range(of: #"^/v[0-9]+\.[0-9]+/"#, options: .regularExpression) {
             let prefix = String(path[match]).dropFirst(2).dropLast()
             let version = prefix.split(separator: ".").compactMap { Int($0) }
             guard version.count == 2, version[0] == 1, (41...45).contains(version[1]) else {
                 throw invalid("supported Docker API versions are 1.41–1.45")
             }
+            apiMinor = version[1]
             path = "/" + path[match.upperBound...]
         }
         switch request.method + " " + path {
@@ -129,6 +131,7 @@ public actor Gateway {
         case "POST /build": return try await build(request)
         case "GET /volumes": return try listVolumes(request)
         case "POST /volumes/create": return try createVolume(request)
+        case "POST /volumes/prune": return try pruneVolumes(request, apiMinor: apiMinor)
         case "GET /networks": return try await listNetworks(request)
         case "POST /networks/create": return try await createNetwork(request)
         case "GET /events": return try events(request)

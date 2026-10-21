@@ -7,6 +7,9 @@ extension Store {
     func createVolume(name: String, labels: JSON = [:], options: JSON = [:], driver: String = "local") throws -> (
         JSON, Bool
     ) {
+        // Like Moby, every generated name marks the volume anonymous for prune.
+        var labels = labels
+        if name.isEmpty { labels[anonymousVolumeLabel] = "" }
         let name = name.isEmpty ? String(newID().prefix(32)) : name
         try checkName(name)
         guard driver.isEmpty || driver == "local" else { throw unsupported("custom volume drivers") }

@@ -11,9 +11,7 @@ extension Gateway {
         do { filters = try request.filters(["label", "label!", "until"]) } catch let error as APIError {
             throw error
         } catch { throw invalid("invalid container prune filters JSON") }
-        for value in (filters["label"] ?? []) + (filters["label!"] ?? []) {
-            guard !value.isEmpty, !value.hasPrefix("=") else { throw invalid("label filter needs a nonempty key") }
-        }
+        try checkPruneLabels(filters)
         let cutoff = try pruneUntil(filters["until"])
 
         let candidates = store.snapshot().containers.values.sorted { $0.id < $1.id }
@@ -25,9 +23,7 @@ extension Gateway {
             if let cutoff {
                 guard let created = pruneCreationTime(candidate.created), created <= cutoff else { continue }
             }
-            guard matchesLabels(candidate.config["Labels"], filters["label"]),
-                filters["label!"] == nil || !matchesLabels(candidate.config["Labels"], filters["label!"])
-            else { continue }
+            guard pruneMatchesLabels(candidate.config["Labels"], filters) else { continue }
             let (record, native) = try await lookup(candidate.id)
             // An observer can still be committing an exit/restart decision.
             // Do not delete its VM while that completion waits for this gate.
@@ -55,4 +51,16 @@ extension Gateway {
         // unmeasured compatibility value, not a claim that no space was freed.
         return try Response(json: ["ContainersDeleted": .strings(deleted), "SpaceReclaimed": 0])
     }
+}
+
+/// Prune label groups follow Moby 26: every positive condition must match,
+/// and a present negative group excludes items matching all of its conditions.
+func checkPruneLabels(_ filters: [String: [String]]) throws {
+    for value in (filters["label"] ?? []) + (filters["label!"] ?? []) {
+        guard !value.isEmpty, !value.hasPrefix("=") else { throw invalid("label filter needs a nonempty key") }
+    }
+}
+
+func pruneMatchesLabels(_ labels: JSON, _ filters: [String: [String]]) -> Bool {
+    matchesLabels(labels, filters["label"]) && (filters["label!"] == nil || !matchesLabels(labels, filters["label!"]))
 }
