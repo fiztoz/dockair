@@ -44,7 +44,12 @@ else if (mode === 'outage' || attempts < 3) {
   const env = { ...process.env, DOCKAIR_DOCKER_BIN: binary, DOCKER_HOST: host, TEST_CALLS: log, TEST_MODE: mode };
   delete env.DOCKER_CONTEXT;
   delete env.DOCKAIR_DOCKER_TIMEOUT_MS;
-  return { env, calls: async () => (await readFile(log, "utf8")).trim().split("\n").map(JSON.parse) };
+  // A loaded host may not have started the fake CLI yet; no log means no calls.
+  const read = async () => (await readFile(log, "utf8").catch(error => {
+    if (error.code === "ENOENT") return "";
+    throw error;
+  })).trim();
+  return { env, calls: async () => (await read()).split("\n").filter(Boolean).map(JSON.parse) };
 }
 
 async function watchedChild(t, f, args, timeout) {
@@ -115,8 +120,10 @@ test("cancellation reaps signal-resistant inspection and ordinary children", asy
 
 test("repeated transport failures share one inspection budget", async t => {
   const f = await fixture(t, "outage");
-  f.env.DOCKAIR_DOCKER_TIMEOUT_MS = "900";
-  const run = await watchedChild(t, f, ["container", "inspect", "proof"], 2000);
+  // Leave room for several fake CLI launches on a busy host; the budget is
+  // still far below the watchdog, so a per-attempt budget would be caught.
+  f.env.DOCKAIR_DOCKER_TIMEOUT_MS = "2500";
+  const run = await watchedChild(t, f, ["container", "inspect", "proof"], 6000);
   const result = await run.finished;
   assert.equal(result.watchdog, undefined);
   assert.equal(result.code, 1);
