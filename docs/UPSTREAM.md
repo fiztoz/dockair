@@ -30,11 +30,11 @@ The compare `1.3.1...1.6.0` is 59 commits. Public client changes are additive wi
 
 ## Still missing upstream (as of 1.6.0)
 
-No public client API for post-create network connect/disconnect, pause/unpause, CPU/memory updates ([container#1867](https://github.com/apple/container/issues/1867)), an events stream ([#484](https://github.com/apple/container/issues/484)), OOM or last-exit status ([#1501](https://github.com/apple/container/issues/1501)). DockAir's emulations remain the only option for these. Apple's own `container image prune` still has an open bug where it can remove active infrastructure image aliases ([#2030](https://github.com/apple/container/issues/2030)); DockAir's image prune protects the configured and stock init/builder repositories independently.
+No public client API for post-create network connect/disconnect, pause/unpause, CPU/memory updates ([container#1867](https://github.com/apple/container/issues/1867)), an events stream ([#484](https://github.com/apple/container/issues/484)), OOM or last-exit status ([#1501](https://github.com/apple/container/issues/1501)). DockAir's emulations remain the only option for these. Build-cache usage and pruning also lack an upstream API: Apple's builder keeps its cache inside the builder VM, so `docker system df` reports an empty build cache and `docker builder prune` stays unimplemented. Apple's own `container image prune` still has an open bug where it can remove active infrastructure image aliases ([#2030](https://github.com/apple/container/issues/2030)); DockAir's image prune protects the configured and stock init/builder repositories independently.
 
 ## Already available on the pinned 1.6.0 client
 
-`ContainerClient` exposes `stats(id:)` (memory usage/limit, CPU microseconds, network and block I/O bytes, process count), `export(id:archive:)`, `copyIn`/`copyOut` and `diskUsage(id:)`. `docker stats` and `docker export` now use `stats(id:)` and `export(id:archive:)`; `docker commit` combines `export(id:archive:)` with a DockAir-built OCI layout loaded through the native image loader, modeled on Apple 1.6.0's own `container commit`, on the pinned client.
+`ContainerClient` exposes `stats(id:)` (memory usage/limit, CPU microseconds, network and block I/O bytes, process count), `export(id:archive:)`, `copyIn`/`copyOut` and `diskUsage(id:)`. `docker system df` uses `diskUsage(id:)` for container sizes and `ClientImage.calculateDiskUsage` for the image store. `docker stats` and `docker export` now use `stats(id:)` and `export(id:archive:)`; `docker commit` combines `export(id:archive:)` with a DockAir-built OCI layout loaded through the native image loader, modeled on Apple 1.6.0's own `container commit`, on the pinned client.
 
 ## Candidate work, in recommended order
 

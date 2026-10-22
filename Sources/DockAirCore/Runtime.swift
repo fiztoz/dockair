@@ -49,6 +49,11 @@ public protocol ContainerRuntime: Sendable {
     func tag(_ reference: String, target: String) async throws
     func push(_ reference: String) async throws
     func deleteImage(_ reference: String) async throws
+    /// Apple's image store usage: all allocated content and snapshot bytes, and
+    /// the bytes not referenced by the given exact store references.
+    func imageDiskUsage(activeReferences: Set<String>) async throws -> (total: Int64, reclaimable: Int64)
+    /// Allocated bytes of a container's native bundle (root disk and logs).
+    func containerDiskUsage(_ name: String) async throws -> Int64
     /// Apple's fully qualified store key for a user-supplied image reference.
     func normalizeImageReference(_ reference: String) throws -> String
     /// Apple's per-sandbox statistics for a running container.
@@ -99,6 +104,12 @@ extension ContainerRuntime {
         throw unsupported("runtime process reconnection")
     }
     public func normalizeImageReference(_ reference: String) throws -> String { reference }
+    public func imageDiskUsage(activeReferences: Set<String>) async throws -> (total: Int64, reclaimable: Int64) {
+        throw unsupported("image disk usage in this runtime")
+    }
+    public func containerDiskUsage(_ name: String) async throws -> Int64 {
+        throw unsupported("container disk usage in this runtime")
+    }
     public func stats(_ name: String) async throws -> JSON { throw unsupported("container statistics in this runtime") }
     public func export(_ name: String, to archive: String) async throws {
         throw unsupported("container export in this runtime")
@@ -410,6 +421,13 @@ public struct NativeRuntime: ContainerRuntime {
     }
     public func normalizeImageReference(_ reference: String) throws -> String {
         try ClientImage.normalizeReference(reference, containerSystemConfig: config)
+    }
+    public func imageDiskUsage(activeReferences: Set<String>) async throws -> (total: Int64, reclaimable: Int64) {
+        let usage = try await ClientImage.calculateDiskUsage(activeReferences: activeReferences)
+        return (Int64(clamping: usage.totalSize), Int64(clamping: usage.reclaimableSize))
+    }
+    public func containerDiskUsage(_ name: String) async throws -> Int64 {
+        Int64(clamping: try await client.diskUsage(id: name))
     }
     public func stats(_ name: String) async throws -> JSON { try JSON.encode(await client.stats(id: name)) }
     public func export(_ name: String, to archive: String) async throws {

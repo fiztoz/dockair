@@ -319,6 +319,30 @@ actor FixtureRuntime: ContainerRuntime {
         try exportContent.write(to: URL(fileURLWithPath: archive))
         exports.append(name)
     }
+    /// Disk model for Apple's usage call: blobs (content or snapshots) per
+    /// image digest, plus bytes no image references.
+    var diskBlobs: [String: [String: Int64]] = [:]
+    var orphanBytes: Int64 = 0
+    var diskUsageCalls = 0
+    var containerSizes: [String: Int64] = [:]
+    func setDiskBlobs(_ digest: String, _ blobs: [String: Int64]) { diskBlobs[digest] = blobs }
+    func setOrphanBytes(_ bytes: Int64) { orphanBytes = bytes }
+    func setContainerSize(_ name: String, _ bytes: Int64) { containerSizes[name] = bytes }
+    func imageDiskUsage(activeReferences: Set<String>) -> (total: Int64, reclaimable: Int64) {
+        diskUsageCalls += 1
+        var all: [String: Int64] = [:]
+        for blobs in diskBlobs.values { all.merge(blobs) { $1 } }
+        let total = all.values.reduce(0, +) + orphanBytes
+        var active: [String: Int64] = [:]
+        for image in listedImages where activeReferences.contains(imageStoreReference(image)) {
+            active.merge(diskBlobs[image["configuration"]["descriptor"]["digest"].string] ?? [:]) { $1 }
+        }
+        return (total, total - active.values.reduce(0, +))
+    }
+    func containerDiskUsage(_ name: String) throws -> Int64 {
+        guard let size = containerSizes[name] else { throw missing("container", name) }
+        return size
+    }
     var infrastructure: Set<String> = []
     var untagged: [String] = []
     var garbageCollections = 0

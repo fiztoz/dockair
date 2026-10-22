@@ -59,7 +59,7 @@ func pruneBool(_ key: String, _ values: [String]?) throws -> Bool {
 
 /// Disk blocks held by a volume's backing, including sparse ext4 images.
 /// Measurement is advisory: unreadable entries count as zero.
-private func allocatedBytes(_ path: String) -> Int64 {
+func allocatedBytes(_ path: String) -> Int64 {
     let keys: [URLResourceKey] = [.totalFileAllocatedSizeKey]
     let root = URL(fileURLWithPath: path)
     var total = Int64((try? root.resourceValues(forKeys: Set(keys)))?.totalFileAllocatedSize ?? 0)
