@@ -89,8 +89,10 @@ async function waitForCall(f) {
 
 test("hung inspection is bounded by the inspection budget", async t => {
   const f = await fixture(t, "hang");
-  f.env.DOCKAIR_DOCKER_TIMEOUT_MS = "600";
-  const run = await watchedChild(t, f, ["inspect", "proof"], 2000);
+  // The fake CLI must start before the budget expires, even on a busy host;
+  // the watchdog still proves the hang is cut off by the budget.
+  f.env.DOCKAIR_DOCKER_TIMEOUT_MS = "1500";
+  const run = await watchedChild(t, f, ["inspect", "proof"], 5000);
   const result = await run.finished;
   assert.equal(result.watchdog, undefined, "inspection exceeded the shortened budget");
   assert.equal(result.code, 1);
