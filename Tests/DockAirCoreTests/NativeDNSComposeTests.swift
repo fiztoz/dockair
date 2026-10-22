@@ -48,7 +48,12 @@ func nativeServiceDNSAndCompose() async throws {
     @Sendable func eventually(_ arguments: [String], containing text: String, code: Int32 = 0) async throws -> String {
         var last = ""
         for _ in 0..<40 {
-            let result = try await docker.run(arguments, timeout: .seconds(8))
+            // A slow attempt on a loaded host is a failed attempt, not a failed test.
+            let result: CommandResult
+            do { result = try await docker.run(arguments, timeout: .seconds(8)) } catch is DeadlineExceeded {
+                last = "attempt exceeded 8 s"
+                continue
+            }
             last = String(decoding: result.stdout + result.stderr, as: UTF8.self)
             if result.code == code && last.contains(text) { return last }
             try await Task.sleep(for: .milliseconds(250))

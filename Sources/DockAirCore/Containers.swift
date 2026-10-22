@@ -366,8 +366,11 @@ extension Gateway {
         return Response()
     }
 
+    /// Removal holds the mutation gate while Apple tears the VM down. Fifteen
+    /// seconds covers teardown under heavy concurrent load on Apple Container
+    /// 1.6.0, where five seconds made `docker rm` after an exit return 503.
     private func awaitNativeTeardown(_ record: ContainerRecord) async throws {
-        let deadline = ContinuousClock.now.advanced(by: .seconds(5))
+        let deadline = ContinuousClock.now.advanced(by: .seconds(15))
         while true {
             let native: JSON
             do { native = try await runtime.container(record.runtimeName) } catch {

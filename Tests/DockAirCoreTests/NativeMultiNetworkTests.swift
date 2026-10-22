@@ -45,8 +45,15 @@ func nativeMultipleNetworksAndCompose() async throws {
     @Sendable func fetch(_ client: String, host: String, expected: String) async throws {
         var last = ""
         for _ in 0..<40 {
-            let result = try await docker.run(
-                ["exec", client, "wget", "-T", "2", "-qO-", "http://\(host):8080/"], timeout: .seconds(8))
+            // A slow attempt on a loaded host is a failed attempt, not a failed test.
+            let result: CommandResult
+            do {
+                result = try await docker.run(
+                    ["exec", client, "wget", "-T", "2", "-qO-", "http://\(host):8080/"], timeout: .seconds(8))
+            } catch is DeadlineExceeded {
+                last = "attempt exceeded 8 s"
+                continue
+            }
             last = String(decoding: result.stdout + result.stderr, as: UTF8.self)
             if result.code == 0 && last.trimmingCharacters(in: .whitespacesAndNewlines) == expected { return }
             try await Task.sleep(for: .milliseconds(250))

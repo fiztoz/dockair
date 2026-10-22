@@ -26,7 +26,7 @@ The compare `1.3.1...1.6.0` is 59 commits. Public client changes are additive wi
 2. Done: workarounds re-checked against 1.6.0 sources. `xpcTransferStdio` and `signalNativeProcess` are still needed (XPC descriptor consumption and the integer-encoded `ClientProcess.kill` are unchanged); `useInit` is fixed upstream, and the explicit assignment is redundant but harmless.
 3. Builds: the native suite has no build test; classic (`-q` included) and Buildx Docker-driver smoke builds passed on 1.6.0 after working around `container build --quiet` hanging ([#2387](https://github.com/apple/container/issues/2387)). The dedicated Buildx and Dev Containers build matrices were not re-run.
 4. Done: guest-init patch and `scripts/build-guest-init.mjs` retired after the stock 1.6.0 guest passed the duplex stress.
-5. Partly done: `make test-native` passed on 1.6.0. Not re-run: the 15-minute IDE API soak, the 28-case concurrent Dev Containers matrix and the Testcontainers/Compose example scenarios beyond the native suite.
+5. Partly done: the fully enabled native matrix (build, Dev Containers, Testcontainers and Compose groups; 31 tests) passed concurrently in 110.6 s on 1.6.0 with the stock guest on 2026-10-22. Not re-run: the 15-minute IDE API soak and the Testcontainers/Compose example scenarios beyond the native suite.
 
 ## Still missing upstream (as of 1.6.0)
 
