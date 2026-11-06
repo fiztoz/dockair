@@ -76,13 +76,9 @@ extension Gateway {
         var entries: [JSON] = []
         for record in snapshot.containers.values.sorted(by: { $0.id < $1.id }) {
             let native = natives[record.runtimeName]
-            var entry = containerSummary(
+            let entry = containerSummary(
                 record, native, networks: snapshot.networks, health: healthStates[record.id]?.json)
-            let owned = native?["configuration"]["labels"]["io.dockair.id"].string == record.id
-            let size = owned ? ((try? await runtime.containerDiskUsage(record.runtimeName)) ?? 0) : 0
-            entry["SizeRw"] = .integer(size)
-            entry["SizeRootFs"] = .integer(size)
-            entries.append(entry)
+            entries.append(try await containerSizeFields(entry, record: record, native: native))
         }
         return entries
     }

@@ -34,6 +34,7 @@ DockAir targets macOS and Apple's container stack. Swift lets it use public nati
 | Sources/DockAirCLI/DockAir.swift | Background/foreground daemon, diagnostics, environment, builds and sandbox commands |
 | Sources/DockAirCore/HTTP.swift, HTTPConnections.swift | Private Unix sockets, bounded HTTP requests, response streams, connection/task drainage and local client |
 | Gateway.swift, Containers.swift | Routing, lifecycle, ownership and exit observation |
+| ContainerSize.swift | Optional size parsing and container inspection; shared ownership-checked bundle accounting for list, inspect and system df, with zero-on-unavailable fallback and cancellation between measurements |
 | ContainerUpdate.swift | Store-only restart-policy updates, request validation and pending-retry reassessment |
 | ContainerPrune.swift | Validated label/age selection and sequential non-forcing removal of quiescent managed containers |
 | VolumePrune.swift | Validated label/`all` selection, Moby anonymous-volume label, measured sequential removal of unreferenced volumes |

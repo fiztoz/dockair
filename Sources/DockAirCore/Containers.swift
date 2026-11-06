@@ -2,6 +2,7 @@ import Foundation
 
 extension Gateway {
     func listContainers(_ request: Request) async throws -> Response {
+        let includeSize = try containerSizeRequested(request)
         let filters = try request.filters(["id", "name", "label", "status", "ancestor", "health"])
         let patterns: [NSRegularExpression]
         do { patterns = try (filters["name"] ?? []).map { try NSRegularExpression(pattern: $0) } } catch {
@@ -10,7 +11,7 @@ extension Gateway {
         let native = try await runtime.containers()
         let byName = Dictionary(native.map { ($0["id"].string, $0) }, uniquingKeysWith: { _, new in new })
         let snapshot = store.snapshot()
-        let result: [JSON] = snapshot.containers.values.sorted { $0.id < $1.id }.compactMap { record in
+        var result: [JSON] = snapshot.containers.values.sorted { $0.id < $1.id }.compactMap { record in
             let native = byName[record.runtimeName]
             let state = dockerContainerState(record, native)
             guard request.flag("all") || ["running", "restarting"].contains(state),
@@ -32,6 +33,13 @@ extension Gateway {
                     })
             else { return nil }
             return containerSummary(record, native, networks: snapshot.networks, health: healthStates[record.id]?.json)
+        }
+        if includeSize {
+            for index in result.indices {
+                guard let record = snapshot.containers[result[index]["Id"].string] else { continue }
+                result[index] = try await containerSizeFields(
+                    result[index], record: record, native: byName[record.runtimeName])
+            }
         }
         return try Response(json: .array(result))
     }

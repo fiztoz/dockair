@@ -158,11 +158,7 @@ public actor Gateway {
             }
             if parts.count == 3 {
                 switch request.method + " " + parts[2] {
-                case "GET json":
-                    let (record, native) = try await lookup(parts[1])
-                    return try Response(
-                        json: containerInspect(
-                            record, native, networks: store.snapshot().networks, health: healthStates[record.id]?.json))
+                case "GET json": return try await inspectContainer(request, ref: parts[1])
                 case "POST start", "POST stop", "POST restart", "POST kill":
                     return try await lifecycle(request, ref: parts[1], action: parts[2])
                 case "POST rename": return try await renameContainer(request, ref: parts[1])

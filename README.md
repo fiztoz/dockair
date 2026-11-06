@@ -95,6 +95,15 @@ The existing shell and terminal dimensions survive. Type `exit` to stop it, then
 
 Ordinary `-i` input retains EOF semantics and closes when the gateway stops. Stdin from older gateway versions, externally started runs, and exec sessions cannot be recovered; restart the container through 0.4.0 or newer to enable persistent TTY input. Client connections themselves must reconnect. This recovery depends on the native VM remaining alive and the completed start having been saved in the same data directory.
 
+## Container disk sizes
+
+```sh
+docker ps --all --size
+docker inspect --size my-container
+```
+
+Size is measured only when requested, and list filters are applied before measurement. `SizeRw` and `SizeRootFs` both report Apple's allocated container-bundle bytes (root disk and logs), matching `docker system df`; these are **not separate writable-layer and root-filesystem measurements**, and APFS-cloned blocks can overstate exclusive disk use. Missing/replaced native containers and failed measurements report zero, not proof of an empty filesystem. Plain list/inspect calls omit these fields and perform no size scan.
+
 ## Resource usage and filesystem export
 
 ```sh

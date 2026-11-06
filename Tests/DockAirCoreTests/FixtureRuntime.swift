@@ -355,7 +355,19 @@ actor FixtureRuntime: ContainerRuntime {
         }
         return (total, total - active.values.reduce(0, +))
     }
-    func containerDiskUsage(_ name: String) throws -> Int64 {
+    var containerSizeQueries: [String] = []
+    private var holdContainerSize = false
+    private var containerSizeContinuation: CheckedContinuation<Void, Never>?
+    var containerSizePending: Bool { containerSizeContinuation != nil }
+    func pauseContainerSize() { holdContainerSize = true }
+    func releaseContainerSize() {
+        holdContainerSize = false
+        containerSizeContinuation?.resume()
+        containerSizeContinuation = nil
+    }
+    func containerDiskUsage(_ name: String) async throws -> Int64 {
+        containerSizeQueries.append(name)
+        if holdContainerSize { await withCheckedContinuation { containerSizeContinuation = $0 } }
         guard let size = containerSizes[name] else { throw missing("container", name) }
         return size
     }
