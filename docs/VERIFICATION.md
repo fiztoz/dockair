@@ -1,5 +1,20 @@
 # Swift verification record
 
+## OCI image history
+
+**Implemented:** `GET /images/{name}/history` / `docker image history` over the cached image's raw OCI history. Newest-first rows retain build commands, comments and Unix timestamps; metadata-only entries have size zero and do not consume manifest layers. The newest row receives the native image ID and current tags sharing that digest; earlier rows keep `<missing>` IDs and null tags. No parent lineage is invented. `NativeRuntime.image` now carries each variant's manifest layer descriptors alongside its raw config. **Sizes are manifest blob bytes (usually compressed), not filesystem diff/snapshot usage.** The default variant remains `linux/arm64`, as in image inspection, with no newer-API platform selection. Request bodies/options and malformed metadata fail explicitly. No pull, image mutation or container lifecycle work is performed.
+
+The response semantics were compared with [Moby 26.1.0 classic history](https://raw.githubusercontent.com/moby/moby/v26.1.0/daemon/images/image_history.go) and its [containerd history implementation](https://raw.githubusercontent.com/moby/moby/v26.1.0/daemon/containerd/image_history.go). Both use layer filesystem/snapshot sizes, which Apple does not expose per layer; DockAir documents its blob-size difference rather than presenting those values as equivalent.
+
+**Verification:** `make check` passed 39 JavaScript tests, strict Swift formatting and 296 declared Swift tests (266 passed, 30 opt-in skips). Eight enabled history tests cover reversed ordering and nonempty-layer alignment, lossless command whitespace, absent history/timestamps, malformed metadata, versioned/encoded routes, same-ID tag merging, request validation, missing/ambiguous IDs and real Docker CLI formatting/quiet output. Native read-only history passed with cached Alpine 3.22 (0.587 s), then multi-layer Python 3.12 Alpine (0.891 s). Each native run verifies tag and full-ID lookup, build commands/comments, layer-size totals and failure on a missing image. The native image-save smoke passed concurrently with the Python history check (0.465 s). No images or containers were modified. The full native matrix was not rerun.
+
+```sh
+# The service must already be running and the selected image cached.
+DOCKAIR_TEST_HISTORY_IMAGE=python:3.12-alpine make test FILTER=nativeDockerImageHistory
+```
+
+**CLI formatting regression found during verification:** the initial fixture and native Alpine runs passed, but native Python failed the `CreatedBy` equality assertion for both tag and ID selectors (0.604 s). A repeated differential run (0.957 s) confirmed raw API commands exactly matched the OCI config and CLI commands matched after tab replacement; only the original exact CLI/raw comparison failed. The cause was a test assumption, not gateway corruption: Docker CLI 29.9.2's [`historyContext.CreatedBy`](https://raw.githubusercontent.com/docker/cli/v29.9.2/cli/command/image/formatter_history.go) replaces tabs with spaces even with `--no-trunc` and `{{json .}}`. The initial workloads lacked tabbed commands. The test now separately asserts raw preservation and CLI normalization; `imageHistoryPreservesCommandWhitespace` and a tabbed fixture in `imageHistoryDockerClient` prevent regression without normalizing production API text. The original Python workload and the full local suite passed after that test-only correction.
+
 ## OCI-layout image save
 
 **Implemented:** `GET /images/get?names=...`, `GET /images/{name}/get` and `docker image save` through Apple's `ClientImage.save`, with private archive staging, streamed response ownership and cleanup. Selection covers normalized tags, exact stored digest-qualified references, IDs/prefixes, repository expansion and deduplication. Validation rejects empty/malformed/oversized selectors, request bodies, unsupported options and platform selection. Repository-qualified digest requests do not substitute other repositories' tags. The output is an OCI-layout tar, not a legacy Docker archive; historical tag reconstruction, legacy-engine loading and multiplatform round trips are not certified.

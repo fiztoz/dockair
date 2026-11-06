@@ -60,6 +60,7 @@ DockAir targets macOS and Apple's container stack. Swift lets it use public nati
 | ServiceDiscovery.swift, ServiceDNS.swift | Network-scoped alias snapshots, CoreDNS helper ownership/recovery and resolver file updates |
 | Images.swift, ImageLoad.swift, Networks.swift | Docker image, bounded OCI-layout import, network and volume routes |
 | ImageSave.swift | Validated image-save selection (exact tags/digests, IDs and repository expansion), native OCI-layout tar through `ContainerRuntime.saveImages`, private staging and response-owned cleanup |
+| ImageHistory.swift | Read-only OCI history to Docker rows, reverse chronological order with metadata-only layer alignment, current-ID/tag attribution and validation; `NativeRuntime.image` supplies each variant's manifest layer descriptors for blob-size accounting, not filesystem diff sizes |
 | Build.swift, ProcessRunner.swift | Archive validation and bounded native builder invocation |
 | DockerBuildKit.swift, BuildKitTransport.swift, BuildKitWire.swift | Docker-driver HTTP/2 sessions, bounded protocol adaptation and acknowledged native image imports |
 | BuildKitImages.swift | Exact native-image source policies, session-scoped descriptor authorization and bounded content reads |

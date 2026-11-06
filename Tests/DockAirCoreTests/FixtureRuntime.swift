@@ -289,8 +289,10 @@ actor FixtureRuntime: ContainerRuntime {
         return listedImages
     }
     func addImage(_ image: JSON) { listedImages.append(image) }
+    var imageLookups: [String] = []
     func image(_ reference: String) -> JSON {
-        listedImages.first { $0["configuration"]["name"].string == reference } ?? listedImages[0]
+        imageLookups.append(reference)
+        return listedImages.first { $0["configuration"]["name"].string == reference } ?? listedImages[0]
     }
     private var holdPull = false
     private var pullContinuation: CheckedContinuation<Void, Never>?

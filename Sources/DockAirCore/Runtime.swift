@@ -380,6 +380,9 @@ public struct NativeRuntime: ContainerRuntime {
             // The upstream OCI type omits Docker extensions such as Healthcheck,
             // Shell and Volumes. Keep the original config for Docker translation.
             variants[index]["config"] = try content.decode() as JSON
+            // History maps nonempty config entries to manifest-order layers.
+            // Descriptor sizes are blob bytes, not unpacked filesystem usage.
+            variants[index]["layers"] = try JSON.encode(manifest.layers)
         }
         result["variants"] = .array(variants)
         return result

@@ -105,6 +105,15 @@ docker export -o rootfs.tar my-container
 
 `docker stats` reads Apple's per-container statistics once per second: memory usage and limit, guest CPU time, process count, block I/O and network bytes. CPU% is guest CPU time over wall time, so 100% is one fully used vCPU and a two-vCPU container can reach 200%, as in Docker. Memory is shown without a cache subtraction; packet counters, throttling and per-CPU figures are zero. A named container that is not running reports zeroed values, and `--no-stream` waits about a second to prime its CPU delta. `docker export` writes the root filesystem of a running or stopped container as a tar; running containers are snapshotted first, so the archive is crash-consistent rather than quiesced. It is staged under the DockAir data directory first, which needs free space equal to the archive size, and excludes bind and volume mounts and tmpfs. See the [compatibility contract](docs/COMPATIBILITY.md).
 
+## Image history
+
+```sh
+docker image history --no-trunc alpine:3.22
+docker history --quiet my/web:latest
+```
+
+History reads the cached image's OCI build steps, newest first, without pulling or starting a container. The newest row has the native image ID and its current tags; older rows show `<missing>` because Apple does not provide Docker's parent-image lineage. **Sizes are manifest layer blob bytes (usually compressed), not Docker's per-layer filesystem usage.** Metadata-only steps have size zero. The default is `linux/arm64`, matching image inspection; `--platform` requires an API version above DockAir's 1.45 ceiling. See the [compatibility contract](docs/COMPATIBILITY.md).
+
 ## Saving images
 
 ```sh

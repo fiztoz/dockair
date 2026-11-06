@@ -55,7 +55,7 @@ extension Gateway {
     func imageRoute(_ request: Request, tail: String) async throws -> Response {
         var tail = tail
         var action = ""
-        for suffix in ["/json", "/tag", "/push", "/get"] where tail.hasSuffix(suffix) {
+        for suffix in ["/json", "/tag", "/push", "/get", "/history"] where tail.hasSuffix(suffix) {
             tail = String(tail.dropLast(suffix.count))
             action = String(suffix.dropFirst())
             break
@@ -64,6 +64,10 @@ extension Gateway {
             guard request.method == "GET" else { throw unsupported("image operation \(request.method) get") }
             // Validate the query before resolving the name to native work.
             return try await saveImages(request, name: tail)
+        }
+        if action == "history" {
+            guard request.method == "GET" else { throw unsupported("image operation \(request.method) history") }
+            return try await imageHistory(request, name: tail)
         }
         let ref = try await imageReference(tail)
         switch request.method + " " + action {
