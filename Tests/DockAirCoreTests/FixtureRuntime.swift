@@ -144,7 +144,11 @@ actor FixtureRuntime: ContainerRuntime {
     func replaceNetwork(_ name: String, with snapshot: JSON) { networkRecords[name] = snapshot }
     func useLog(_ path: String) { logPath = path }
     func health() -> JSON { ["apiServerVersion": "1.6.0"] }
-    func containers() -> [JSON] { Array(records.values) }
+    var containerListingCalls = 0
+    func containers() -> [JSON] {
+        containerListingCalls += 1
+        return Array(records.values)
+    }
     func container(_ name: String) throws -> JSON {
         guard let value = records[name] else { throw missing("container", name) }
         return value

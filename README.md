@@ -95,6 +95,16 @@ The existing shell and terminal dimensions survive. Type `exit` to stop it, then
 
 Ordinary `-i` input retains EOF semantics and closes when the gateway stops. Stdin from older gateway versions, externally started runs, and exec sessions cannot be recovered; restart the container through 0.4.0 or newer to enable persistent TTY input. Client connections themselves must reconnect. This recovery depends on the native VM remaining alive and the completed start having been saved in the same data directory.
 
+## Listing recent containers
+
+```sh
+docker ps --latest                  # most recently created, including stopped
+docker ps --last 5                  # five newest matching containers
+docker ps --last 2 --filter label=app=web
+```
+
+Container lists are newest-first. Positive limits include stopped containers and apply after filters but before optional size scans. Zero/negative limits mean no limit; without `--all`, the normal running/restarting-only view remains. New records keep millisecond creation times. Equal timestamps (including older whole-second records) use ascending IDs as a stable tie-break, not a reconstruction of lost creation order. Nonempty legacy `before`/`since` query options remain unsupported and now fail explicitly.
+
 ## Container disk sizes
 
 ```sh

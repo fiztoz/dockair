@@ -3,6 +3,7 @@ import Foundation
 extension Gateway {
     func listContainers(_ request: Request) async throws -> Response {
         let includeSize = try containerSizeRequested(request)
+        let limit = try containerListLimit(request)
         let filters = try request.filters(["id", "name", "label", "status", "ancestor", "health"])
         let patterns: [NSRegularExpression]
         do { patterns = try (filters["name"] ?? []).map { try NSRegularExpression(pattern: $0) } } catch {
@@ -11,10 +12,10 @@ extension Gateway {
         let native = try await runtime.containers()
         let byName = Dictionary(native.map { ($0["id"].string, $0) }, uniquingKeysWith: { _, new in new })
         let snapshot = store.snapshot()
-        var result: [JSON] = snapshot.containers.values.sorted { $0.id < $1.id }.compactMap { record in
+        var result: [JSON] = newestContainers(Array(snapshot.containers.values)).compactMap { record in
             let native = byName[record.runtimeName]
             let state = dockerContainerState(record, native)
-            guard request.flag("all") || ["running", "restarting"].contains(state),
+            guard request.flag("all") || limit != nil || ["running", "restarting"].contains(state),
                 matches(filters["health"], { (healthStates[record.id]?.status ?? "none") == $0 }),
                 matchesLabels(record.config["Labels"], filters["label"]),
                 matches(filters["id"], { record.id.hasPrefix($0) }), matches(filters["status"], { state == $0 }),
@@ -34,6 +35,7 @@ extension Gateway {
             else { return nil }
             return containerSummary(record, native, networks: snapshot.networks, health: healthStates[record.id]?.json)
         }
+        if let limit { result = Array(result.prefix(limit)) }
         if includeSize {
             for index in result.indices {
                 guard let record = snapshot.containers[result[index]["Id"].string] else { continue }
@@ -90,7 +92,8 @@ extension Gateway {
             snapshot.containers.values.contains { $0.runtimeName.lowercased() == name.lowercased() }
             ? "dockair-" + id.prefix(48) : String(name)
         var record = ContainerRecord(
-            id: id, name: String(name), runtimeName: runtimeName, created: nowString(),
+            id: id, name: String(name), runtimeName: runtimeName,
+            created: Date().ISO8601Format(.init(includingFractionalSeconds: true)),
             config: config, platform: platform, mounts: mounts)
         var nativeCreated = false
         do {
