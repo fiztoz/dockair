@@ -5,7 +5,10 @@ extension Gateway {
         let includeSize = try containerSizeRequested(request)
         let limit = try containerListLimit(request)
         if let values = request.query["filters"], values.count != 1 { throw invalid("filters accepts one query value") }
-        let filters = try request.filters(["id", "name", "label", "status", "ancestor", "health", "before", "since"])
+        let filters = try request.filters([
+            "id", "name", "label", "status", "ancestor", "health", "before", "since", "exited",
+        ])
+        let stateFilter = try ContainerStateFilter(filters)
         let patterns: [NSRegularExpression]
         do { patterns = try (filters["name"] ?? []).map { try NSRegularExpression(pattern: $0) } } catch {
             throw invalid("invalid name filter")
@@ -17,10 +20,13 @@ extension Gateway {
         var result: [JSON] = records.compactMap { record in
             let native = byName[record.runtimeName]
             let state = dockerContainerState(record, native)
-            guard request.flag("all") || limit != nil || ["running", "restarting"].contains(state),
+            guard
+                request.flag("all") || limit != nil || stateFilter.includesStopped
+                    || ["running", "restarting"].contains(state),
+                stateFilter.matches(record, native: native, state: state),
                 matches(filters["health"], { (healthStates[record.id]?.status ?? "none") == $0 }),
                 matchesLabels(record.config["Labels"], filters["label"]),
-                matches(filters["id"], { record.id.hasPrefix($0) }), matches(filters["status"], { state == $0 }),
+                matches(filters["id"], { record.id.hasPrefix($0) }),
                 matches(
                     filters["ancestor"],
                     {
