@@ -20,7 +20,7 @@ private func listRecord(_ id: String, _ created: String) -> ContainerRecord {
     #expect(newestContainers(Array(records.reversed())).map(\.id) == newestContainers(records).map(\.id))
 }
 
-@Test func containerListValidatesLimitsAndUnsupportedSelectors() throws {
+@Test func containerListValidatesLimits() throws {
     for suffix in ["", "?limit=", "?limit=0", "?limit=-1", "?limit=-9223372036854775808", "?before=&since="] {
         #expect(try containerListLimit(Request(method: "GET", uri: "/containers/json" + suffix)) == nil)
     }
@@ -89,7 +89,7 @@ func listFixtureRecords(_ fixture: ContainerSizeFixture) async throws -> [Contai
         let reads = await f.runtime.containerListingCalls
         for (query, status) in [
             ("limit=invalid", 400), ("limit=1&limit=2", 400), ("limit=9223372036854775808", 400),
-            ("before=container", 501), ("since=container", 501), ("before=&before=container", 501),
+            ("before=container", 404), ("since=container", 404), ("before=&before=container", 400),
         ] {
             let response = await f.gateway.handle(try Request(method: "GET", uri: "/containers/json?" + query))
             #expect(response.status == status)

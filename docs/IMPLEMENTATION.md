@@ -34,7 +34,7 @@ DockAir targets macOS and Apple's container stack. Swift lets it use public nati
 | Sources/DockAirCLI/DockAir.swift | Background/foreground daemon, diagnostics, environment, builds and sandbox commands |
 | Sources/DockAirCore/HTTP.swift, HTTPConnections.swift | Private Unix sockets, bounded HTTP requests, response streams, connection/task drainage and local client |
 | Gateway.swift, Containers.swift | Routing, lifecycle, ownership and exit observation |
-| ContainerList.swift | Validated positive list limits and exact newest-first timestamp ordering; stopped records participate with a positive limit, filters precede truncation and size scans follow it; new creates persist fractional timestamps without a schema change |
+| ContainerList.swift | Validated list limits, snapshot-resolved exclusive before/since ranges and exact newest-first timestamp ordering; bounds precede other filters, which precede truncation and size scans; stopped records participate with a positive limit and new creates persist fractional timestamps without a schema change |
 | ContainerSize.swift | Optional size parsing and container inspection; shared ownership-checked bundle accounting for list, inspect and system df, with zero-on-unavailable fallback and cancellation between measurements |
 | ContainerUpdate.swift | Store-only restart-policy updates, request validation and pending-retry reassessment |
 | ContainerPrune.swift | Validated label/age selection and sequential non-forcing removal of quiescent managed containers |
@@ -53,7 +53,7 @@ DockAir targets macOS and Apple's container stack. Swift lets it use public nati
 | StoppedArchive.swift | APFS disk clones, isolated filesystem helpers, initial bundle staging and guarded publication for created/stopped containers |
 | Ports.swift | IPv4 TCP/UDP request validation, temporary socket reservations and persisted automatic host-port allocation |
 | JSON.swift, Translation.swift | Sendable JSON values, validation and Docker response mapping |
-| Store.swift, Volumes.swift | Atomic state, exclusive lock, shared directories, journaled ext4 disks and reference checks |
+| Store.swift, Volumes.swift | Atomic state, exclusive lock, snapshot-scoped container reference resolution, shared directories, journaled ext4 disks and reference checks |
 | Streams.swift | Docker multiplexing, logs, attached/detached exec sessions and live events |
 | ExecOutput.swift | One-frame exec output handoff, acknowledgement after socket delivery and disconnect/cancellation release |
 | Attach.swift, Console.swift, ConsoleInput.swift | Pre-start attachment, persistent TTY input, duplex sockets, detach keys and terminal resizing |

@@ -4,15 +4,17 @@ extension Gateway {
     func listContainers(_ request: Request) async throws -> Response {
         let includeSize = try containerSizeRequested(request)
         let limit = try containerListLimit(request)
-        let filters = try request.filters(["id", "name", "label", "status", "ancestor", "health"])
+        if let values = request.query["filters"], values.count != 1 { throw invalid("filters accepts one query value") }
+        let filters = try request.filters(["id", "name", "label", "status", "ancestor", "health", "before", "since"])
         let patterns: [NSRegularExpression]
         do { patterns = try (filters["name"] ?? []).map { try NSRegularExpression(pattern: $0) } } catch {
             throw invalid("invalid name filter")
         }
+        let snapshot = store.snapshot()
+        let records = try containerListWindow(request, filters: filters, snapshot: snapshot)
         let native = try await runtime.containers()
         let byName = Dictionary(native.map { ($0["id"].string, $0) }, uniquingKeysWith: { _, new in new })
-        let snapshot = store.snapshot()
-        var result: [JSON] = newestContainers(Array(snapshot.containers.values)).compactMap { record in
+        var result: [JSON] = records.compactMap { record in
             let native = byName[record.runtimeName]
             let state = dockerContainerState(record, native)
             guard request.flag("all") || limit != nil || ["running", "restarting"].contains(state),

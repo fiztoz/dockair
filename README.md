@@ -101,9 +101,11 @@ Ordinary `-i` input retains EOF semantics and closes when the gateway stops. Std
 docker ps --latest                  # most recently created, including stopped
 docker ps --last 5                  # five newest matching containers
 docker ps --last 2 --filter label=app=web
+docker ps --all --filter before=my-container
+docker ps --all --filter since=older-container --filter before=newer-container
 ```
 
-Container lists are newest-first. Positive limits include stopped containers and apply after filters but before optional size scans. Zero/negative limits mean no limit; without `--all`, the normal running/restarting-only view remains. New records keep millisecond creation times. Equal timestamps (including older whole-second records) use ascending IDs as a stable tie-break, not a reconstruction of lost creation order. Nonempty legacy `before`/`since` query options remain unsupported and now fail explicitly.
+Container lists are newest-first. Positive limits include stopped containers and apply after filters but before optional size scans. Zero/negative limits mean no limit; without `--all`, the normal running/restarting-only view remains. New records keep millisecond creation times. Equal timestamps (including older whole-second records) use ascending IDs as a stable tie-break, not a reconstruction of lost creation order. `before` selects entries older than its anchor in that order, and `since` selects newer entries; anchors themselves are excluded. Names, full IDs and unique prefixes resolve against one managed-metadata snapshot, even if the anchor's native container is missing. Bounds run before other filters, limits and size scans, and do not imply `--all`. One effective anchor per direction is supported; aliases for the same record are allowed, but competing anchors return `400`. Combined bounds are an intersection, so equal/crossed bounds return an empty list. Legacy `before`/`since` query parameters are aliases of the filter form.
 
 ## Container disk sizes
 

@@ -54,6 +54,23 @@ func nativeDockerContainerList() async throws {
         #expect(try await names(["--latest"]) == [created[2]])
         #expect(try await names(["--last", "2"]) == [created[2], created[1]])
         #expect(try await names(["--last", "1", "--filter", "label=group=chosen"]) == [created[1]])
+        let middle = try store.container(created[1])
+        #expect(try await names(["--all", "--filter", "before=" + created[1]]) == [created[0]])
+        #expect(try await names(["--all", "--filter", "since=" + String(middle.id.prefix(12))]) == [created[2]])
+        #expect(
+            try await names(["--all", "--filter", "before=" + created[2], "--filter", "since=" + created[0]]) == [
+                created[1]
+            ])
+        #expect(
+            try await names(["--all", "--filter", "before=" + created[1], "--filter", "since=" + middle.id]).isEmpty)
+        #expect(
+            try await names(["--last", "1", "--filter", "before=" + created[2], "--filter", "label=group=chosen"]) == [
+                created[1]
+            ])
+        let legacy = await gateway.handle(
+            try Request(method: "GET", uri: "/containers/json?all=1&before=" + created[1]))
+        #expect(legacy.status == 200)
+        #expect(try JSON.decode(legacy.body).array.map { $0["Id"].string } == [store.container(created[0]).id])
         for name in created {
             let record = try store.container(name)
             #expect(record.created.contains("."))

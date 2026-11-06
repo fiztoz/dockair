@@ -98,6 +98,20 @@ public struct Snapshot: Codable, Sendable {
         case volumes = "Volumes"
         case networks = "Networks"
     }
+
+    /// Resolve against this immutable view so a list and its anchors share
+    /// the same metadata, even if the live Store changes during native reads.
+    func container(_ reference: String) throws -> ContainerRecord {
+        let ref = reference.hasPrefix("/") ? String(reference.dropFirst()) : reference
+        if let exact = containers[ref] { return exact }
+        let names = containers.values.filter { $0.name.lowercased() == ref.lowercased() }
+        if names.count == 1 { return names[0] }
+        if names.count > 1 { throw conflict("ambiguous container name: \(ref)") }
+        let matches = ref.count >= 4 ? containers.values.filter { $0.id.hasPrefix(ref) } : []
+        if matches.count == 1 { return matches[0] }
+        if matches.count > 1 { throw conflict("ambiguous container ID: \(ref)") }
+        throw missing("container", ref)
+    }
 }
 
 public func newID() -> String {
@@ -187,16 +201,7 @@ public final class Store: Sendable {
         }
     }
     public func container(_ reference: String) throws -> ContainerRecord {
-        let ref = reference.hasPrefix("/") ? String(reference.dropFirst()) : reference
-        let records = snapshot().containers
-        if let exact = records[ref] { return exact }
-        let names = records.values.filter { $0.name.lowercased() == ref.lowercased() }
-        if names.count == 1 { return names[0] }
-        if names.count > 1 { throw conflict("ambiguous container name: \(ref)") }
-        let matches = ref.count >= 4 ? records.values.filter { $0.id.hasPrefix(ref) } : []
-        if matches.count == 1 { return matches[0] }
-        if matches.count > 1 { throw conflict("ambiguous container ID: \(ref)") }
-        throw missing("container", ref)
+        try snapshot().container(reference)
     }
 }
 
