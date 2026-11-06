@@ -86,6 +86,20 @@ actor FixtureRuntime: ContainerRuntime {
         if failImageLoad { throw APIError(502, "fixture image load failure") }
         return imageLoadReferences
     }
+    var savedImageReferences: [[String]] = []
+    var imageSaveArchive = Data("fixture-image-save".utf8)
+    var failImageSave = false
+    func setImageSaveArchive(_ data: Data) { imageSaveArchive = data }
+    func setImageSaveFailure() { failImageSave = true }
+    func saveImages(_ references: [String], to archive: String) async throws {
+        savedImageReferences.append(references)
+        try imageSaveArchive.write(to: URL(fileURLWithPath: archive))
+        if failImageSave { throw APIError(502, "fixture image save failure") }
+    }
+    /// Mirrors ClientImage.normalizeReference for the default registry domain.
+    nonisolated func normalizeImageReference(_ reference: String) throws -> String {
+        try canonicalImageReference(reference)
+    }
     func archiveResult(_ operation: String, data: Data = Data(), code: Int32 = 0) {
         archiveResults["dockair-archive-" + operation] = CommandResult(code: code, stdout: data, stderr: Data())
     }

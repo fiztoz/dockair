@@ -68,6 +68,8 @@ public protocol ContainerRuntime: Sendable {
     func collectImageGarbage() async throws -> Int64
     /// Load a validated OCI-layout tar into the shared native image store.
     func loadImages(from archive: String) async throws -> [String]
+    /// Save an OCI-layout tar of exact native store references to `archive`.
+    func saveImages(_ references: [String], to archive: String) async throws
     /// Read immutable OCI content for a build session's authorized descriptors.
     func imageBlobSize(_ digest: String) async throws -> Int64
     func imageBlob(_ digest: String, offset: Int64, length: Int) async throws -> Data
@@ -122,6 +124,9 @@ extension ContainerRuntime {
     }
     public func collectImageGarbage() async throws -> Int64 {
         throw unsupported("image pruning in this runtime")
+    }
+    public func saveImages(_ references: [String], to archive: String) async throws {
+        throw unsupported("image save in this runtime")
     }
     public func start(_ name: String) async throws -> any RuntimeProcess { try await start(name, stdin: nil) }
     public func pull(_ reference: String, platform: String) async throws {
@@ -457,6 +462,12 @@ public struct NativeRuntime: ContainerRuntime {
         let result = try await ClientImage.load(from: archive, force: false)
         guard result.rejectedMembers.isEmpty else { throw invalid("native image loader rejected archive members") }
         return result.images.map(\.reference)
+    }
+    public func saveImages(_ references: [String], to archive: String) async throws {
+        try Task.checkCancellation()
+        // Docker API 1.45 selects no platform; Apple writes an OCI-layout tar.
+        try await ClientImage.save(
+            references: references, out: archive, platform: nil, containerSystemConfig: config)
     }
     public func imageBlobSize(_ digest: String) async throws -> Int64 {
         guard let content = try await RemoteContentStoreClient().get(digest: digest) else {

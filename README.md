@@ -105,6 +105,15 @@ docker export -o rootfs.tar my-container
 
 `docker stats` reads Apple's per-container statistics once per second: memory usage and limit, guest CPU time, process count, block I/O and network bytes. CPU% is guest CPU time over wall time, so 100% is one fully used vCPU and a two-vCPU container can reach 200%, as in Docker. Memory is shown without a cache subtraction; packet counters, throttling and per-CPU figures are zero. A named container that is not running reports zeroed values, and `--no-stream` waits about a second to prime its CPU delta. `docker export` writes the root filesystem of a running or stopped container as a tar; running containers are snapshotted first, so the archive is crash-consistent rather than quiesced. It is staged under the DockAir data directory first, which needs free space equal to the archive size, and excludes bind and volume mounts and tmpfs. See the [compatibility contract](docs/COMPATIBILITY.md).
 
+## Saving images
+
+```sh
+docker image save -o images.tar alpine:3.22 my/web:latest
+docker image save -o alpine.tar alpine   # all locally stored alpine references
+```
+
+Image saves use Apple's native **OCI-layout tar** export, not the legacy Docker archive format. They read already-cached images without pulling or changing the shared image store. Tags, stored repository-qualified digests, image IDs/prefixes and bare repositories are accepted; duplicate selections are removed. An ID selects one existing native reference rather than reconstructing Docker's historical tags. Platform selection is outside the supported Docker API range. The archive is staged privately before streaming, requiring free space under the DockAir data directory at least equal to its size, plus Apple's temporary export space. Native save has a five-minute deadline; cancellation may wait for upstream work to finish. The existing OCI-layout `docker load` path has a 512 MiB import limit, which saves do not share. Legacy Docker-engine loading and multiplatform round trips are not certified. See the [compatibility contract](docs/COMPATIBILITY.md).
+
 ## Committing containers
 
 ```sh
