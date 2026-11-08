@@ -8,6 +8,7 @@ public actor Gateway {
     let observedExits = ExitObservations()
     let buildKitExports = BuildKitExports()
     let buildKitImages = BuildKitImages()
+    let buildKitSolves = BuildKitSolveOrder()
     let buildKitCapacity = BuildKitCapacity()
     var execs: [String: ExecSession] = [:]
     var monitors: [String: Task<Void, Never>] = [:]

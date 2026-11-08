@@ -6,6 +6,54 @@ import Synchronization
 
 private let fileSendMethod = "/moby.filesync.v1.FileSend/DiffCopy"
 private let solveMethod = "/moby.buildkit.v1.Control/Solve"
+private let statusMethod = "/moby.buildkit.v1.Control/Status"
+
+/// buildx opens a build's Status stream beside its Solve, and BuildKit waits
+/// only six seconds for that solve before answering `no such job`. DockAir
+/// rewrites each Solve before forwarding it, so a Status is held until its
+/// Solve has been forwarded or has failed. A Status whose Solve never arrives
+/// is forwarded after a grace period, for clients that follow existing builds.
+/// BuildKit itself registers the job only after the Solve resolves its session
+/// and exporters, so a Status that still misses a running Solve is retried.
+actor BuildKitSolveOrder {
+    private var pending: Set<String> = []
+    private var active: Set<String> = []
+    private var finished: [String] = []
+    func solving(_ ref: String) {
+        pending.insert(ref)
+        active.insert(ref)
+    }
+    func completed(_ ref: String) { active.remove(ref) }
+    func running(_ ref: String) -> Bool { active.contains(ref) }
+    func forwarded(_ ref: String) {
+        pending.remove(ref)
+        finished.append(ref)
+        if finished.count > 1024 { finished.removeFirst(finished.count - 1024) }
+    }
+    func awaitSolve(_ ref: String, grace: Duration = .seconds(10)) async {
+        let deadline = ContinuousClock.now.advanced(by: grace)
+        while !Task.isCancelled, !finished.contains(ref) {
+            if !pending.contains(ref), ContinuousClock.now >= deadline { return }
+            try? await Task.sleep(for: .milliseconds(20))
+        }
+    }
+}
+
+/// A Status whose job is not registered yet ends before any progress with
+/// NotFound and BuildKit's `no such job` message.
+func buildKitMissingJob(_ frames: [HTTP2Frame.FramePayload]) -> Bool {
+    frames.contains { frame in
+        guard case .headers(let headers) = frame else { return false }
+        let message = headers.headers.first(name: "grpc-message") ?? ""
+        return headers.headers.first(name: "grpc-status") == "5"
+            && (message.removingPercentEncoding ?? message).contains("no such job")
+    }
+}
+
+/// Control.Solve and Control.Status both carry the build ref in field 1.
+func buildKitRef(_ message: Data) -> String {
+    (try? BuildKitField.parse(message))?.first { $0.number == 1 && $0.wire == 2 }?.string ?? ""
+}
 
 extension Gateway {
     func dockerBuildKit(_ request: Request, session: Bool) async throws -> Response {
@@ -24,6 +72,7 @@ extension Gateway {
         let runtime = runtime
         let exports = buildKitExports
         let images = buildKitImages
+        let solves = buildKitSolves
         let parent = store.directory
         var response = Response { connection in
             defer { withExtendedLifetime(lease) {} }
@@ -41,7 +90,8 @@ extension Gateway {
                         return try await runtime.image(references[0])["configuration"]["descriptor"]
                     })
             } else {
-                try await dockerBuildKitControl(connection, runtime: runtime, exports: exports, images: images)
+                try await dockerBuildKitControl(
+                    connection, runtime: runtime, exports: exports, images: images, solves: solves)
             }
         }
         response.headers["Upgrade"] = "h2c"
@@ -50,7 +100,8 @@ extension Gateway {
 }
 
 private func dockerBuildKitControl(
-    _ connection: DuplexConnection, runtime: any ContainerRuntime, exports: BuildKitExports, images: BuildKitImages
+    _ connection: DuplexConnection, runtime: any ContainerRuntime, exports: BuildKitExports, images: BuildKitImages,
+    solves: BuildKitSolveOrder
 ) async throws {
     let streams = HTTPConnections(maxConnections: 128)
     let native = try await BuildKitLink.make(on: connection.output.channel.eventLoop, mode: .client, streams: streams)
@@ -58,7 +109,8 @@ private func dockerBuildKitControl(
     do {
         frontend = try await BuildKitLink.make(on: connection.output.channel.eventLoop, mode: .server, streams: streams)
         { rpc in
-            try await forwardBuildKitRPC(rpc, to: native, exports: exports, images: images, runtime: runtime)
+            try await forwardBuildKitRPC(
+                rpc, to: native, exports: exports, images: images, runtime: runtime, solves: solves)
         }
     } catch {
         await native.close()
@@ -77,7 +129,7 @@ private func dockerBuildKitControl(
 func forwardBuildKitRPC(
     _ rpc: BuildKitRPC, to target: BuildKitLink, exports: BuildKitExports?,
     session: String = "", importImage: (@Sendable (Data) async throws -> JSON)? = nil,
-    images: BuildKitImages? = nil, runtime: (any ContainerRuntime)? = nil
+    images: BuildKitImages? = nil, runtime: (any ContainerRuntime)? = nil, solves: BuildKitSolveOrder? = nil
 ) async throws {
     try await rpc.executeThenClose { input, output in
         var iterator = input.makeAsyncIterator()
@@ -159,9 +211,13 @@ func forwardBuildKitRPC(
         }
         var exportSession: String?
         var imageSession: String?
+        var solveRef = ""
+        var jobRef = ""
+        let buildID = headers.headers.first(name: "buildkit-controlapi-buildid") ?? ""
         let responseStarted = Mutex(false)
         do {
             var initial: [HTTP2Frame.FramePayload] = [first]
+            var requestEnded = headers.endStream
             if (path == solveMethod && exports != nil) || frontend {
                 var messages = BuildKitMessages()
                 var received: [Data] = []
@@ -173,11 +229,15 @@ func forwardBuildKitRPC(
                 }
                 try messages.finish()
                 guard ended, received.count == 1 else { throw invalid("Solve needs exactly one message") }
+                if path == solveMethod, let solves {
+                    solveRef = buildKitRef(received[0])
+                    if !solveRef.isEmpty { await solves.solving(solveRef) }
+                }
                 var original = received[0]
                 if frontend, let images {
                     original = try await images.rewriteFrontend(
                         original, path: path,
-                        buildRef: headers.headers.first(name: "buildkit-controlapi-buildid") ?? "")
+                        buildRef: buildID)
                 } else if let images, let runtime {
                     let (rewritten, registered) = try await images.rewrite(original, images: runtime.images())
                     original = rewritten
@@ -190,12 +250,74 @@ func forwardBuildKitRPC(
                     exportSession = registered
                 }
                 initial = [first, buildKitData(BuildKitMessages.frame(original), end: true)]
+                requestEnded = true
+                if frontend { jobRef = buildID }
+            } else if path == statusMethod, solves != nil {
+                var messages = BuildKitMessages()
+                var request: Data?
+                while request == nil, !requestEnded, let frame = try await iterator.next() {
+                    initial.append(frame)
+                    if let bytes = try buildKitPayload(frame) { request = try messages.append(bytes).first }
+                    requestEnded = buildKitEnd(frame)
+                }
+                jobRef = request.map(buildKitRef) ?? ""
+            } else if solves != nil, !buildID.isEmpty, path.hasPrefix(buildKitFrontendPrefix),
+                path != buildKitFrontendPrefix + "ExecProcess"
+            {
+                // Other bridge calls are unary; buffer them so they can be retried.
+                var size = 0
+                while !requestEnded, let frame = try await iterator.next() {
+                    size += try buildKitPayload(frame)?.count ?? 0
+                    guard size <= 16 << 20 else { throw invalid("BuildKit bridge request exceeds 16 MiB") }
+                    initial.append(frame)
+                    requestEnded = buildKitEnd(frame)
+                }
+                jobRef = buildID
+            }
+            if !jobRef.isEmpty, let solves {
+                await solves.awaitSolve(jobRef)
+                if requestEnded {
+                    // Hold the response until it carries data, so a missing job
+                    // can be asked again while its Solve still runs.
+                    let prefix = initial
+                    let ref = jobRef
+                    while true {
+                        let upstream = try await target.open()
+                        let retry = try await upstream.executeThenClose { upstreamInput, upstreamOutput in
+                            for frame in prefix { try await upstreamOutput.write(frame) }
+                            var held: [HTTP2Frame.FramePayload] = []
+                            for try await frame in upstreamInput {
+                                if responseStarted.withLock({ $0 }) {
+                                    try await output.write(frame)
+                                } else if case .data = frame {
+                                    responseStarted.withLock { $0 = true }
+                                    for frame in held + [frame] { try await output.write(frame) }
+                                } else {
+                                    held.append(frame)
+                                }
+                                if buildKitEnd(frame) { break }
+                            }
+                            if !responseStarted.withLock({ $0 }) {
+                                if buildKitMissingJob(held), await solves.running(ref) { return true }
+                                responseStarted.withLock { $0 = true }
+                                for frame in held { try await output.write(frame) }
+                            }
+                            return false
+                        }
+                        if !retry { break }
+                        try await Task.sleep(for: .milliseconds(250))
+                    }
+                    try await rpc.channel.closeFuture.get()
+                    return
+                }
             }
             let upstream = try await target.open()
             let prefix = initial
             let unary = (path == solveMethod && exports != nil) || frontend
             let adaptImageID = exportSession != nil
             let completedSession = exportSession
+            let forwardedRef = solveRef
+            let streamEnded = requestEnded
             try await upstream.executeThenClose { upstreamInput, upstreamOutput in
                 try await withThrowingTaskGroup(of: Void.self) { group in
                     group.addTask { @Sendable in
@@ -230,7 +352,8 @@ func forwardBuildKitRPC(
                     // the server finishes, while cancellation drains both halves.
                     defer { group.cancelAll() }
                     for frame in prefix { try await upstreamOutput.write(frame) }
-                    if !unary && !headers.endStream {
+                    if !forwardedRef.isEmpty, let solves { await solves.forwarded(forwardedRef) }
+                    if !unary && !streamEnded {
                         while let frame = try await iterator.next() {
                             try await upstreamOutput.write(frame)
                             if buildKitEnd(frame) { break }
@@ -240,6 +363,7 @@ func forwardBuildKitRPC(
                 }
             }
         } catch {
+            if !solveRef.isEmpty, let solves { await solves.forwarded(solveRef) }
             await exports?.finish(exportSession)
             await images?.finish(imageSession)
             if !responseStarted.withLock({ $0 }) {
@@ -252,6 +376,7 @@ func forwardBuildKitRPC(
             }
             try await buildKitStatus(output, error: error)
         }
+        if !solveRef.isEmpty, let solves { await solves.completed(solveRef) }
         await exports?.finish(exportSession)
         await images?.finish(imageSession)
         // AsyncChannel.write acknowledges enqueueing, not HTTP/2 delivery.
