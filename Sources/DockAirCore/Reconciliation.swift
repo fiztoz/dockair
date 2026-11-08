@@ -1,7 +1,7 @@
 import Foundation
 
 extension Gateway {
-    /// Apple 1.6.x exposes process waits, but no replayable lifecycle event feed.
+    /// Apple 1.7.x exposes process waits, but no replayable lifecycle event feed.
     /// Snapshot reconciliation discovers owned runs; XPC waits supply exit codes.
     func startReconciliation() async {
         guard reconciliationTask == nil, !closing else { return }

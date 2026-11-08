@@ -148,7 +148,7 @@ public struct NativeRuntime: ContainerRuntime {
         }
         let health = try await ClientHealthCheck.ping(timeout: .seconds(10))
         guard compatibleRuntimeVersion(health.apiServerVersion) else {
-            throw APIError(502, "DockAir requires Apple Container 1.6.x; found \(health.apiServerVersion)")
+            throw APIError(502, "DockAir requires Apple Container 1.7.x; found \(health.apiServerVersion)")
         }
         let loaded = try await ConfigurationLoader.load(configurationFiles: [
             ConfigurationLoader.configurationFile(in: FilePath(health.appRoot.path), of: .appRoot),
@@ -164,8 +164,8 @@ public struct NativeRuntime: ContainerRuntime {
             reference.normalize()
             return reference.description
         }
-        // Apple's release build injects its vminit and builder versions through C
-        // build flags. A Swift package consumer must provide the pinned defaults.
+        // The 1.7.1 package compiles its pinned vminit and builder tags into these
+        // defaults; keep replacing the unversioned tags an older build could load.
         let vminit = VminitConfig(
             image: self.initImage
                 ?? (loaded.vminit.image == "vminit:latest" ? pinnedVminitImage : loaded.vminit.image))
@@ -520,7 +520,7 @@ struct NativeProcess: RuntimeProcess {
     }
 }
 
-/// Apple Container's XPC serializer (1.3.1–1.6.0) consumes descriptors with POSIX close,
+/// Apple Container's XPC serializer (1.3.1–1.7.1) consumes descriptors with POSIX close,
 /// leaving FileHandle unaware. Transfer independent descriptors whose wrappers
 /// do not close on deallocation; the original owners retain valid handles.
 /// These copies must be passed directly to bootstrap/createProcess, which consume
@@ -545,8 +545,8 @@ func xpcTransferStdio(_ handles: [FileHandle?]) throws -> [FileHandle?] {
     }
 }
 
-/// Apple's ClientProcess.kill (1.3.1–1.6.0) encodes an integer, but ContainersHarness expects a string.
-/// Keep this compatibility correction at the pinned XPC adapter boundary.
+/// ContainersHarness expects a Linux signal name. Since 1.6.1, ClientProcess.kill
+/// sends one too; this adapter signals processes DockAir holds only by ID.
 func signalNativeProcess(container: String, process: String) async throws {
     let request = XPCMessage(route: .containerKill)
     request.set(key: .id, value: container)
@@ -565,11 +565,11 @@ func linuxVMArch(_ platform: String) -> (arch: String, rosetta: Bool) {
 }
 func compatibleRuntimeVersion(_ version: String) -> Bool {
     version.range(
-        of: #"^(container-apiserver version )?1\.6\.[0-9]+( \(build: [^)]+\))?$"#, options: .regularExpression) != nil
+        of: #"^(container-apiserver version )?1\.7\.[0-9]+( \(build: [^)]+\))?$"#, options: .regularExpression) != nil
 }
-/// The Apple Container 1.6.0 release defaults, matching the pinned packages.
-let pinnedVminitImage = "ghcr.io/apple/containerization/vminit:0.52.1"
-let pinnedBuilderImage = "ghcr.io/apple/container-builder-shim/builder:0.13.2"
+/// The Apple Container 1.7.1 release defaults, matching the pinned packages.
+let pinnedVminitImage = "ghcr.io/apple/containerization/vminit:0.54.0"
+let pinnedBuilderImage = "ghcr.io/apple/container-builder-shim/builder:0.13.3"
 
 extension JSON { var optionalString: String? { string.isEmpty ? nil : string } }
 

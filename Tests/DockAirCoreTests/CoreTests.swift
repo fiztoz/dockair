@@ -16,11 +16,11 @@ func temporaryDirectory() throws -> String {
 }
 
 @Test func verifiesActualRuntimeVersionFormat() {
-    #expect(compatibleRuntimeVersion("1.6.0"))
-    #expect(compatibleRuntimeVersion("container-apiserver version 1.6.0 (build: release, commit: ca4884f)"))
-    #expect(!compatibleRuntimeVersion("1.60.1"))
-    #expect(!compatibleRuntimeVersion("1.3.1"))
-    #expect(!compatibleRuntimeVersion("1.7.0"))
+    #expect(compatibleRuntimeVersion("1.7.1"))
+    #expect(compatibleRuntimeVersion("container-apiserver version 1.7.1 (build: release, commit: a15b460)"))
+    #expect(!compatibleRuntimeVersion("1.70.1"))
+    #expect(!compatibleRuntimeVersion("1.6.1"))
+    #expect(!compatibleRuntimeVersion("1.8.0"))
 }
 
 @Test func rejectsUnimplementedResourceAndSecuritySemantics() throws {

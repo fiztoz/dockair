@@ -91,7 +91,7 @@ public actor Gateway {
                 "Components": [
                     [
                         "Name": "DockAir", "Version": .string(dockAirVersion),
-                        "Details": ["Runtime": "Apple Container Swift/XPC 1.6.0", "Language": "Swift"],
+                        "Details": ["Runtime": "Apple Container Swift/XPC 1.7.1", "Language": "Swift"],
                     ]
                 ],
                 "ApiVersion": .string(dockerAPIVersion), "MinAPIVersion": "1.41", "Os": "linux", "Arch": "arm64",
@@ -149,7 +149,7 @@ public actor Gateway {
             ["connect", "disconnect"].contains(parts[2])
         {
             throw unsupported(
-                "network connect/disconnect in Apple Container 1.6.0; recreate the container with all required networks"
+                "network connect/disconnect in Apple Container 1.7.1; recreate the container with all required networks"
             )
         }
         if parts.count >= 2 && parts[0] == "containers" {

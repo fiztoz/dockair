@@ -9,8 +9,8 @@ let package = Package(
         .library(name: "DockAirCore", targets: ["DockAirCore"]),
     ],
     dependencies: [
-        .package(url: "https://github.com/apple/container.git", exact: "1.6.0"),
-        .package(url: "https://github.com/apple/containerization.git", exact: "0.52.1"),
+        .package(url: "https://github.com/apple/container.git", exact: "1.7.1"),
+        .package(url: "https://github.com/apple/containerization.git", exact: "0.54.0"),
         .package(url: "https://github.com/apple/swift-nio.git", from: "2.80.0"),
         .package(url: "https://github.com/apple/swift-nio-http2.git", from: "1.42.0"),
         .package(url: "https://github.com/apple/swift-log.git", from: "1.10.1"),

@@ -143,7 +143,7 @@ actor FixtureRuntime: ContainerRuntime {
     func replaceSnapshot(_ name: String, with snapshot: JSON) { records[name] = snapshot }
     func replaceNetwork(_ name: String, with snapshot: JSON) { networkRecords[name] = snapshot }
     func useLog(_ path: String) { logPath = path }
-    func health() -> JSON { ["apiServerVersion": "1.6.0"] }
+    func health() -> JSON { ["apiServerVersion": "1.7.1"] }
     var containerListingCalls = 0
     func containers() -> [JSON] {
         containerListingCalls += 1
