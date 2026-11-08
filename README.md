@@ -108,6 +108,8 @@ docker ps --all --filter exited=7   # match a known exit code
 docker ps --all --filter volume=cache
 docker ps --all --filter volume=/workspace
 docker ps --all --filter network=my-network
+docker ps --all --filter publish=8080
+docker ps --all --filter expose=8000-8100/tcp
 ```
 
 Container lists are newest-first. Positive limits include stopped containers and apply after filters but before optional size scans. Zero/negative limits mean no limit; without `--all` or an active `status` filter, the normal running/restarting-only view remains. New records keep millisecond creation times. Equal timestamps (including older whole-second records) use ascending IDs as a stable tie-break, not a reconstruction of lost creation order.
@@ -119,6 +121,8 @@ An active `status` filter includes stopped records even without `--all`. By cont
 `volume` matches an exact volume name, resolved bind-source path, or container destination. It does not match prefixes/regular expressions or treat a named volume's private storage path as its name. For bind-path aliases, use the source reported by inspect; filtering does not resolve host paths again. Like `exited`, this filter alone does not imply `--all`.
 
 `network` matches an exact network name or a prefix of the ID shown by `docker network ls` (`dockair-default` for `bridge`); `none` matches by name only. Apple cannot connect or disconnect networks after creation, so created and stopped containers match the networks they were created on, even when inspect shows no live attachment for them. Aliases are not network names. Like `volume`, this filter alone does not imply `--all`.
+
+`publish` matches a published host port and `expose` a container port, written as `PORT` or `START-END` with an optional `/tcp` or `/udp` (default `tcp`). Docker lists ports only while a container runs; DockAir also matches the configured ports of created and stopped containers, whose published host ports stay reserved. As in Docker, a container is included when any of its ports satisfies either filter, so `publish` and `expose` together act as OR. Values containing a host address (`:`) are rejected, and neither filter alone implies `--all`.
 
 ## Container disk sizes
 

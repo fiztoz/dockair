@@ -7,8 +7,10 @@ extension Gateway {
         if let values = request.query["filters"], values.count != 1 { throw invalid("filters accepts one query value") }
         let filters = try request.filters([
             "id", "name", "label", "status", "ancestor", "health", "before", "since", "exited", "volume", "network",
+            "publish", "expose",
         ])
         let stateFilter = try ContainerStateFilter(filters)
+        let portFilter = try ContainerPortFilter(filters)
         let patterns: [NSRegularExpression]
         do { patterns = try (filters["name"] ?? []).map { try NSRegularExpression(pattern: $0) } } catch {
             throw invalid("invalid name filter")
@@ -26,6 +28,7 @@ extension Gateway {
                 stateFilter.matches(record, native: native, state: state),
                 matchesContainerMounts(record.mounts, filters["volume"]),
                 matchesContainerNetworks(record, networks: snapshot.networks, filters["network"]),
+                portFilter.matches(record),
                 matches(filters["health"], { (healthStates[record.id]?.status ?? "none") == $0 }),
                 matchesLabels(record.config["Labels"], filters["label"]),
                 matches(filters["id"], { record.id.hasPrefix($0) }),
