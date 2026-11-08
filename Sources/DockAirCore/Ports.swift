@@ -147,8 +147,10 @@ func allocatePublishedPorts(
     for binding in bindings {
         var port = binding.hostPort
         if port == 0 {
+            // Stay below macOS's 49152–65535 ephemeral range: Apple binds at
+            // start, and outgoing connections could take an allocated port first.
             let start = Int.random(in: 0..<16384)
-            let choices = candidates ?? (0..<16384).map { UInt16(49152 + (start + $0) % 16384) }
+            let choices = candidates ?? (0..<16384).map { UInt16(32768 + (start + $0) % 16384) }
             var attempts = 0
             for candidate in choices where candidate > 0 && !used.contains("\(candidate)/\(binding.proto)") {
                 try Task.checkCancellation()

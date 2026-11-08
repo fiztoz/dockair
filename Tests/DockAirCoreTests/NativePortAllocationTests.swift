@@ -43,7 +43,7 @@ func nativeDockerAutomaticPorts() async throws {
         }
     }
     do {
-        _ = try await call(["pull", "python:3.12-alpine"])
+        try await ensureNativeImage(runtime, "python:3.12-alpine")
         for options in [["-P", "--expose", "8080", "--expose", "8081/udp"], ["-p", "127.0.0.1::8080"]] {
             _ = try await call(
                 ["create", "--name", String(name), "--memory", "256m"] + options + [
@@ -54,7 +54,7 @@ func nativeDockerAutomaticPorts() async throws {
             let bindings = record.config["HostConfig"]["PortBindings"]
             let binding = try #require(bindings["8080/tcp"].array.first)
             let port = binding["HostPort"].string
-            #expect(Int(port).map { (49152...65535).contains($0) } == true)
+            #expect(Int(port).map { (32768...49151).contains($0) } == true)
             _ = try await call(["start", String(name)])
             try await checkHTTP(port)
             let native = try await runtime.container(record.runtimeName)

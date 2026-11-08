@@ -55,10 +55,10 @@ func nativeDockerContainerPortFilters() async throws {
         }
         let webPort = try hostPort(webName, "80/tcp")
         let udpPort = try hostPort(udpName, "53/udp")
-        for value in [webPort, webPort + "/tcp", "49152-65535"] {
+        for value in [webPort, webPort + "/tcp", "32768-49151"] {
             #expect(try await names(["--all", "--filter", "publish=" + value]) == [webName])
         }
-        for value in [udpPort + "/udp", "49152-65535/udp"] {
+        for value in [udpPort + "/udp", "32768-49151/udp"] {
             #expect(try await names(["--all", "--filter", "publish=" + value]) == [udpName])
         }
         for value in [webPort + "/udp", "80", "9000"] + (udpPort == webPort ? [] : [udpPort]) {

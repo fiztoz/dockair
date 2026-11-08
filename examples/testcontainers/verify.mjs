@@ -99,7 +99,7 @@ try {
   assert.equal(new Set(dynamic.map(container => container.getMappedPort("8081/udp"))).size, 2);
   for (const [index, container] of dynamic.entries()) {
     for (const target of [8080, "8081/udp"]) {
-      assert.ok(container.getMappedPort(target) >= 49152 && container.getMappedPort(target) <= 65535);
+      assert.ok(container.getMappedPort(target) >= 32768 && container.getMappedPort(target) <= 49151);
     }
     await verify(container, index === 0 ? "-dynamic-a" : "-dynamic-b");
     await verifyUDP(container);
