@@ -124,6 +124,8 @@ An active `status` filter includes stopped records even without `--all`. By cont
 
 `publish` matches a published host port and `expose` a container port, written as `PORT` or `START-END` with an optional `/tcp` or `/udp` (default `tcp`). Docker lists ports only while a container runs; DockAir also matches the configured ports of created and stopped containers, whose published host ports stay reserved. As in Docker, a container is included when any of its ports satisfies either filter, so `publish` and `expose` together act as OR. Values containing a host address (`:`) are rejected, and neither filter alone implies `--all`.
 
+`isolation` is accepted and ignored, as on Docker's Linux engine, where isolation applies only to Windows containers. DockAir has no Swarm tasks, so `is-task=true` returns nothing and `is-task=false` changes nothing; its value must be `true`/`1` or `false`/`0`. Every container-list filter key of Docker Engine 26.1 is now accepted.
+
 ## Container disk sizes
 
 ```sh
