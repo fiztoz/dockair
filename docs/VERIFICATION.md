@@ -1,5 +1,39 @@
 # Swift verification record
 
+## Native matrix failures on Apple Container 1.7.1 fixed (2026-11-08)
+
+**Summary:** with every native opt-in and the stress test running together, the 1.7.1 matrix failed intermittently in five ways. Each was reproduced or traced. The full command now passes: three consecutive runs, the last two with every fix.
+
+**1. Moved image tags (DockAir, Apple behavior).**
+- *Reproduction:* a temporary gateway created 16 records in parallel while a private tag flipped between two cached images (`alpine:3.22`, `python:3.12-alpine`). Failures were 10/16, 9/16 and 13/16 with `invalidState: descriptor mismatch`; the control without retagging passed 16/16.
+- *Location:* tagged probes put every failure in `runtime.create`, none in `runtime.image`. A first fix retried only `Utility.containerConfigFromFlags` and left 4 failures, all in `client.create`. Apple's server re-resolves the listed description in `getCreateSnapshot`, before it writes a bundle or state.
+- *Fix:* `retryingImageReferenceRace` reruns config building and native create together, and DockAir's own image lookup. It allows up to eight attempts with 50 ms × attempt backoff.
+- *Result:* realistic three-move bursts passed 80/80 creates over five runs. Continuous ~10 Hz retagging passed 64/64 over four runs; five attempts had left 2/16 and 3/16. No native residue remained.
+- *Tests:* `imageReferenceRacesResolveAgainWithinABudget` covers the policy. `nativeCreateDuringImageRetag` runs 12 creates while another client moves the tag eight times. It failed 3 of 4 standalone runs without the retry and passed 4 of 4 with it.
+- *Matrix side effect:* in the full matrix, that 12-create burst stalled Apple's API server for unrelated tests. With the test in the matrix, 7 of 7 runs stalled, including one with the tag moves disabled and one creating plain `alpine:3.22`. Without it, all 4 runs in the same configuration passed, apart from the separate CLI collision below. With only 2 creates, there was no stall. Apple holds one `ContainersService` lock across create's snapshot preparation. That this lock causes the starvation is inferred from source, not observed. The test is therefore opt-in and run alone (`DOCKAIR_TEST_IMAGE_RETAG=1`).
+- *Test hygiene:* native tests no longer refresh shared tags. Three `docker pull` and six `runtime.pull` call sites now use `ensureNativeImage`, which pulls only when missing; `nativeDockerCLI` pulls by digest.
+
+**2. BuildKit `no such job` (DockAir).**
+- *Mechanism:* probes on a single Docker-driver build showed `Control.Status` forwarded at t ≈ 0. `Control.Solve` was forwarded only after DockAir's rewrite (`runtime.images()` and base preparation), 0.5–0.6 s later on an idle host. BuildKit 0.34.1 waits 6 s in `Solver.Get`.
+- *Fix, step one:* a gateway-wide `BuildKitSolveOrder` holds a Status until its Solve has been forwarded or has failed. A fixture with paused image listing shows Status reaching the builder first without ordering, and after the Solve with it.
+- *Fix, step two:* under load, Status still failed, because BuildKit registers the job only after the Solve resolves its session and exporters. DockAir now holds the response until data arrives, and retries `NotFound`/`no such job` every 250 ms while the Solve runs.
+- *Fix, step three:* Compose/bake builds then failed with `forwarding Ping: no such job` from the gateway forwarder. Unary `LLBBridge` calls carrying `buildkit-controlapi-buildid` now get the same ordering and retry. `ExecProcess` is excluded and buffered requests are capped at 16 MiB.
+- *Falsification:* disabling the retry or the bridge handling fails the corresponding fixture case and no other.
+
+**3. Dev Containers feature staging (Dev Containers CLI).** `Failed to parse feature 'proof_0_file-path'` and `install.sh: No such file or directory` came from Dev Containers CLI 0.89.0. It stages Features in `$TMPDIR/devcontainercli/container-features/<version>-<Date.now()>`, so concurrent runs started in the same millisecond share a folder. Each workflow test now gets its own `TMPDIR`. The five Dev Containers tests then passed together.
+
+**4. Automatic host ports (DockAir).** Bootstrap failed with `bind(...): Address already in use`. Automatic ports were allocated from 49152–65535, exactly the macOS ephemeral range (`net.inet.ip.portrange.first/last`). Apple binds published ports only at VM start, so an outgoing connection could occupy an allocated port first. Allocation now uses 32768–49151, and the unit and native port tests pass with the new range.
+
+**5. Overlapping stress load (Apple capacity).**
+- *Symptom:* with the stress test overlapping the fully enabled matrix, Apple's API server intermittently stopped answering XPC within 30 s: `containerList` timeouts and `DeadlineExceeded` across unrelated tests. This happened in 3 of 6 runs, one of them without the bridge change.
+- *Contrast:* the same matrix without stress passed in every run, apart from the CLI collision above. Stress alone passed.
+- *Service health:* Apple's service showed no leaks: 8 `launchd` services, the API server at 20 MB RSS with 26 threads, and only expected bundles.
+- *Fix:* with `DOCKAIR_TEST_STRESS=1` and no `FILTER`, `make test-native` now runs the stress test in its own pass.
+
+**Ruled out:** host memory (minimum free memory was 31–44% in both passing and stalled runs). Content-store garbage collection (DockAir deletes with `garbageCollect: false`). Missing image snapshots (both images kept theirs). A degraded Apple service. The teardown budget: waits peaked at 4.79 s against 15 s, and the one teardown `503` never recurred. An early 38 s log silence turned out to be idle time before a run started.
+
+**Verification:** `make check` passed 39 JavaScript tests, strict formatting and 362 declared Swift tests (325 passed, 37 opt-in skips; 5.978 s). The full command passed three consecutive times: `DOCKAIR_TEST_BUILD`, `DEVCONTAINERS`, `TESTCONTAINERS` and `STRESS` set to 1, every container-list opt-in, `DOCKAIR_TEST_HISTORY_IMAGE=python:3.12-alpine` and `DOCKAIR_TEST_SAVE_IMAGE=alpine:3.22`. In each run the main pass had 38 passed and the opt-in retag test skipped, and the stress pass had 1 passed. Every run logged zero `no such job`, mismatch, timeout, port and feature errors, and native containers returned to Apple's `buildkit` only.
+
 ## Apple Container 1.7.1 upgrade (DockAir 0.21.0) (2026-11-08)
 
 **Changed:** DockAir 0.21.0 targets Apple Container 1.7.x only (signed release 1.7.1, commit `a15b460`). Swift packages are pinned to apple/container 1.7.1 and apple/containerization 0.54.0; the builder shim is 0.13.3. The runtime guard now rejects 1.6.x. This is breaking: stop DockAir, run `container system stop`, install the signed package from <https://github.com/apple/container/releases/tag/1.7.1>, then run `container system start`. DockAir 0.20.0 remains the 1.6.x release. The development host was upgraded with the notarized `container-1.7.1-installer-signed.pkg` (SHA-256 `b6739caf…5a97`) and switched to the recommended kata 4.3.1 kernel (`vmlinux-6.18.56-208`) with `container system kernel set --recommended`; the previous kernel remains installed. Docker side unchanged: API 1.41–1.45; Docker CLI 29.9.3 negotiated 1.45.
@@ -10,7 +44,7 @@
 
 **Failures under the heavier opt-in load:** running every opt-in together with `DOCKAIR_TEST_STRESS=1` (39 tests, including four gateways with twelve short-lived guests each) failed twice.
 - The first run had 8 failures. Five were image-store races: `nativeDockerCLI` and `nativeStoppedContainerArchives` pull `alpine:3.22`, and `nativePortAllocation` pulls `python:3.12-alpine`. Both tags had new upstream builds since 2026-10-22 (`822614ea…` → `bfe7ceb9…`, `1b668429…` → `e064671c…`). Concurrent creates therefore hit Apple's `invalidState: descriptor mismatch`, which the image store raises when a listed descriptor no longer matches the tag. Compose also correctly recreated services whose image digest changed between two `up` runs. The same check exists in Apple's 1.6.0 image service; 1.7.1's extra platform lookup widens the window.
-- The other three first-run failures were two Dev Containers builds and one short-run removal that returned DockAir's "teardown still in progress" `409`.
+- The other three first-run failures were two Dev Containers builds and one short-run removal that returned DockAir's "teardown still in progress" `503`.
 - After the tags settled, all 8 passed when rerun together.
 - A second full run with every opt-in failed 4 tests: concurrent Dev Containers/Compose workflow builds that failed within 20 ms of each other, with BuildKit's `no such job`. The builder VM did not restart, and its log shows builds continuing two seconds later. BuildKit 0.34.1 (used by builder shim 0.13.3) waits 6 s in `Solver.Get` for a solve to register (`solver/jobs.go`). These solves registered late under host contention. Whether the delay comes from the builder or DockAir's session proxy is unverified. All four tests passed in the certification-flag run above.
 - No test failed in every run. Follow-ups are recorded in [UPSTREAM.md](UPSTREAM.md).

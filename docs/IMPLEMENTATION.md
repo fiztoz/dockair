@@ -52,7 +52,7 @@ DockAir targets macOS and Apple's container stack. Swift lets it use public nati
 | DiskUsage.swift | `GET /system/df` in the legacy shape: query validation (`type` from API 1.42, `verbose` accepted), per-image-ID footprint and shared size from Apple's image-store accounting (one baseline plus two scans per image ID) through `ContainerRuntime.imageDiskUsage(activeReferences:)`, container bundle sizes through `ContainerRuntime.containerDiskUsage`, volume backing sizes and reference counts from the store, and an empty build cache |
 | PruneTime.swift | Bounded duration/calendar/Unix cutoff parsing and exact second/nanosecond age comparison |
 | AutoRemove.swift | Reconciled removal after native teardown, anonymous-volume cleanup and persistence retries |
-| Runtime.swift | Apple Swift/XPC clients, native configuration, images, networks and exec |
+| Runtime.swift | Apple Swift/XPC clients, native configuration, images, networks and exec; image lookups and creates re-resolve when another client moves a tag (`descriptor mismatch`) |
 | NativeExitObservation.swift | Native wait submission before start, buffered exit replies and independent observation cancellation |
 | Archive.swift | Path metadata, bounded archive staging, validation/repacking and native guest transfer commands |
 | StoppedArchive.swift | APFS disk clones, isolated filesystem helpers, initial bundle staging and guarded publication for created/stopped containers |
@@ -69,7 +69,7 @@ DockAir targets macOS and Apple's container stack. Swift lets it use public nati
 | ImageSave.swift | Validated image-save selection (exact tags/digests, IDs and repository expansion), native OCI-layout tar through `ContainerRuntime.saveImages`, private staging and response-owned cleanup |
 | ImageHistory.swift | Read-only OCI history to Docker rows, reverse chronological order with metadata-only layer alignment, current-ID/tag attribution and validation; `NativeRuntime.image` supplies each variant's manifest layer descriptors for blob-size accounting, not filesystem diff sizes |
 | Build.swift, ProcessRunner.swift | Archive validation and bounded native builder invocation |
-| DockerBuildKit.swift, BuildKitTransport.swift, BuildKitWire.swift | Docker-driver HTTP/2 sessions, bounded protocol adaptation and acknowledged native image imports |
+| DockerBuildKit.swift, BuildKitTransport.swift, BuildKitWire.swift | Docker-driver HTTP/2 sessions, bounded protocol adaptation, Status and bridge-call ordering after each build's Solve, with `no such job` retries while it runs and acknowledged native image imports |
 | BuildKitImages.swift | Exact native-image source policies, session-scoped descriptor authorization and bounded content reads |
 | BuildKit.swift | Private Buildx remote socket, transparent native BuildKit sessions and connection drainage |
 | Sandbox.swift | Native disposable workload, cancellation and independent cleanup |
@@ -141,7 +141,7 @@ Each workload's optional `ServiceDNSPath` extends schema 1 with a backward-compa
 
 `Ports.swift` parses and bounds port requests before resource creation and again after merging image-exposed ports. Automatic bindings and `PublishAllPorts` resolve into ordinary explicit `HostConfig.PortBindings`, so the native adapter, inspection, listing and schema-1 persistence use one mapping. The gateway mutation gate serializes allocation and creation. Stored mappings, all observed native publish descriptors (including ranges), and explicit bindings in the request exclude ports by protocol; this follows Apple's address-independent overlap rule.
 
-Allocation searches 49152–65535 from a random offset, with at most 128 real bind attempts per mapping. TCP probes listen; UDP probes bind without reuse. Close-on-exec descriptors remain owned until native creation and state persistence finish. Exhaustion, cancellation and failed creation release probes; no partial allocation is published to the input config. Created/stopped mappings remain logically reserved by their records. Native snapshots cover other gateways' existing configurations, but this is not a cross-process allocation transaction.
+Allocation searches 32768–49151 (below the macOS ephemeral range) from a random offset, with at most 128 real bind attempts per mapping. TCP probes listen; UDP probes bind without reuse. Close-on-exec descriptors remain owned until native creation and state persistence finish. Exhaustion, cancellation and failed creation release probes; no partial allocation is published to the input config. Created/stopped mappings remain logically reserved by their records. Native snapshots cover other gateways' existing configurations, but this is not a cross-process allocation transaction.
 
 Apple starts forwarding during VM startup and cannot adopt a probe descriptor or update its published-port configuration. Probes must therefore close before startup, and an external process can take a port in that gap or while the VM is stopped. DockAir preserves the selected mapping and reports native startup failure. Recreating the container selects new ports; transparent reallocation would require supported native configuration updates or a separate persistent forwarding service.
 
