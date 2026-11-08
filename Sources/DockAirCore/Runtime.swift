@@ -234,26 +234,31 @@ public struct NativeRuntime: ContainerRuntime {
         let resource = Flags.Resource(
             cpus: h["NanoCpus"].int > 0 ? h["NanoCpus"].int / 1_000_000_000 : nil,
             memory: h["Memory"].int > 0 ? String(h["Memory"].int) : nil)
-        let (base, kernel, initImage) = try await Utility.containerConfigFromFlags(
-            id: record.runtimeName, image: q["Image"].string,
-            arguments: explicitCommand.map { Array($0.dropFirst()) } ?? q["Cmd"].strings,
-            process: process, management: management, resource: resource, registry: .init(scheme: "https"),
-            imageFetch: .init(maxConcurrentDownloads: 3), containerSystemConfig: config, progressUpdate: { _ in },
-            log: logger
-        )
-        var native = base
-        for mount in record.mounts where mount.filesystem != nil {
-            guard mount.filesystem == "ext4" else { throw unsupported("volume filesystem") }
-            native.mounts.append(
-                .block(
-                    format: "ext4", source: mount.source, destination: mount.destination,
-                    options: mount.rw ? [] : ["ro"]))
+        let selected = management
+        // The server snapshots the image from the description resolved here,
+        // so a retag in between must re-resolve both steps together.
+        try await retryingImageReferenceRace {
+            let (base, kernel, initImage) = try await Utility.containerConfigFromFlags(
+                id: record.runtimeName, image: q["Image"].string,
+                arguments: explicitCommand.map { Array($0.dropFirst()) } ?? q["Cmd"].strings,
+                process: process, management: selected, resource: resource, registry: .init(scheme: "https"),
+                imageFetch: .init(maxConcurrentDownloads: 3), containerSystemConfig: config, progressUpdate: { _ in },
+                log: logger
+            )
+            var native = base
+            for mount in record.mounts where mount.filesystem != nil {
+                guard mount.filesystem == "ext4" else { throw unsupported("volume filesystem") }
+                native.mounts.append(
+                    .block(
+                        format: "ext4", source: mount.source, destination: mount.destination,
+                        options: mount.rw ? [] : ["ro"]))
+            }
+            if let archiveFilesystem { native.mounts.append(archiveFilesystem) }
+            try Task.checkCancellation()
+            try await client.create(
+                configuration: native, options: .init(autoRemove: archiveFilesystem != nil), kernel: kernel,
+                initImage: initImage)
         }
-        if let archiveFilesystem { native.mounts.append(archiveFilesystem) }
-        try Task.checkCancellation()
-        try await client.create(
-            configuration: native, options: .init(autoRemove: archiveFilesystem != nil), kernel: kernel,
-            initImage: initImage)
     }
 
     public func start(_ name: String, stdin: FileHandle?) async throws -> any RuntimeProcess {
@@ -367,6 +372,9 @@ public struct NativeRuntime: ContainerRuntime {
         return result
     }
     public func image(_ reference: String) async throws -> JSON {
+        try await retryingImageReferenceRace { try await resolvedImage(reference) }
+    }
+    private func resolvedImage(_ reference: String) async throws -> JSON {
         let image = try await ClientImage.get(reference: reference, containerSystemConfig: config)
         let resource = try await image.toImageResource(containerSystemConfig: config)
         var result = try JSON.encode(resource)
@@ -553,6 +561,23 @@ func signalNativeProcess(container: String, process: String) async throws {
     request.set(key: .processIdentifier, value: process)
     request.set(key: .signal, value: "KILL")
     try await XPCClient(service: "com.apple.container.apiserver").send(request)
+}
+
+/// Apple's image service compares a listed descriptor with its reference's
+/// current one, so a concurrent pull or tag that moves the reference fails the
+/// lookup with `descriptor mismatch`. Resolve again, as Docker resolves a tag
+/// once per request. Apple raises it before writing a container bundle or
+/// state, so callers have not created native resources yet.
+func retryingImageReferenceRace<T>(attempts: Int = 8, _ operation: () async throws -> T) async throws -> T {
+    var attempt = 1
+    while true {
+        do { return try await operation() } catch let error as ContainerizationError
+            where attempt < attempts && error.isCode(.invalidState) && error.message.hasPrefix("descriptor mismatch")
+        {
+            try await Task.sleep(for: .milliseconds(50 * attempt))
+            attempt += 1
+        }
+    }
 }
 
 /// Apple 1.7 rejects these limits while building a VM configuration. Check
