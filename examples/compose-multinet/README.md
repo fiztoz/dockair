@@ -14,4 +14,4 @@ docker compose down --timeout 1
 
 The example uses three 256 MiB workload VMs and two 256 MiB CoreDNS helpers. The client exits after five minutes. DNS changes take a few seconds to propagate. DNS visibility does not provide a firewall or prevent a workload from forwarding traffic.
 
-DockAir supports up to four DockAir-created networks selected when a container is created. Apple Container 1.6.0 cannot change an existing container's network attachments through its public API. Recreate the container when changing its network list; `docker network connect` and `disconnect` return an explicit unsupported error.
+DockAir supports up to four DockAir-created networks selected when a container is created. Apple Container 1.7.1 cannot change an existing container's network attachments through its public API. Recreate the container when changing its network list; `docker network connect` and `disconnect` return an explicit unsupported error.
