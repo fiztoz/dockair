@@ -121,9 +121,12 @@ private func cliImageReclaimable(_ images: [JSON]) -> Int64 {
         #expect(Set(volumes.object.keys) == ["Volumes"])
         let cache = try await f.df("?type=build-cache&verbose=1")
         #expect(cache == ["BuildCache": []])
-        // API 1.41 predates `type` and always reports every object kind.
+        // API 1.41 predates `type` and always reports every object kind,
+        // plus Moby's deprecated BuilderSize total.
         let legacy = try await f.df("?type=volume", prefix: "/v1.41")
-        #expect(Set(legacy.object.keys) == ["LayersSize", "Images", "Containers", "Volumes", "BuildCache"])
+        #expect(
+            Set(legacy.object.keys) == ["LayersSize", "Images", "Containers", "Volumes", "BuildCache", "BuilderSize"])
+        #expect(legacy["BuilderSize"] == 0)
         #expect(await f.gateway.handle(try Request(method: "GET", uri: "/system/df?type=layers")).status == 400)
         #expect(await f.gateway.handle(try Request(method: "GET", uri: "/system/df?all=1")).status == 400)
     }

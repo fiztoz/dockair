@@ -1,5 +1,33 @@
 # Swift verification record
 
+## Build cache in system df and build-cache prune (2026-11-08)
+
+**Implemented:**
+- *Reporting:* `docker system df` (and `-v`) now lists the build cache held inside Apple's builder VM, which previously always showed as empty while the VM held 1.43 GB.
+- *Pruning:* `POST /build/prune` prunes that cache. It serves `docker system prune`, the Docker CLI without Buildx, and Docker API clients; with Buildx installed, `docker builder prune` already reached the cache through BuildKit's own prune API over the Docker-driver socket.
+- *Mechanism:* Apple exposes no build-cache API, so DockAir runs the builder image's own `buildctl` (BuildKit v0.34.1) through its existing builder exec path. `du --format '{{json .}}'` returns a JSON array; `prune --format '{{json .}}'` prints one JSON object per deleted record, and nothing when nothing matches.
+- *Mapping:* records map onto Docker's `BuildCache` entries, with `Parent` below API 1.42, `Parents` from 1.42, and the deprecated `BuilderSize` total below 1.42.
+- *Stopped builder:* reports an empty cache and prunes nothing.
+
+**Moby semantics:** these follow Moby 26.1.0's [build prune route](https://raw.githubusercontent.com/moby/moby/v26.1.0/api/server/router/build/build_routes.go), [builder-next `DiskUsage`, `Prune` and `toBuildkitPruneInfo`](https://raw.githubusercontent.com/moby/moby/v26.1.0/builder/builder-next/builder.go) and [system disk usage](https://raw.githubusercontent.com/moby/moby/v26.1.0/api/server/router/system/system_routes.go).
+- *Options:* `all` uses `BoolValue`; `keep-storage` is an integer byte count, converted to `buildctl`'s megabytes.
+- *Age filter:* `until` and `unused-for` take one value each and are mutually exclusive. The value becomes a keep duration; a cutoff in the future keeps nothing.
+- *Field filters:* `id` uses a prefix match; the other fields use exact match, or presence when given no value. `label` filters are accepted and ignored.
+- *Errors:* a field with more than one value returns `400`.
+
+**Verification:**
+- *Unit tests:* `buildCachePruneTranslatesMobyOptions` covers 19 accepted and 9 rejected requests. `dockerBuildCacheEntriesFollowAPIVersions` covers the per-version mapping.
+- *Gateway test:* `buildCacheUsesTheRunningNativeBuilder` covers a stopped builder (empty `df` and prune, with no builder exec), records at API 1.41 and 1.45, an NDJSON prune report with the exact `buildctl` arguments, a rejected filter before any exec, and `502` on `buildctl` failure.
+- *Docker CLI test:* `buildCacheDockerClient` checks `docker system df` and `-v` output.
+- *Updated test:* the existing API 1.41 disk-usage test now expects `BuilderSize`.
+- *Live smoke test,* through a temporary gateway on Apple Container 1.7.1:
+  - `docker system df` reported 1,009 records and 1.434 GB, all reclaimable.
+  - Direct requests returned an empty report for a filter matching nothing, `400` for two values, a malformed `keep-storage` and `until` with `unused-for`, and a 4,096-byte report for one targeted record, which `buildctl du` then no longer listed.
+  - `df` showed `BuilderSize` only at API 1.41.
+- *Native test:* `DOCKAIR_TEST_BUILD=1 make test-native FILTER=nativeDockerBuildCachePrune` passed in 0.808 s. It ran a classic build whose `RUN` carries a unique token, found its cache record through `GET /system/df`, pruned it by `id` and confirmed it was gone, leaving the shared cache otherwise untouched.
+- *Cleanup:* every test and probe record created during this work was pruned afterwards.
+- *Full gate:* `make check` passed 39 JavaScript tests, strict formatting and 367 declared Swift tests (329 passed, 38 opt-in skips; 5.959 s for Swift).
+
 ## Native matrix failures on Apple Container 1.7.1 fixed (2026-11-08)
 
 **Summary:** with every native opt-in and the stress test running together, the 1.7.1 matrix failed intermittently in five ways. Each was reproduced or traced. The full command now passes: three consecutive runs, the last two with every fix.

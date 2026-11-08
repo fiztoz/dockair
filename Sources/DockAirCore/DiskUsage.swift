@@ -20,8 +20,12 @@ extension Gateway {
         }
         if kinds.contains("container") { result["Containers"] = .array(try await containerDiskUsageEntries()) }
         if kinds.contains("volume") { result["Volumes"] = .array(volumeDiskUsageEntries()) }
-        // Apple's builder keeps its cache inside the builder VM, without an API.
-        if kinds.contains("build-cache") { result["BuildCache"] = [] }
+        if kinds.contains("build-cache") {
+            let cache = try await buildCacheEntries(apiMinor: apiMinor)
+            result["BuildCache"] = .array(cache)
+            // Moby sums the deprecated BuilderSize only below API 1.42.
+            if apiMinor < 42 { result["BuilderSize"] = .integer(cache.reduce(0) { $0 + $1["Size"].int }) }
+        }
         return try Response(json: result)
     }
 

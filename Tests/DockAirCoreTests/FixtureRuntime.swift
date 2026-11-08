@@ -100,6 +100,10 @@ actor FixtureRuntime: ContainerRuntime {
     nonisolated func normalizeImageReference(_ reference: String) throws -> String {
         try canonicalImageReference(reference)
     }
+    /// Canned output for `buildctl --addr ADDRESS SUBCOMMAND ...` in the builder.
+    func buildCtlResult(_ subcommand: String, data: Data = Data(), code: Int32 = 0) {
+        archiveResults[subcommand] = CommandResult(code: code, stdout: data, stderr: Data())
+    }
     func archiveResult(_ operation: String, data: Data = Data(), code: Int32 = 0) {
         archiveResults["dockair-archive-" + operation] = CommandResult(code: code, stdout: data, stderr: Data())
     }
