@@ -107,6 +107,7 @@ docker ps --filter status=exited     # status filters include stopped records
 docker ps --all --filter exited=7   # match a known exit code
 docker ps --all --filter volume=cache
 docker ps --all --filter volume=/workspace
+docker ps --all --filter network=my-network
 ```
 
 Container lists are newest-first. Positive limits include stopped containers and apply after filters but before optional size scans. Zero/negative limits mean no limit; without `--all` or an active `status` filter, the normal running/restarting-only view remains. New records keep millisecond creation times. Equal timestamps (including older whole-second records) use ascending IDs as a stable tie-break, not a reconstruction of lost creation order.
@@ -116,6 +117,8 @@ Container lists are newest-first. Positive limits include stopped containers and
 An active `status` filter includes stopped records even without `--all`. By contrast, `exited=7` filters by a known exit code and still needs `--all`, an active status filter, or a positive limit to include stopped matches. Repeated values within either filter are ORed; different filter groups are ANDed. Unknown exit codes are not guessed from inspect's fallback value.
 
 `volume` matches an exact volume name, resolved bind-source path, or container destination. It does not match prefixes/regular expressions or treat a named volume's private storage path as its name. For bind-path aliases, use the source reported by inspect; filtering does not resolve host paths again. Like `exited`, this filter alone does not imply `--all`.
+
+`network` matches an exact network name or a prefix of the ID shown by `docker network ls` (`dockair-default` for `bridge`); `none` matches by name only. Apple cannot connect or disconnect networks after creation, so created and stopped containers match the networks they were created on, even when inspect shows no live attachment for them. Aliases are not network names. Like `volume`, this filter alone does not imply `--all`.
 
 ## Container disk sizes
 

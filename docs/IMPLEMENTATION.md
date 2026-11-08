@@ -36,6 +36,7 @@ DockAir targets macOS and Apple's container stack. Swift lets it use public nati
 | Gateway.swift, Containers.swift | Routing, lifecycle, ownership and exit observation |
 | ContainerList.swift | Validated list limits, snapshot-resolved exclusive before/since ranges and exact newest-first timestamp ordering; bounds precede other filters, which precede truncation and size scans; stopped records participate with a positive limit and new creates persist fractional timestamps without a schema change |
 | ContainerMountFilter.swift | Exact container-list volume/name, bind-source and guest-destination selection from persisted exposed mount identities; no host path resolution, filesystem scans or new native operations |
+| ContainerNetworkFilter.swift | Container-list network selection by exact exposed name or NetworkID prefix over persisted creation membership (`bridge`/`dockair-default`, DockAir network IDs, Apple names for unmanaged networks, name-only `none`); no live attachment reads or new native operations |
 | ContainerStateFilter.swift | Validated Docker status/exit-code list policy; active status implies all states, exit codes require observed run/ownership evidence and never use inspect's unknown fallback |
 | ContainerSize.swift | Optional size parsing and container inspection; shared ownership-checked bundle accounting for list, inspect and system df, with zero-on-unavailable fallback and cancellation between measurements |
 | ContainerUpdate.swift | Store-only restart-policy updates, request validation and pending-retry reassessment |

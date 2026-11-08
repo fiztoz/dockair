@@ -6,7 +6,7 @@ extension Gateway {
         let limit = try containerListLimit(request)
         if let values = request.query["filters"], values.count != 1 { throw invalid("filters accepts one query value") }
         let filters = try request.filters([
-            "id", "name", "label", "status", "ancestor", "health", "before", "since", "exited", "volume",
+            "id", "name", "label", "status", "ancestor", "health", "before", "since", "exited", "volume", "network",
         ])
         let stateFilter = try ContainerStateFilter(filters)
         let patterns: [NSRegularExpression]
@@ -25,6 +25,7 @@ extension Gateway {
                     || ["running", "restarting"].contains(state),
                 stateFilter.matches(record, native: native, state: state),
                 matchesContainerMounts(record.mounts, filters["volume"]),
+                matchesContainerNetworks(record, networks: snapshot.networks, filters["network"]),
                 matches(filters["health"], { (healthStates[record.id]?.status ?? "none") == $0 }),
                 matchesLabels(record.config["Labels"], filters["label"]),
                 matches(filters["id"], { record.id.hasPrefix($0) }),
