@@ -49,6 +49,7 @@ func validateCreate(_ q: JSON) throws {
         throw unsupported("memory swappiness controls")
     }
     if h["NanoCpus"].int % 1_000_000_000 != 0 { throw unsupported("fractional vCPU limits") }
+    try validateNativeResources(memory: h["Memory"].int, nanoCPUs: h["NanoCpus"].int)
     try validateEnvironment(q["Env"].strings, workingDirectory: q["WorkingDir"].string)
     if q["Labels"].object.keys.contains(where: { $0.hasPrefix("io.dockair.") }) {
         throw invalid("labels prefixed io.dockair. are reserved")

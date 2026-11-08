@@ -555,6 +555,15 @@ func signalNativeProcess(container: String, process: String) async throws {
     try await XPCClient(service: "com.apple.container.apiserver").send(request)
 }
 
+/// Apple 1.7 rejects these limits while building a VM configuration. Check
+/// them up front so creation fails before ports, volumes or DNS state exist.
+func validateNativeResources(memory: Int64, nanoCPUs: Int64) throws {
+    do {
+        if memory > 0 { try ContainerConfiguration.Resources.validate(memoryInBytes: UInt64(memory)) }
+        if nanoCPUs > 0 { try ContainerConfiguration.Resources.validate(cpus: nanoCPUs / 1_000_000_000) }
+    } catch { throw runtimeError(error) }
+}
+
 func nativePlatform(_ platform: String) throws -> Platform? {
     if platform.isEmpty { return nil }
     guard ["linux/arm64", "linux/amd64"].contains(platform) else { throw unsupported("platform \(platform)") }

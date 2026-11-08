@@ -10,6 +10,7 @@ extension NativeRuntime {
         guard cpus > 0, memory > 0, timeout > .zero else {
             throw invalid("sandbox timeout, memory and CPUs must be positive")
         }
+        try validateNativeResources(memory: memory, nanoCPUs: Int64(cpus) * 1_000_000_000)
         try checkReference(image)
         let source = try FileHandle(forReadingFrom: URL(fileURLWithPath: file))
         defer { try? source.close() }
