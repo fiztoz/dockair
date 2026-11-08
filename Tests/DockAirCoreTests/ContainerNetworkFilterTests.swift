@@ -153,7 +153,9 @@ func networkFilterFixtureRecords(_ fixture: ContainerSizeFixture) async throws -
     var record = ContainerRecord(
         id: newID(), name: "stopped", runtimeName: "stopped", created: "2026-01-01T00:00:00Z",
         config: ["HostConfig": ["NetworkMode": "frontend"]], platform: "linux/arm64", mounts: [])
-    #expect(networkSettings(record, nil, networks: networks)["Networks"].object.isEmpty)
+    #expect(
+        networkSettings(record, nil, networks: networks)["Networks"]["frontend"]["NetworkID"].string
+            == networkFilterFrontendID)
     #expect(matchesContainerNetworks(record, networks: networks, ["frontend"]))
     #expect(matchesContainerNetworks(record, networks: networks, ["1111"]))
     // A removed network record leaves only Apple's name-addressed identity.
@@ -167,4 +169,52 @@ func networkFilterFixtureRecords(_ fixture: ContainerSizeFixture) async throws -
     #expect(matchesContainerNetworks(record, networks: [:], nil))
     #expect(matchesContainerNetworks(record, networks: [:], []))
     #expect(!matchesContainerNetworks(record, networks: [:], ["none"]))
+}
+
+private func stoppedEndpoint(_ id: String) -> JSON {
+    ["NetworkID": .string(id), "EndpointID": "", "Gateway": "", "IPAddress": "", "IPPrefixLen": 0, "MacAddress": ""]
+}
+
+@Test func containerListAndInspectProjectConfiguredNetworksInEveryState() async throws {
+    try await withContainerSizeFixture { f in
+        let records = try await networkFilterFixtureRecords(f)
+        let expected: [String: JSON] = [
+            "bridge-running": [
+                "bridge": [
+                    "NetworkID": "dockair-default", "EndpointID": .string(records["bridge-running"]!.id),
+                    "Gateway": "192.168.64.1", "IPAddress": "192.168.64.9", "IPPrefixLen": 24, "MacAddress": .null,
+                ]
+            ],
+            "bridge-stopped": ["bridge": stoppedEndpoint("dockair-default")],
+            "legacy": ["bridge": stoppedEndpoint("dockair-default")], "isolated": ["none": stoppedEndpoint("")],
+            "frontend": ["frontend": stoppedEndpoint(networkFilterFrontendID)],
+            "multi": [
+                "frontend": stoppedEndpoint(networkFilterFrontendID),
+                "backend": stoppedEndpoint(networkFilterBackendID),
+            ],
+            "unmanaged": ["apple-net": stoppedEndpoint("apple-net")],
+            "missing": ["backend": stoppedEndpoint(networkFilterBackendID)],
+        ]
+        let rows = try await f.get("/containers/json?all=1").array
+        #expect(rows.count == expected.count)
+        for row in rows {
+            let name = String(row["Names"].array.first?.string.dropFirst() ?? "")
+            let networks = row["NetworkSettings"]["Networks"]
+            #expect(networks == expected[name], "\(name)")
+            let inspected = try await f.get("/containers/\(row["Id"].string)/json")["NetworkSettings"]
+            #expect(inspected["Networks"] == networks, "\(name)")
+            #expect(inspected["IPAddress"] == (name == "bridge-running" ? "192.168.64.9" : ""), "\(name)")
+            // Every projected name and exposed ID selects its record.
+            for (key, endpoint) in networks.object {
+                for value in [key, endpoint["NetworkID"].string] where !value.isEmpty {
+                    let selected = try await f.get(
+                        "/containers/json?all=1&filters="
+                            + #require(
+                                String(decoding: JSON.object(["network": [.string(value)]]).data(), as: UTF8.self)
+                                    .addingPercentEncoding(withAllowedCharacters: .alphanumerics)))
+                    #expect(selected.array.contains { $0["Id"] == row["Id"] }, "\(name) \(value)")
+                }
+            }
+        }
+    }
 }

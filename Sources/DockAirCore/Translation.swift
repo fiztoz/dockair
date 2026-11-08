@@ -252,6 +252,19 @@ func containerNetworkNames(_ record: ContainerRecord) -> Set<String> {
     return names
 }
 
+/// Docker names and IDs for the persisted creation membership: `bridge` is
+/// `dockair-default`, unmanaged Apple networks use their names as IDs, and
+/// DockAir exposes no ID for `none`.
+func containerNetworkIdentities(_ record: ContainerRecord, networks: [String: JSON]) -> [(name: String, id: String)] {
+    containerNetworkNames(record).sorted().map { name in
+        switch name {
+        case "default": ("bridge", "dockair-default")
+        case "none": ("none", "")
+        default: (name, networks.values.first { $0["Name"].string == name }?["ID"].string ?? name)
+        }
+    }
+}
+
 /// Keep the selected primary interface first; JSON object order is not significant.
 func containerNetworkOrder(_ record: ContainerRecord, primary: String) -> [String] {
     let additional = record.config["NetworkingConfig"]["EndpointsConfig"].object.keys.map {
@@ -319,6 +332,14 @@ func networkSettings(_ record: ContainerRecord, _ native: JSON?, networks: [Stri
                 "DNSNames": .strings(Array(Set([record.name, String(record.id.prefix(12))] + aliases)).sorted()),
             ]
         }
+    }
+    // Like Moby, keep configured endpoints without operational data while a
+    // container is created or stopped; Apple clears attachments at stop.
+    for (name, id) in containerNetworkIdentities(record, networks: networks) where connections[name] == nil {
+        connections[name] = [
+            "NetworkID": .string(id), "EndpointID": "", "Gateway": "", "IPAddress": "", "IPPrefixLen": 0,
+            "MacAddress": "",
+        ]
     }
     for attachment in native?["status"]["networks"].array ?? [] {
         var name = attachment["network"].string

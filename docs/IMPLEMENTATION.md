@@ -57,7 +57,7 @@ DockAir targets macOS and Apple's container stack. Swift lets it use public nati
 | Archive.swift | Path metadata, bounded archive staging, validation/repacking and native guest transfer commands |
 | StoppedArchive.swift | APFS disk clones, isolated filesystem helpers, initial bundle staging and guarded publication for created/stopped containers |
 | Ports.swift | IPv4 TCP/UDP request validation, temporary socket reservations and persisted automatic host-port allocation |
-| JSON.swift, Translation.swift | Sendable JSON values, validation and Docker response mapping |
+| JSON.swift, Translation.swift | Sendable JSON values, validation and Docker response mapping, including shared network identities: configured endpoints projected in every state, overlaid by live Apple attachments while running |
 | Store.swift, Volumes.swift | Atomic state, exclusive lock, snapshot-scoped container reference resolution, shared directories, journaled ext4 disks and reference checks |
 | Streams.swift | Docker multiplexing, logs, attached/detached exec sessions and live events |
 | ExecOutput.swift | One-frame exec output handoff, acknowledgement after socket delivery and disconnect/cancellation release |

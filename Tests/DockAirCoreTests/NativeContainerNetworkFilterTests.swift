@@ -3,7 +3,8 @@ import Testing
 
 @testable import DockAirCore
 
-/// Explicit opt-in: one DockAir network with its DNS helper and three never-started records.
+/// Explicit opt-in: one DockAir network with its DNS helper and three records,
+/// one started briefly on the default bridge.
 @Test(.enabled(if: ProcessInfo.processInfo.environment["DOCKAIR_TEST_CONTAINER_NETWORK_FILTERS"] == "1"))
 func nativeDockerContainerNetworkFilters() async throws {
     let directory = try temporaryDirectory()
@@ -54,7 +55,7 @@ func nativeDockerContainerNetworkFilters() async throws {
         for (name, mode) in [(bridgedName, nil), (isolatedName, "none"), (networkedName, String(networkName))] {
             var args = ["create", "--pull=never", "--name", String(name), "--memory", "256m", "--cpus", "1"]
             if let mode { args += ["--network", mode] }
-            let created = try await docker.run(args + ["alpine:3.22", "true"], timeout: .seconds(90))
+            let created = try await docker.run(args + ["alpine:3.22", "sleep", "300"], timeout: .seconds(90))
             try #require(created.code == 0, "\(String(decoding: created.stderr, as: UTF8.self))")
         }
         let networked = try store.container(String(networkedName))
@@ -85,6 +86,39 @@ func nativeDockerContainerNetworkFilters() async throws {
             #expect(try await runtime.container(record.runtimeName)["status"]["state"] == "stopped")
             #expect(record.observedStart == nil)
         }
+        // Never-started records still list and inspect their configured endpoints.
+        let listed = try await docker.run(["ps", "--all", "--format", "{{.Names}} {{.Networks}}"])
+        #expect(
+            String(decoding: listed.stdout, as: UTF8.self)
+                == "\(networkedName) \(networkName)\n\(isolatedName) none\n\(bridgedName) bridge\n")
+        func endpoint(_ name: String, _ network: String) async throws -> JSON {
+            let result = try await docker.run(["inspect", "-f", "{{json .NetworkSettings.Networks}}", name])
+            try #require(result.code == 0, "\(String(decoding: result.stderr, as: UTF8.self))")
+            return try JSON.decode(result.stdout)[network]
+        }
+        #expect(try await endpoint(networkedName, String(networkName))["NetworkID"].string == networkID)
+        #expect(try await endpoint(isolatedName, "none")["NetworkID"] == "")
+        let stopped = try await endpoint(bridgedName, "bridge")
+        #expect(stopped["NetworkID"] == "dockair-default" && stopped["IPAddress"] == "" && stopped["EndpointID"] == "")
+        // A live run fills the same endpoint, and Apple's stop clears only live data.
+        let started = try await docker.run(["start", bridgedName], timeout: .seconds(60))
+        try #require(started.code == 0, "\(String(decoding: started.stderr, as: UTF8.self))")
+        let bridged = try store.container(bridgedName)
+        var live = try await endpoint(bridgedName, "bridge")
+        for _ in 0..<20 where live["IPAddress"].string.isEmpty {
+            try await Task.sleep(for: .milliseconds(250))
+            live = try await endpoint(bridgedName, "bridge")
+        }
+        #expect(live["NetworkID"] == "dockair-default" && live["EndpointID"].string == bridged.id)
+        #expect(live["IPAddress"].string.hasPrefix("192.168.") && live["IPPrefixLen"].int > 0)
+        #expect(try await names(["--filter", "network=bridge"]) == [bridgedName])
+        let stoppedRun = try await docker.run(["stop", "-t", "1", bridgedName], timeout: .seconds(60))
+        try #require(stoppedRun.code == 0, "\(String(decoding: stoppedRun.stderr, as: UTF8.self))")
+        #expect(try await runtime.container(bridged.runtimeName)["status"]["networks"].array.isEmpty)
+        let exited = try await endpoint(bridgedName, "bridge")
+        #expect(exited["NetworkID"] == "dockair-default" && exited["IPAddress"] == "" && exited["EndpointID"] == "")
+        #expect(try await names(["--filter", "network=bridge"]).isEmpty)
+        #expect(try await names(["--all", "--filter", "network=bridge"]) == [bridgedName])
         let removed = try await docker.run(
             ["rm", String(bridgedName), String(isolatedName), String(networkedName)], timeout: .seconds(30))
         #expect(removed.code == 0 && store.snapshot().containers.isEmpty)
