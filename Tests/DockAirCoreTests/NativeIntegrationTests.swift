@@ -56,7 +56,9 @@ func nativeDockerCLI() async throws {
     do {
         #expect(try await text(["version", "--format", "{{.Server.APIVersion}}"]) == dockerAPIVersion)
         #expect(try await text(["info", "--format", "{{.Driver}}"]) == "apple-container")
-        _ = try await call(["pull", "alpine:3.22"])
+        // A tag pull would move alpine:3.22 under concurrent native tests
+        // whenever upstream republishes it; a digest pull exercises the same path.
+        _ = try await call(["pull", "alpine@sha256:bfe7ceb9f09ec0566c48fb93356e45a47a00be5a1dd14fa5b909e7709c66b034"])
         _ = try await call(["image", "ls"])
         #expect(try await text(["image", "inspect", "alpine:3.22", "--format", "{{.Architecture}}"]) == "arm64")
         _ = try await call(["volume", "create", "--label", "purpose=dockair-test", volume])

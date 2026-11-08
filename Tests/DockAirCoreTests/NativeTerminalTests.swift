@@ -9,7 +9,7 @@ func nativeInteractiveDockerCLI() async throws {
     let directory = try temporaryDirectory()
     defer { try? FileManager.default.removeItem(atPath: directory) }
     let runtime = try await NativeRuntime()
-    try await runtime.pull("alpine:3.22", platform: "linux/arm64")
+    try await ensureNativeImage(runtime, "alpine:3.22")
     let store = try Store(directory: directory + "/state")
     let gateway = Gateway(store: store, runtime: runtime)
     let server = try await GatewayServer.start(gateway: gateway, socket: directory + "/docker.sock")

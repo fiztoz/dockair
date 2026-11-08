@@ -9,7 +9,7 @@ func nativeGatewayRestartRecovery() async throws {
     let directory = try temporaryDirectory()
     defer { try? FileManager.default.removeItem(atPath: directory) }
     let runtime = try await NativeRuntime()
-    try await runtime.pull("alpine:3.22", platform: "linux/arm64")
+    try await ensureNativeImage(runtime, "alpine:3.22")
     let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
         .deletingLastPathComponent().path
     var environment = ProcessInfo.processInfo.environment.filter { !$0.key.hasPrefix("DOCKER_") }

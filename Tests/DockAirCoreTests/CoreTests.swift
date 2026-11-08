@@ -10,6 +10,14 @@ func temporaryDirectory() throws -> String {
     return String(path)
 }
 
+/// Pull only when missing: refreshing a shared tag would move it under
+/// concurrently running native tests whenever upstream republishes it.
+func ensureNativeImage(_ runtime: NativeRuntime, _ reference: String, platform: String = "linux/arm64")
+    async throws
+{
+    if (try? await runtime.image(reference)) == nil { try await runtime.pull(reference, platform: platform) }
+}
+
 @Test func jsonPreservesLargeIntegers() throws {
     let value: JSON = ["NanoCpus": 9_007_199_254_740_993, "empty": nil, "boolean": true]
     #expect(try JSON.decode(value.data()) == value)

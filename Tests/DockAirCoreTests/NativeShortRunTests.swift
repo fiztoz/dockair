@@ -6,7 +6,7 @@ import Testing
 @Test(.enabled(if: ProcessInfo.processInfo.environment["DOCKAIR_TEST_RUNTIME"] != nil))
 func nativeExitObservationSurvivesDelayedConsumer() async throws {
     let runtime = try await NativeRuntime()
-    try await runtime.pull("alpine:3.22", platform: "linux/arm64")
+    try await ensureNativeImage(runtime, "alpine:3.22")
     let name = "dockair-late-wait-" + newID().prefix(10)
     let record = ContainerRecord(
         id: newID(), name: String(name), runtimeName: String(name), created: nowString(),
@@ -43,7 +43,7 @@ func nativeConcurrentShortRuns(worker: Int) async throws {
     let directory = try temporaryDirectory()
     defer { try? FileManager.default.removeItem(atPath: directory) }
     let runtime = try await NativeRuntime()
-    try await runtime.pull("alpine:3.22", platform: "linux/arm64")
+    try await ensureNativeImage(runtime, "alpine:3.22")
     let store = try Store(directory: directory + "/state")
     let gateway = Gateway(store: store, runtime: runtime)
     let server = try await GatewayServer.start(gateway: gateway, socket: directory + "/docker.sock")

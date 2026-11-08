@@ -98,6 +98,10 @@ private func nativeClientWorkflow(
     }
     environment["DOCKER_HOST"] = "unix://" + server.socket
     environment["DOCKER_CONFIG"] = directory + "/docker-config"
+    // The Dev Containers CLI stages Features under TMPDIR in a folder named by
+    // the millisecond clock, so concurrent workflows must not share TMPDIR.
+    environment["TMPDIR"] = directory + "/tmp"
+    try privateDirectory(directory + "/tmp")
     if kind == "compose-development"
         || kind == "devcontainers"
             && ["verify-build.mjs", "verify-registry.mjs", "verify-uid.mjs", "verify-compose.mjs"].contains(script)

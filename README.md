@@ -410,6 +410,8 @@ DOCKAIR_TEST_RUNTIME="$(command -v container)" DOCKAIR_TEST_TESTCONTAINERS=1 \
   make check FILTER=nativeTestcontainersNode
 ```
 
+With `DOCKAIR_TEST_STRESS=1` and no `FILTER`, `make test-native` runs the short-run stress test in its own pass after the other native tests: overlapping that load generator with the whole fully enabled matrix intermittently exceeded Apple's XPC timeouts on a 16 GiB, 10-core Mac. The image-retag race test runs only alone, with `DOCKAIR_TEST_IMAGE_RETAG=1`, because its 12-create burst starves concurrent tests behind Apple's single container-service lock.
+
 Default tests use a fixture runtime and exercise the real Docker CLI when installed. Full Xcode is needed for Swift Testing; `make` selects `/Applications/Xcode.app` when available without changing your global developer setting. Native tests create temporary containers and networks and clean them up; pulled Alpine, Python and CoreDNS images remain cached. Tests need permission to bind local Unix sockets. See [verification results](docs/VERIFICATION.md) and [implementation architecture](docs/IMPLEMENTATION.md).
 
 ## Next milestones

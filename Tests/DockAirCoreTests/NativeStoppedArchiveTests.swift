@@ -33,7 +33,7 @@ func nativeStoppedContainerArchives() async throws {
         for record in store.snapshot().containers.values { try? await runtime.delete(record.runtimeName, force: true) }
     }
     do {
-        _ = try await call(["pull", "alpine:3.22"])
+        try await ensureNativeImage(runtime, "alpine:3.22")
         _ = try await call([
             "create", "--name", String(name), "--memory", "256m", "--network", "none", "alpine:3.22",
             "sh", "-c", "cat /tmp/proof; printf 'workload-ran\\n'; ln -sf /etc /tmp/link; exit 23",

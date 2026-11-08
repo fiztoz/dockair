@@ -9,7 +9,7 @@ import Testing
 @Test(.enabled(if: ProcessInfo.processInfo.environment["DOCKAIR_TEST_RUNTIME"] != nil))
 func nativeImagePrunePrimitivesUntagOneExactReference() async throws {
     let runtime = try await NativeRuntime()
-    try await runtime.pull("alpine:3.22", platform: "")
+    try await ensureNativeImage(runtime, "alpine:3.22", platform: "")
     let reference = "docker.io/dockair-test/prune-" + newID().prefix(12) + ":1"
     try await runtime.tag("alpine:3.22", target: reference)
     var untagged = false

@@ -13,4 +13,13 @@ fi
 if [[ -z "${DEVELOPER_DIR:-}" && -d /Applications/Xcode.app/Contents/Developer ]]; then
   export DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer
 fi
+# The short-run stress test is a load generator. Overlapping it with the whole
+# fully enabled matrix intermittently exceeded Apple's XPC timeouts on a 16 GiB,
+# 10-core host, so the default selection runs it in its own pass afterwards.
+if [[ "${DOCKAIR_TEST_STRESS:-}" == "1" && -z "${FILTER:-}" ]]; then
+  status=0
+  xcrun swift test -j "${JOBS:-8}" --filter native --skip nativeConcurrentShortRuns || status=$?
+  xcrun swift test -j "${JOBS:-8}" --filter nativeConcurrentShortRuns || status=$?
+  exit "$status"
+fi
 exec xcrun swift test -j "${JOBS:-8}" --filter "${FILTER:-native}"

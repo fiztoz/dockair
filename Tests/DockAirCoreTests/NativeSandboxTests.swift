@@ -14,7 +14,7 @@ func nativeSandboxCancellation() async throws {
     let runtime = try await NativeRuntime()
     // Cache the image, but allow the deadline to expire during VM startup:
     // the execution budget includes creation and native calls can finish after cancellation.
-    try await runtime.pull("python:3.12-alpine", platform: "linux/arm64")
+    try await ensureNativeImage(runtime, "python:3.12-alpine")
     let before = Set(try await runtime.containers().map { $0["id"].string })
     let begin = ContinuousClock.now
     await #expect(throws: DeadlineExceeded.self) {
