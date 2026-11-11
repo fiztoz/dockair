@@ -207,3 +207,135 @@ func dockerBuildKitRetriesJobCallsWhileTheirSolveRuns(bridge: Bool, solveRunning
     #expect(statusCalls.withLock { $0 } == (solveRunning ? 2 : 1))
     try await group.shutdownGracefully()
 }
+
+/// Control: a solve that completes normally runs the shared cleanup, so an
+/// active ref that survives the proxy is specific to a failed error response.
+@Test func dockerBuildKitClearsSolveStateAfterNormalCompletion() async throws {
+    let runtime = FixtureRuntime()
+    let exports = BuildKitExports()
+    let images = BuildKitImages()
+    let solves = BuildKitSolveOrder()
+    let group = MultiThreadedEventLoopGroup(numberOfThreads: 1)
+    let streams = HTTPConnections(maxConnections: 16)
+    let native = try await BuildKitLink.make(on: group.next(), mode: .client, streams: streams)
+    let daemon = try await BuildKitLink.make(on: group.next(), mode: .server, streams: streams) { rpc in
+        try await rpc.executeThenClose { input, output in
+            for try await frame in input {
+                if buildKitEnd(frame) { break }
+            }
+            try await output.write(
+                .headers(.init(headers: HPACKHeaders([(":status", "200"), ("content-type", "application/grpc")]))))
+            try await buildKitStatus(output)
+            try await rpc.channel.closeFuture.get()
+        }
+    }
+    let client = try await BuildKitLink.make(on: group.next(), mode: .client, streams: streams)
+    let proxy = try await BuildKitLink.make(on: group.next(), mode: .server, streams: streams) { rpc in
+        try await forwardBuildKitRPC(
+            rpc, to: native, exports: exports, images: images, runtime: runtime, solves: solves)
+    }
+    try await runBuildKitLinks(
+        [client, proxy, native, daemon], streams: streams,
+        operations: [
+            { try await relayBuildKitBytes(client.raw, proxy.raw) },
+            { try await relayBuildKitBytes(native.raw, daemon.raw) },
+            {
+                let rpc = try await client.open()
+                try await rpc.executeThenClose { input, output in
+                    try await output.write(buildKitHeaders(solvePath))
+                    try await output.write(buildKitData(BuildKitMessages.frame(dockerSolve()), end: true))
+                    for try await _ in input {}
+                    // The response has ended; the proxy tail must clear the
+                    // solve before its handler exits.
+                    try await eventually { await solves.running("build-ref") == false }
+                }
+            },
+        ])
+    #expect(await solves.running("build-ref") == false)
+    let start = ContinuousClock.now
+    await solves.awaitSolve("build-ref", grace: .seconds(5))
+    #expect(ContinuousClock.now - start < .seconds(2))
+    try await group.shutdownGracefully()
+}
+
+/// A client that disconnects after its Solve is registered must not leak the
+/// solve's active state. The proxy cannot write the error response to a closed
+/// stream, and that failed write must not skip the cleanup.
+@Test func dockerBuildKitClearsSolveStateWhenClientDisconnectsMidSolve() async throws {
+    let runtime = FixtureRuntime()
+    // Park the rewrite just after the solve registers, so the disconnect lands
+    // while the solve is still active.
+    await runtime.pauseImageListing()
+    let exports = BuildKitExports()
+    let images = BuildKitImages()
+    let solves = BuildKitSolveOrder()
+    let cancelled = Mutex(false)
+    let exited = Mutex(false)
+    let responseFailed = Mutex(false)
+    let group = MultiThreadedEventLoopGroup(numberOfThreads: 1)
+    let streams = HTTPConnections(maxConnections: 16)
+    let native = try await BuildKitLink.make(on: group.next(), mode: .client, streams: streams)
+    let daemon = try await BuildKitLink.make(on: group.next(), mode: .server, streams: streams)
+    let client = try await BuildKitLink.make(on: group.next(), mode: .client, streams: streams)
+    let proxy = try await BuildKitLink.make(on: group.next(), mode: .server, streams: streams) { rpc in
+        try await withTaskCancellationHandler {
+            defer { exited.withLock { $0 = true } }
+            do {
+                try await forwardBuildKitRPC(
+                    rpc, to: native, exports: exports, images: images, runtime: runtime, solves: solves)
+            } catch {
+                responseFailed.withLock { $0 = true }
+                throw error
+            }
+        } onCancel: {
+            cancelled.withLock { $0 = true }
+        }
+    }
+    let operation = Task {
+        try await runBuildKitLinks(
+            [client, proxy, native, daemon], streams: streams,
+            operations: [
+                { try await relayBuildKitBytes(client.raw, proxy.raw) },
+                { try await relayBuildKitBytes(native.raw, daemon.raw) },
+                {
+                    let rpc = try await client.open()
+                    try await rpc.executeThenClose { input, output in
+                        try await output.write(buildKitHeaders(solvePath))
+                        // push=true makes the exporter rewrite fail once the
+                        // parked image rewrite resumes.
+                        let message = dockerSolve(attributes: [("push", "true")])
+                        try await output.write(buildKitData(BuildKitMessages.frame(message), end: true))
+                        // Registration precedes the park; disconnect only then.
+                        try await eventually { await solves.running("build-ref") }
+                    }
+                    // Keep the fixture alive until the proxy handler has exited.
+                    try await eventually { exited.withLock { $0 } }
+                },
+            ])
+    }
+    do {
+        // The proxy's stream is closed before the parked rewrite resumes, so
+        // its error response cannot be written.
+        try await eventually { cancelled.withLock { $0 } }
+        await runtime.releaseImageListing()
+        try await operation.value
+        #expect(exited.withLock { $0 })
+        #expect(responseFailed.withLock { $0 }, "the closed stream must reject the proxy's error response")
+        #expect(await solves.running("build-ref") == false)
+        let released = Mutex(false)
+        let gate = Task {
+            await solves.awaitSolve("build-ref", grace: .seconds(5))
+            released.withLock { $0 = true }
+        }
+        try await eventually { released.withLock { $0 } }
+        gate.cancel()
+        await gate.value
+        try await group.shutdownGracefully()
+    } catch {
+        await runtime.releaseImageListing()
+        operation.cancel()
+        _ = try? await operation.value
+        try? await group.shutdownGracefully()
+        throw error
+    }
+}

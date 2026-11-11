@@ -25,6 +25,7 @@ func nativeDockerCLI() async throws {
     let volume = "dockair-volume-" + suffix
     let network = "dockair-net-" + suffix
     let tag = "dockair-swift-build:" + suffix
+    let alpine = "alpine@sha256:bfe7ceb9f09ec0566c48fb93356e45a47a00be5a1dd14fa5b909e7709c66b034"
     @Sendable func call(_ args: [String], code: Int32 = 0) async throws -> CommandResult {
         try FileHandle.standardError.write(contentsOf: Data("Checking docker \(args.joined(separator: " "))\n".utf8))
         let result = try await docker.run(args, timeout: .seconds(300))
@@ -58,16 +59,18 @@ func nativeDockerCLI() async throws {
         #expect(try await text(["info", "--format", "{{.Driver}}"]) == "apple-container")
         // A tag pull would move alpine:3.22 under concurrent native tests
         // whenever upstream republishes it; a digest pull exercises the same path.
-        _ = try await call(["pull", "alpine@sha256:bfe7ceb9f09ec0566c48fb93356e45a47a00be5a1dd14fa5b909e7709c66b034"])
+        // Inspect, run and build from that same reference: pulling a digest does
+        // not guarantee that the tag exists in a cold or independently used store.
+        _ = try await call(["pull", alpine])
         _ = try await call(["image", "ls"])
-        #expect(try await text(["image", "inspect", "alpine:3.22", "--format", "{{.Architecture}}"]) == "arm64")
+        #expect(try await text(["image", "inspect", alpine, "--format", "{{.Architecture}}"]) == "arm64")
         _ = try await call(["volume", "create", "--label", "purpose=dockair-test", volume])
         #expect(
             try await text(["volume", "ls", "--filter", "label=purpose=dockair-test", "--format", "{{.Name}}"])
                 .contains(volume))
         _ = try await call([
             "run", "-d", "--name", name, "--memory", "256m", "--cpus", "1", "--network", "none",
-            "--mount", "type=volume,source=\(volume),target=/data", "alpine:3.22", "sh", "-c",
+            "--mount", "type=volume,source=\(volume),target=/data", alpine, "sh", "-c",
             "echo dockair-ready; sleep 300",
         ])
         #expect(try await text(["inspect", name, "--format", "{{.State.Running}}"]) == "true")
@@ -81,7 +84,7 @@ func nativeDockerCLI() async throws {
         let reader = name + "-reader"
         _ = try await call([
             "run", "-d", "--name", reader, "--memory", "256m", "--cpus", "1", "--network", "none",
-            "--mount", "type=volume,source=\(volume),target=/data,readonly", "alpine:3.22", "sleep", "300",
+            "--mount", "type=volume,source=\(volume),target=/data,readonly", alpine, "sleep", "300",
         ])
         #expect(try await text(["exec", reader, "cat", "/data/proof.txt"]) == "shared-data")
         _ = try await call(["exec", reader, "sh", "-c", "echo forbidden > /data/proof.txt"], code: 1)
@@ -98,7 +101,7 @@ func nativeDockerCLI() async throws {
         let exitName = name + "-exit"
         _ = try await call([
             "run", "-d", "--name", exitName, "--memory", "256m", "--cpus", "1", "--network", "none",
-            "alpine:3.22", "sh", "-c", "sleep 1; exit 23",
+            alpine, "sh", "-c", "sleep 1; exit 23",
         ])
         #expect(try await text(["wait", exitName]) == "23")
         #expect(try await text(["inspect", exitName, "--format", "{{.State.ExitCode}}"]) == "23")
@@ -129,7 +132,7 @@ func nativeDockerCLI() async throws {
             let context = directory + "/build"
             try privateDirectory(context)
             try Data(
-                "FROM alpine:3.22\nRUN printf built > /proof.txt\nENTRYPOINT [\"cat\"]\nCMD [\"/proof.txt\"]\n".utf8
+                "FROM \(alpine)\nRUN printf built > /proof.txt\nENTRYPOINT [\"cat\"]\nCMD [\"/proof.txt\"]\n".utf8
             ).write(
                 to: URL(fileURLWithPath: context + "/Dockerfile"))
             let builderBefore = try await runtime.container("buildkit")

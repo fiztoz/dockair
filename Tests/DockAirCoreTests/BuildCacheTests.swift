@@ -37,6 +37,11 @@ private let cacheRecords: JSON = [
         ("filters=" + (try encoded(["until": ["24h"]])), ["--keep-duration", "86400s"]),
         ("filters=" + (try encoded(["unused-for": ["2h"]])), ["--keep-duration", "7200s"]),
         ("filters=" + (try encoded(["until": ["1900000000"]])), []),
+        ("filters=" + (try encoded(["until": []])), []),
+        ("filters=" + (try encoded(["unused-for": [:]])), []),
+        ("filters=" + (try encoded(["until": [], "unused-for": []])), []),
+        ("filters=" + (try encoded(["until": [], "unused-for": ["2h"]])), ["--keep-duration", "7200s"]),
+        ("filters=" + (try encoded(["until": ["2h"], "unused-for": []])), ["--keep-duration", "7200s"]),
         ("filters=" + (try encoded(["id": ["abc"]])), ["--filter", "id~=abc"]),
         (
             "filters=" + (try encoded(["inuse": ["true"], "type": ["regular"]])),
@@ -60,6 +65,27 @@ private let cacheRecords: JSON = [
         "filters=" + (try encoded(["id": "abc"])),
     ] {
         #expect(throws: APIError.self, "\(query)") { try buildCachePruneArguments(pruneRequest(query), now: now) }
+    }
+}
+
+/// A positive sub-second retention period must not turn into an unrestricted prune.
+@Test func buildCachePrunePreservesFractionalRetention() throws {
+    let cases: [(Double, String, [String])] = [
+        (1_800_000_000.5, "1800000000", ["--keep-duration", "0.500000000s"]),
+        (1_800_000_000.75, "1800000000.5", ["--keep-duration", "0.250000000s"]),
+        (1_800_000_000, "1799999999.5", ["--keep-duration", "0.500000000s"]),
+        (1_800_000_000.125, "24h", ["--keep-duration", "86400.125000000s"]),
+        (1_800_000_000, "1799999999.999999999", ["--keep-duration", "0.000000001s"]),
+        (1_800_000_000.5, "1800000000.5", []),
+        (1_800_000_000.5, "1800000000.75", []),
+    ]
+    for (reference, cutoff, expected) in cases {
+        for field in ["until", "unused-for"] {
+            let request = try pruneRequest("filters=" + encoded(.object([field: .strings([cutoff])])))
+            #expect(
+                try buildCachePruneArguments(request, now: Date(timeIntervalSince1970: reference)) == expected,
+                "\(field)=\(cutoff), now=\(reference)")
+        }
     }
 }
 

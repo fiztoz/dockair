@@ -101,12 +101,27 @@ func buildCachePruneArguments(_ request: Request, now: Date = Date()) throws -> 
     // Moby's BoolValue: absent, empty, 0, no, false and none are false.
     let all = request.value("all").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
     if !["", "0", "no", "false", "none"].contains(all) { arguments.append("--all") }
-    if filters["until"] != nil, filters["unused-for"] != nil {
+    let until = filters["until"].flatMap { $0.isEmpty ? nil : $0 }
+    let unusedFor = filters["unused-for"].flatMap { $0.isEmpty ? nil : $0 }
+    if until != nil, unusedFor != nil {
         throw invalid("conflicting filters: until and unused-for")
     }
-    if let cutoff = try pruneUntil(filters["until"] ?? filters["unused-for"], now: now) {
-        let keep = Int64(now.timeIntervalSince1970.rounded(.down)) - cutoff.seconds
-        if keep > 0 { arguments += ["--keep-duration", "\(keep)s"] }
+    if let cutoff = try pruneUntil(until ?? unusedFor, now: now) {
+        // Moby uses time.Since(cutoff), including timestamp fractions. Rounding
+        // both ends to seconds can drop a positive age guard entirely. Subtract
+        // whole seconds and nanos separately to retain even a 1 ns difference.
+        let reference = now.timeIntervalSince1970
+        let whole = Int64(floor(reference))
+        var seconds = whole - cutoff.seconds
+        var nanos = Int64((reference - Double(whole)) * 1_000_000_000) - Int64(cutoff.nanoseconds)
+        if nanos < 0 {
+            seconds -= 1
+            nanos += 1_000_000_000
+        }
+        if seconds > 0 || (seconds == 0 && nanos > 0) {
+            let fraction = nanos == 0 ? "" : "." + String(format: "%09lld", nanos)
+            arguments += ["--keep-duration", "\(seconds)\(fraction)s"]
+        }
     }
     let keepStorage = request.value("keep-storage")
     if !keepStorage.isEmpty {

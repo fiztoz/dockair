@@ -19,6 +19,7 @@ test:
 # --check is parse-only in Node, but can execute scripts in compatibility runtimes.
 # Refuse those runtimes before enumerating any repository entry points.
 check-syntax:
+	@for script in install.sh scripts/*.sh; do /bin/bash -n "$$script" || exit; done
 	"$(NODE)" -e 'if (process.versions.bun || process.release.name !== "node" || process.versions.node.split(".")[0] !== "26") { console.error("Syntax checks require Node.js 26"); process.exit(1); }'
 	git ls-files -z -- '*.js' '*.mjs' '*.cjs' | xargs -0 -n1 "$(NODE)" --check
 

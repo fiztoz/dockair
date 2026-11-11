@@ -363,7 +363,12 @@ func forwardBuildKitRPC(
                 }
             }
         } catch {
-            if !solveRef.isEmpty, let solves { await solves.forwarded(solveRef) }
+            if !solveRef.isEmpty, let solves {
+                await solves.forwarded(solveRef)
+                // The error response below can fail to a disconnected client,
+                // so the solve must end before the writes are attempted.
+                await solves.completed(solveRef)
+            }
             await exports?.finish(exportSession)
             await images?.finish(imageSession)
             if !responseStarted.withLock({ $0 }) {

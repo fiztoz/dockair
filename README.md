@@ -4,7 +4,13 @@ A working Docker Engine API gateway for **Apple Container 1.7.x** on Apple Silic
 
 This repository started as [research](docs/README.md). Version **0.21.0** targets Apple Container **1.7.x** only (Swift packages pinned to apple/container 1.7.1 and apple/containerization 0.54.0) and rejects 1.6.x; since 0.20.0 it adds `docker system df`, `docker image save` and `history`, container sizes, and every Docker Engine 26.1 `docker ps` filter with recency and limits. DockAir 0.20.0 remains the Apple Container 1.6.x release, and 0.19.0 the 1.3.x release. Compose container recreation and Docker-driver builds from local native images, including the Dev Containers CLI UID-derived image workflow, remain available. Dev Containers Dockerfile builds, local and selected registry Features, two official templates and a manual VS Code forwarding probe have repeatable native scenarios. Journaled Linux ext4 volumes let PostgreSQL/Redis Testcontainers modules use their default data paths. Buildx's Docker driver, Ryuk cleanup, automatic ports, multiple networks with scoped DNS, supervision and terminal recovery remain available. The research's full Docker/Compose/Buildx parity, GPU proxy, guest filesystem agent and memory ballooning remain roadmap items. The [compatibility contract](docs/COMPATIBILITY.md) is the source of truth for shipped behavior.
 
-## Quick start
+## Install for everyday use
+
+From this checkout, run `./install.sh` to check prerequisites and install `dockair` at `~/.local/bin/dockair`. In a terminal it offers native macOS Yes/No dialogs (terminal fallback) for prerequisite remedies, PATH setup, starting services and selecting a Docker context. Each optional action defaults to **No** and needs separate approval. Use `--interactive` to explicitly request dialogs, `--terminal` for terminal prompts, `--check` for read-only readiness, or `--non-interactive` for installation without optional changes. It supports safe upgrades, `--binary PATH` for a prebuilt executable without Xcode, `--prefix PATH`, and `--uninstall` without deleting runtime data. It never invokes `sudo` or silently changes your Docker setup.
+
+See [installation, startup and troubleshooting](docs/INSTALLATION.md). This is a **local per-user CLI installer**, not yet a signed/notarized public `.pkg`; Apple Container and Docker CLI remain separate prerequisites: setup can open Apple's official download page and optionally install the Docker CLI using an already-installed Homebrew, but does not bootstrap Homebrew or install Apple's runtime for you.
+
+## Quick start (without installing)
 
 Requirements: macOS 26+, Apple Silicon, Xcode with Swift 6.2 or newer, Docker CLI, and the signed [Apple Container 1.7.x release](https://github.com/apple/container/releases/tag/1.7.1). Docker Desktop is not required.
 

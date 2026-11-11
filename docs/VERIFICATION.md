@@ -1,5 +1,60 @@
 # Swift verification record
 
+## Guided installer prerequisites and explicit consent
+
+The local installer now reports host/toolchain/runtime/Docker readiness and offers optional repairs/setup behind individual Yes/No confirmations. This extends the initial installer below: optional service, profile and Docker-context changes are now supported **only after consent**, while `--non-interactive`, `--check` and uninstall retain their no-optional-changes contract.
+
+**Entry points and behavior:** `install.sh` sources `scripts/install-setup.sh`. Default mode prompts only on a terminal outside CI; it prefers native macOS dialogs when available, except over SSH where it uses the controlling terminal. `--interactive` explicitly permits native dialogs without a terminal, `--terminal` forces terminal questions, and `--non-interactive` declines every optional action. `--check` performs read-only prerequisite checks and exits before any prompt, build, prefix or lock write. Native defaults/cancel are No, dialogs expire after 120 seconds, and cancellation/errors/timeouts never authorize actions or trigger another prompt. AppleScript is static, with dialog text passed as arguments rather than interpolated code.
+
+**Prerequisites/actions:** detects actual Swift compiler 6.2+ for source builds (not the preceding swift-driver version), compatible Apple CLI and running server versions (1.7.x), service readiness, and usable Docker CLI. Missing runtime/Xcode can open official pages after approval; setup does not install those packages. Missing Docker CLI can run `brew install docker` only after approval and only with existing Homebrew. Runtime startup is separately approved and disables kernel installation. Source builds still require their toolchain; declining runtime/Docker fixes permits installing the binary with an incomplete-setup warning.
+
+**Post-install safeguards:** independently approved PATH edits keep unique private backups, preserve profile bytes, refuse symlinks/foreign ownership/conflicting markers, and do not duplicate an identical block. Gateway startup uses explicit default data/socket/runtime paths and clears ambient DockAir overrides, including the guest init image. Context selection uses the explicitly selected Docker config directory with ambient endpoint/TLS/API overrides cleared; it never repoints a mismatched existing context. No foreign endpoint/credential values are printed. A consent prompt warns when selecting a context before its gateway is ready. No automatic stop/restart/login item is added.
+
+**Review corrections:** fixed Swift-driver/compiler version confusion, running-server version validation, backup-name collisions, false success for conflicting PATH blocks, and shell `set -e` aborts on idempotent/refused PATH edits. Helper test drivers now use `set -eu`, matching the real installer. Tests cover default-No, cancellation, native failure, timeout refusal in the static script, SSH terminal fallback, headless/CI behavior, prompt argument injection, rechecks after approved actions, profile safety, existing contexts, ambient environment overrides, and root-installer integration.
+
+**Verification:**
+- `make check`: 107 JavaScript tests passed (68 installer/setup plus 39 existing), Bash syntax checks and strict Swift formatting passed, 370 declared Swift tests (332 passed, 38 opt-in skips), 6.160 s for Swift.
+- Real `./install.sh --check`: host macOS 27.0.1 arm64, Swift 6.4.2, Apple Container 1.7.1, Docker CLI all Ready. Prebuilt `--check --binary ./bin/dockair` also passed without probing Swift.
+- The actual static dialog AppleScript compiled successfully with `/usr/bin/osacompile`; no dialog was displayed or clicked on the real desktop.
+- Real macOS prebuilt `--non-interactive` install, execution from `/`, upgrade, and uninstall succeeded under a temporary prefix containing spaces. The temporary HOME remained empty and installed payload/link were removed.
+- Approved GUI/package/service/profile/context actions were tested with isolated mocks and terminal fixtures, not performed on the user's real account. No actual Homebrew install, profile/context change, global-prefix install, service startup, publication or new native matrix was performed during this increment.
+
+## Service recovery and per-user installer (2026-11-11)
+
+**Service cause and repair:** `container system status` reported `apiserver is not running and not registered with launchd`, explaining the preceding XPC `Connection invalid` errors. The runtime was installed but its services were not loaded. Why they had stopped was not established. `container system start --disable-kernel-install --timeout 30` restored Apple Container 1.7.1 without downloading a kernel, reinstalling, resetting or deleting state. `bin/dockair doctor` then passed with `Runtime: ready (1.7.1, direct XPC)`. Host: macOS 27.0.1 arm64; Docker CLI 29.9.3. Apple's API service remains running; the pre-existing builder remains stopped. The shared DockAir gateway was not started or reconfigured.
+
+**Native follow-through:** `make test-native FILTER=nativeDockerCLI` passed in 10.689 s. The revised digest-based image inspection and run path, lifecycle, exec stdout/stderr/exit code, shared volume and read-only mount, network CRUD, wait/exit inspection, and published HTTP port all ran against Apple's real runtime through a temporary gateway. Builds were not enabled. Before/after exact identities matched for containers (1, the stopped builder), volumes (0), networks (1), and image references (28). No existing resources were removed and no test resources remained. This supersedes the earlier service-unavailable boundary for the exercised native CLI path only; fractional build-cache pruning and the complete native matrix were not rerun.
+
+**Installer:** added executable `install.sh`, installing a command at `PREFIX/bin/dockair` (default `~/.local`). Source installs invoke the existing release build; `--binary` skips the build/Xcode dependency. Content-addressed payloads are staged and hash-verified before an atomic current-symlink switch. Receipts constrain cleanup to recorded versions, whose marker, payload hash and lack of symlink traversal are revalidated. Uninstall preserves runtime data, Docker configuration, unknown files and abandoned staging directories. No `sudo`, native service changes, shell-profile edits, Docker-context changes or automatic dependency installation. Source builds can fetch missing SwiftPM dependencies.
+
+**Installer review findings addressed:** rejected the initial broad hash-directory cleanup because symlinked directories could redirect deletion; replaced it with receipt-recorded, content-verified cleanup. Added failing-then-passing regressions for malformed receipts/markers (including unterminated trailing text), interruption before receipt creation, foreign staging-name contents, option-like paths and shell quoting. Abandoned staging files are never deleted based on names alone. Initial/upgrade failures and foreign executable/symlink refusal have isolated coverage. A fixed restrictive umask prevents permissive caller umasks from creating world-writable install files.
+
+**Verification:**
+- 27 new installer tests plus 39 existing JavaScript tests: 66 passed. The Makefile now checks Bash syntax for the installer and shell scripts as part of `make check`.
+- Real macOS `/bin/bash` and actual release binary, temporary prefix containing spaces: install, idempotent upgrade, `dockair version` from `/`, and uninstall all passed; the command and owned payload were removed.
+- Real default source-build install into a second temporary prefix, version invocation from `/`, and uninstall all passed.
+- Final `make check`: 66 JavaScript tests, strict formatting, 370 declared Swift tests (332 passed, 38 native opt-in skips), 5.859 s for Swift.
+- No installation into the user's real PATH prefix, shell modification, Docker-context selection, root operation or publication was performed. Public distribution still needs signed/notarized artifacts and clean-machine release verification; the local installer is not a `.pkg` or an automatic-login service installer. See [INSTALLATION.md](INSTALLATION.md).
+
+## Review follow-up: cache retention and disconnected Solve cleanup (2026-11-11)
+
+**Summary:** reviewed the build-cache increment (`3f65fed`) and the preceding native-reliability changes. Two production bugs reproduced in isolated tests: fractional cache retention was lost, and a failed error-response write could leak a Solve's active state. Both are fixed without broadening runtime ownership or hiding builder failures.
+
+**Cache retention:** `buildCachePruneArguments` rounded the reference time down and ignored the cutoff's nanoseconds. At `now=1800000000.5`, `until=1800000000` emitted no `--keep-duration`, removing the intended half-second age restriction. It now subtracts seconds and nanoseconds separately and sends a fractional Go duration when needed. Empty `until`/`unused-for` sets are ignored, including when the other alias has a value, matching Moby 26.1's `toBuildkitPruneInfo`. Nonempty conflicting aliases still fail. Existing integer-second behavior and future-cutoff behavior remain unchanged.
+
+**Solve cleanup:** `forwardBuildKitRPC` registered the Solve, then attempted gRPC error writes before its final `completed` call. A disconnected stream rejects those writes, bypassing completion and leaving `BuildKitSolveOrder.running(ref)` true. The catch now releases the forwarding gate and marks the Solve complete before any response write. The regression parks the rewrite, disconnects the client, and asserts that the proxy's error response failed, its handler exited, the active ref was removed, and the gate was released. A normal-completion control distinguishes this failure from general Solve cleanup.
+
+**Why coverage missed these paths:** the prior cache translation tests fixed `now` at an integer second and did not cover fractional timestamps or empty age-filter sets. Prior ordering/retry tests used clients that consumed responses; they did not assert cleanup after the error writer itself threw.
+
+**Other review corrections:** the native Docker CLI test now inspects, runs and optionally builds from the same Alpine digest it pulls, rather than assuming `alpine:3.22` already exists. Removed the obsolete compatibility sentence claiming build-cache reporting/prune were unimplemented. Builder exec failures still return errors rather than misleading empty-cache reports. Possible image tag/push lookup races were source-review leads only, not reproduced or changed here.
+
+**Verification ledger:**
+- Before the cache fix, `make test FILTER=buildCachePrune` failed: 10 fractional-retention assertions plus the empty-set validation error. Equal/future cutoffs remained passing controls. After the fix both tests passed; coverage includes explicit fractional timestamps, fractional reference times with a duration input, both age aliases, and a 1 ns positive interval.
+- Before the Solve fix, the disconnect test failed its `running(ref) == false` assertion while normal completion passed. After the fix both passed. With the additional failed-response assertion, five repeated focused runs passed (2 tests per run).
+- Final `make check`: 39 JavaScript tests passed, strict formatting passed, 370 declared Swift tests (332 passed, 38 opt-in skips), 5.916 s for Swift. An initial gate caught one overlong Swift line; it was corrected before the passing runs.
+- `make build`: release build passed (96.00 s).
+- **Native boundary:** installed Apple Container 1.7.1 and Docker CLI 29.9.3; read-only container/image/volume/network queries all failed with XPC `Connection invalid` because the service was stopped. No service was started and no native resources or shared cache were modified. Native CLI digest isolation, fractional `buildctl --keep-duration` parsing, and the complete native matrix were not rerun; the native evidence in the earlier sections remains historical, not validation of this patch.
+
 ## Build cache in system df and build-cache prune (2026-11-08)
 
 **Implemented:**
