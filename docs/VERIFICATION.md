@@ -1,5 +1,18 @@
 # Swift verification record
 
+## Native networking startup investigation after c14755e
+
+The previous concurrency boundary is now reproduced without Compose Watch or a DockAir gateway. See [the networking investigation and upstream-report draft](NETWORK_STARTUP.md).
+
+- A new opt-in `nativeConcurrentNetworkStartupIsolation` control separates app-first readiness from overlapping app/client startup. Serial mode passed, including resolver restart, each peer deletion and final inventory comparison (final guarded run: **8.039 s**).
+- Overlap mode reproduced DNS/ARP failure, recovery after resolver restart, and host HTTP loss immediately after deleting the resolver while guest HTTP remained healthy. The shorter recorded run failed in **12.755 s** without long lookup retries.
+- A separate native-CLI-only control used Apple's `container` executable for **every VM and network operation**. Its serial run passed; **both overlapping runs reproduced the same failure sequence**. DockAir participated only in read-only SDK inventory bookends, not in the data path or lifecycle operations.
+- Every native-only run, including both failures, passed the postflight inventory guard: **1 stopped container, 1 network, 0 native volumes, 30 exact image-reference/digest pairs** preserved. No runtime service/configuration change, image pull/prune, or shared-builder start was used.
+- Offline gate after adding the opt-in reproducer: **160 JavaScript tests passed; 360 Swift tests passed / 48 opt-in skips (408 declared)**. Formatting/syntax passed. Log: `.build/temp/network-startup-offline-check.log`.
+
+The exact mechanism inside the native stack or host environment remains unestablished. No speculative production fix or global startup lock was added. A [verified standalone native-CLI follow-up](https://github.com/apple/container/issues/2051#issuecomment-6813681000) was posted on existing issue #2051 without project branding; proposed upstream PR #2357 has not been tested here. The public script passed app-first, reproduced resolver-first, then passed app-first again without service restarts (7.673 / 11.608 / 7.676 s), preserving its CLI-visible inventory. The ordering comparison also changes when the peer network is created, so it does not establish concurrency as the sole cause. Earlier references to an independent-client boundary must not be read as a proven client-count cause: startup ordering was also different in the earlier passing control.
+
+
 ## Phase 2 single-gateway developer baseline
 
 **Result:** `make test-phase2` passed all **13 named native cases**, plus its SDK preflight and postflight. This is the bounded [Phase 2 contract](PHASE2.md), not full native-matrix or cross-client concurrency certification. Retained local evidence: `.build/temp/phase2-profile-final.log`.

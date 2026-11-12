@@ -2,11 +2,13 @@
 
 > **Known limitation — not native concurrency certification:** running the
 > independently managed native DNS resolver test and Compose Watch at the same
-> time reliably fails both. Initial DNS lookups time out; Watch's host HTTP
-> request times out even while guest HTTP is healthy and `eth0` is up. This
-> reproduces with vminit 0.52.1 and 0.54.0. Each test passes alone. A separate
-> same-gateway control covering two other network lifecycles passes. The root
-> cause is unestablished; serialization is a baseline constraint, not a fix.
+> time reliably fails both. A [smaller reproduction](NETWORK_STARTUP.md) now
+> reproduces the DNS/ARP failure and later host HTTP loss using **only Apple's
+> CLI for VM/network operations**, with no DockAir gateway or Watch. Overlapping
+> startup fails; the same lifecycle with the app HTTP-ready first passes. The
+> earlier same-gateway control was also sequential, so client count alone was
+> not established as the cause. The exact native-stack mechanism remains
+> unknown; sequential execution is a baseline constraint, not a fix.
 > This profile does **not** certify multiclient shared-runtime concurrency or
 > stress behavior.
 

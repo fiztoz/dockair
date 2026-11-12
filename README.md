@@ -8,7 +8,7 @@ This repository started as [research](docs/README.md). Version **0.21.0** target
 
 `make test-phase2` verifies the [named day-to-day workflows](docs/PHASE2.md): Compose health/DNS/multiple networks, non-root Compose Watch and guest notifications, recovery, persistent ext4 data, and archive ownership. The cached-image-only profile runs 13 native cases sequentially and checks the complete SDK resource inventory before and after, including infrastructure images hidden by Apple's CLI.
 
-**Known boundary:** concurrent independent clients mutating Apple's shared runtime can still disrupt DNS and published HTTP in the reproduced test pair. The same-gateway network-lifecycle control passes; the cross-client cause remains unresolved. This is not full native-matrix, stress, or arbitrary-stack certification. No custom FSEvents bridge or memory-ballooning claim is implied.
+**Known boundary:** overlapping native VM startup across networks can disrupt DNS and later published HTTP, now [reproduced using Apple's CLI without a DockAir gateway](docs/NETWORK_STARTUP.md). The app-first sequential control passes; the precise native-stack cause remains unresolved. This is not full native-matrix, stress, or arbitrary-stack certification. No custom FSEvents bridge or memory-ballooning claim is implied.
 
 ## Install for everyday use
 
