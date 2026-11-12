@@ -72,7 +72,15 @@ The [Compose development example](../examples/compose-development/README.md) exe
 
 ## Outside this matrix
 
-Dynamic network connect/disconnect, gateway priorities, `docker update`, `compose watch`, Swarm deployment options and arbitrary existing Compose stacks are not supported by this matrix. Additional Buildx operations have their own [build matrix](BUILDKIT.md). The Opossum example is a separate native integration.
+Dynamic network connect/disconnect, gateway priorities, Swarm deployment options and arbitrary existing Compose stacks remain outside this matrix. `docker update` has the bounded contract described in [compatibility](COMPATIBILITY.md). Additional Buildx operations have their own [build matrix](BUILDKIT.md). The Opossum example is a separate native integration.
+
+## Compose Watch and the Phase 2 baseline
+
+The [build-free Watch example](../examples/compose-watch/README.md) is now a verified workflow: initial sync, edits, create/delete/rename, atomic editor saves, ignored paths, nested transfers, and `sync+restart` while running as `1000:1000`. A flat Linux inotify watcher updates an in-memory content snapshot; HTTP requests do not reread host files. Nested transfers are checked through guest reads, not claimed as recursive inotify coverage. The same Watch process also survives private gateway replacement and delivers subsequent edits.
+
+Compose 5.7.0 sends archive uploads with `copyUIDGID=true`; DockAir now supports that path with sanitized numeric owner metadata. Existing destination parents keep their metadata. Implicit new parents can be root-owned, so the example creates its initial writable nested target as the service user. This does not add a host FSEvents/vsock agent or certify every framework's watcher.
+
+Run `make test-phase2` for the [sequential single-gateway acceptance profile](PHASE2.md), or `DOCKAIR_TEST_COMPOSE_WATCH=1 make test-native FILTER=nativeComposeWatch` for just Watch. The profile requires cached images and an already-running runtime; it does not start the shared builder or run pruning. Concurrent independent native clients remain a documented failing boundary, not a fixed concurrency guarantee.
 
 The 0.6.2 verification also exercises this matrix alongside the optional four-gateway stress workload, retaining the examples' original health settings. Exec startup now has a separate budget, and the terminal harness retries notifications during Docker's initial resize. See the [timing verification record](VERIFICATION.md#062-health-timeouts-and-terminal-timing).
 

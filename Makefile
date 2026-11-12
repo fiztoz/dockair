@@ -1,4 +1,4 @@
-.PHONY: build test check-syntax test-scripts test-native check format clean
+.PHONY: build test check-syntax test-scripts test-native test-phase2 check format clean
 
 # Full Xcode includes Swift Testing; do not change the user's global xcode-select.
 DEVELOPER_DIR ?= $(shell if test -d /Applications/Xcode.app/Contents/Developer; then echo /Applications/Xcode.app/Contents/Developer; else xcode-select -p; fi)
@@ -29,6 +29,11 @@ test-scripts: check-syntax
 
 test-native:
 	FILTER="$(FILTER)" ./scripts/verify-native.sh
+
+# Named Phase 2 native cases, one sequential pass each; needs a started service
+# and cached images. The script owns its private profile root and cleans only that.
+test-phase2:
+	./scripts/verify-phase2.sh
 
 check: test-scripts
 	$(SWIFT) format lint --strict --recursive Sources Tests Package.swift

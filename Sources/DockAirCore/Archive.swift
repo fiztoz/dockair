@@ -27,7 +27,7 @@ extension Gateway {
         let allowed: Set<String> = request.method == "PUT" ? ["path", "noOverwriteDirNonDir", "copyUIDGID"] : ["path"]
         for key in request.query.keys where !allowed.contains(key) { throw unsupported("archive option \(key)") }
         let path = try containerArchivePath(request.value("path"))
-        if try archiveFlag(request, "copyUIDGID") { throw unsupported("archive UID/GID preservation") }
+        let copyOwnership = try archiveFlag(request, "copyUIDGID")
         _ = try archiveFlag(request, "noOverwriteDirNonDir")
         let (record, native) = try await lookup(ref)
         guard let native else { throw missing("native container", ref) }
@@ -54,10 +54,16 @@ extension Gateway {
                 : nil
             let result: Result<Response, any Error>
             do {
+                // Resolve in the workload root, never in the gateway or helper
+                // account database, and before anything reaches the guest tar.
+                let ownership = try await archiveOwnershipPlan(
+                    copyOwnership: copyOwnership, method: request.method, record: record, runtime: runtime,
+                    name: session?.containerName ?? record.runtimeName, root: session?.root ?? "")
                 result = .success(
                     try await transferArchive(
                         request, path: path, runtime: runtime, name: session?.containerName ?? record.runtimeName,
-                        root: session?.root ?? "", directory: directory, stoppedRecord: stopped ? record : nil))
+                        root: session?.root ?? "", directory: directory, stoppedRecord: stopped ? record : nil,
+                        ownership: ownership))
             } catch { result = .failure(error) }
             if let session {
                 // Cancellation cannot bypass helper shutdown or release the
@@ -76,7 +82,7 @@ extension Gateway {
 
 private func transferArchive(
     _ request: Request, path: String, runtime: any ContainerRuntime, name: String, root: String,
-    directory: String, stoppedRecord: ContainerRecord?
+    directory: String, stoppedRecord: ContainerRecord?, ownership: ArchiveOwnership? = nil
 ) async throws -> Response {
     let guestPath = root + (path == "/" && !root.isEmpty ? "/." : path)
     let data = try await archiveCommand(
@@ -108,14 +114,17 @@ private func transferArchive(
     let context = workspace.directory + "/contents"
     try privateDirectory(context)
     let extraction = Task.detached {
-        try extractBuild(request.body, to: context, preserveMetadata: true)
-        return try archiveManifest(context)
+        let staged = try extractBuild(
+            request.body, to: context, preserveMetadata: true, collectOwnership: ownership != nil)
+        return (try archiveManifest(context, omitting: staged.impliedDirectories), staged)
     }
-    let manifest = try await withTaskCancellationHandler {
+    let extracted = try await withTaskCancellationHandler {
         try await extraction.value
     } onCancel: {
         extraction.cancel()
     }
+    let manifest = extracted.0
+    let staged = extracted.1
     if let record = stoppedRecord {
         for relative in manifest.paths.split(separator: 0) {
             let entry = String(decoding: relative, as: UTF8.self)
@@ -127,11 +136,25 @@ private func transferArchive(
     let pathsPath = workspace.directory + "/paths"
     try manifest.paths.write(to: URL(fileURLWithPath: pathsPath))
     // Repack validated files so unknown PAX metadata never reaches a guest tar implementation.
+    // With copyUIDGID the repack is an intermediate: its host ownership fields are
+    // rewritten from the client archive or the resolved container account below.
+    let repacked = workspace.directory + (ownership == nil ? "/payload.tar" : "/repacked.tar")
     _ = try await ProcessRunner(binary: "/usr/bin/tar").checked(
         [
             "--format=pax", "--no-xattrs", "--no-acls", "--no-fflags", "--no-mac-metadata",
-            "-cf", archive, "-C", context, "--no-recursion", "--null", "-T", pathsPath,
+            "-cf", repacked, "-C", context, "--no-recursion", "--null", "-T", pathsPath,
         ], timeout: .seconds(300))
+    if let ownership {
+        let owners = staged.owners
+        let rewrite = Task.detached {
+            try rewriteArchiveOwnership(from: repacked, to: archive, ownership: ownership, owners: owners)
+        }
+        try await withTaskCancellationHandler {
+            try await rewrite.value
+        } onCancel: {
+            rewrite.cancel()
+        }
+    }
     let size = try FileManager.default.attributesOfItem(atPath: archive)[.size] as? NSNumber
     guard let size, size.intValue <= maxBuildBytes else { throw APIError(413, "archive exceeds 512 MiB") }
     let preflight = try FileHandle(forReadingFrom: URL(fileURLWithPath: manifestPath))
@@ -142,7 +165,8 @@ private func transferArchive(
     let input = try FileHandle(forReadingFrom: URL(fileURLWithPath: archive))
     defer { try? input.close() }
     _ = try await archiveCommand(
-        runtime, name: name, script: archiveImportScript, operation: "import", arguments: [guestPath], stdin: input)
+        runtime, name: name, script: ownership == nil ? archiveImportScript : archiveOwnershipImportScript,
+        operation: "import", arguments: [guestPath], stdin: input)
     withExtendedLifetime(workspace) {}
     return Response(200)
 }
@@ -151,6 +175,30 @@ func archiveFlag(_ request: Request, _ key: String) throws -> Bool {
     let value = request.value(key).lowercased()
     guard ["", "0", "1", "false", "true"].contains(value) else { throw invalid("invalid archive boolean \(key)") }
     return value == "1" || value == "true"
+}
+
+/// Resolves `copyUIDGID` against the workload's own account database.
+///
+/// A running container exposes its root at `/`; a stopped container is served by
+/// a helper that mounts the target disk under `root`. Both cases read the same
+/// `etc/passwd` and `etc/group` files, never the host's.
+func archiveOwnershipPlan(
+    copyOwnership: Bool, method: String, record: ContainerRecord, runtime: any ContainerRuntime,
+    name: String, root: String
+) async throws -> ArchiveOwnership? {
+    guard copyOwnership, method == "PUT" else { return nil }
+    let user = record.config["User"].string
+    guard !user.isEmpty else { return .perEntry }
+    guard user.utf8.count <= 256 else { throw invalid("invalid container user for archive ownership") }
+    let directory = root.isEmpty ? "/" : root
+    guard directory.hasPrefix("/") else { throw conflict("archive target root is not absolute") }
+    let data = try await archiveCommand(
+        runtime, name: name, script: archiveIdentitiesScript, operation: "identities", arguments: [directory])
+    let parts = data.split(separator: 0, omittingEmptySubsequences: false)
+    guard parts.count == 2 else { throw APIError(502, "invalid guest archive identity response") }
+    let identities = ArchiveIdentityTable(
+        passwd: String(decoding: parts[0], as: UTF8.self), group: String(decoding: parts[1], as: UTF8.self))
+    return .fixed(try identities.owner(for: user))
 }
 
 func containerArchivePath(_ path: String) throws -> String {
@@ -224,6 +272,7 @@ func archiveCommand(
         case 44: throw missing("container path", arguments.first ?? "")
         case 45: throw unsupported("archive symlinks and special files")
         case 46: throw unsupported("archive transfer requires /bin/sh and GNU/BusyBox stat, find and tar in the image")
+        case 47: throw APIError(500, "container account database could not be read; archive ownership was not applied")
         default: throw APIError(500, "guest archive \(operation) failed (\(code)): \(message)")
         }
     }
@@ -316,7 +365,55 @@ let archiveImportScript = #"""
     exec tar -xpf - --no-same-owner
     """#
 
-func archiveManifest(_ directory: String) throws -> (checks: Data, paths: Data) {
+/// `copyUIDGID`: every header carries a numeric owner and no account names, so
+/// running as root makes tar restore exactly those IDs (Moby's `--same-owner`).
+let archiveOwnershipImportScript = #"""
+    cd "$1" || exit 1
+    exec tar -xpf -
+    """#
+
+/// Reads the target root's own account database. The helper mounts a stopped
+/// container's disk under `$1`, so the same script serves both states.
+///
+/// Exit 45 refuses any symlink on the way to `passwd`/`group`, including the
+/// target root and its `etc`: a stopped target must never resolve its accounts
+/// through a link that falls back into the helper image. Exit 47 reports a
+/// database that exists but cannot be read, which is different from an absent
+/// one: without an account database a numeric `Config.User` still resolves
+/// (Moby allows that), but a broken one must fail before any import.
+let archiveIdentitiesScript = #"""
+    command -v cat >/dev/null || exit 46
+    root=$1
+    [ -n "$root" ] || root=/
+    case $root in /*) ;; *) exit 1 ;; esac
+    # An empty prefix means the root itself, so "$path/etc" stays absolute.
+    path=${root%/}
+    [ ! -L "${path:-/}" ] || exit 45
+    [ -d "${path:-/}" ] || exit 47
+    etc=$path/etc
+    [ ! -L "$etc" ] || exit 45
+    [ ! -e "$etc" ] || [ -d "$etc" ] || exit 47
+    for name in passwd group; do
+        file=$etc/$name
+        [ ! -L "$file" ] || exit 45
+        [ ! -e "$file" ] || [ -f "$file" ] || exit 45
+    done
+    for name in passwd group; do
+        file=$etc/$name
+        [ "$name" = passwd ] || printf '\0'
+        if [ -e "$file" ]; then
+            cat -- "$file" || exit 47
+        fi
+    done
+    """#
+
+/// Emits the staged paths the guest must extract. Directories the host staging
+/// invented are omitted: they carry no client metadata, and a header for one
+/// would rewrite an existing destination parent. A missing parent is created by
+/// the guest tar, matching Moby's `createImpliedDirectories`.
+func archiveManifest(_ directory: String, omitting implied: Set<String> = []) throws
+    -> (checks: Data, paths: Data)
+{
     guard let entries = FileManager.default.enumerator(atPath: directory) else { throw invalid("cannot read archive") }
     var manifest = Data()
     var paths = Data()
@@ -332,6 +429,8 @@ func archiveManifest(_ directory: String) throws -> (checks: Data, paths: Data) 
         guard access(directory + "/" + path, type == S_IFDIR ? R_OK | X_OK : R_OK) == 0 else {
             throw unsupported("archive permissions that prevent the gateway user from reading staged files")
         }
+        // Descendants still ship; only the invented directory itself is skipped.
+        if type == S_IFDIR, implied.contains(path) { continue }
         manifest.append(Data(((type == S_IFDIR ? "d:" : "f:") + "./" + path + "\n").utf8))
         paths.append(Data(("./" + path + "\0").utf8))
     }

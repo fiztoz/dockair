@@ -1,0 +1,54 @@
+# Build-free Compose Watch fixture.
+#
+# The image is an already cached public base image: nothing here builds, pulls,
+# or touches a shared builder. The application itself is a read-only bind mount
+# that sits outside every watched path; watched content and configuration only
+# reach the guest filesystem through Compose Watch sync.
+#
+# The service deliberately runs as the unprivileged user 1000:1000 and keeps its
+# watched targets under /tmp, which that user may create. Sync therefore has to
+# place files in a directory an ordinary user owns, instead of relying on a root
+# writable path such as /app or /config.
+#
+# `network_mode: bridge` avoids a project network and its DNS helper, and
+# `ports` publishes on host loopback with an automatically allocated port.
+services:
+  app:
+    image: python:3.12-alpine
+    pull_policy: never
+    network_mode: bridge
+    cpus: 1
+    mem_limit: 256m
+    user: "1000:1000"
+    working_dir: /tmp
+    # Initial sync sends files, not parent-directory headers. Prepare the
+    # initial directory skeleton as the service user so later deletes/renames
+    # remain writable; real Dockerfile apps should COPY --chown their source.
+    command: ["sh", "-c", "mkdir -p /tmp/app/nested /tmp/config && exec python3 /bootstrap/app.py"]
+    environment:
+      WATCH_CONTENT_ROOT: /tmp/app
+      WATCH_CONFIG_PATH: /tmp/config/config.json
+      WATCH_PORT: "8090"
+    volumes:
+      - ./bootstrap:/bootstrap:ro
+    ports:
+      - "127.0.0.1::8090"
+    healthcheck:
+      test: [CMD, python3, -c, "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8090/health', timeout=2)"]
+      interval: 1s
+      timeout: 3s
+      retries: 20
+    develop:
+      watch:
+        - action: sync
+          path: ./watch/content
+          target: /tmp/app
+          initial_sync: true
+          ignore:
+            - "*.ignored"
+        - action: sync+restart
+          path: ./watch/config
+          target: /tmp/config
+          initial_sync: true
+          ignore:
+            - "*.ignored"

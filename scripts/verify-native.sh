@@ -22,4 +22,11 @@ if [[ "${DOCKAIR_TEST_STRESS:-}" == "1" && -z "${FILTER:-}" ]]; then
   xcrun swift test -j "${JOBS:-8}" --filter nativeConcurrentShortRuns || status=$?
   exit "$status"
 fi
-exec xcrun swift test -j "${JOBS:-8}" --filter "${FILTER:-native}"
+# One optional argument for the phase 2 profile only: when the caller asks for a
+# report base, ask Swift for the machine-readable result of this selection. The
+# default selection is unchanged and writes no report.
+test_args=(swift test -j "${JOBS:-8}" --filter "${FILTER:-native}")
+if [[ -n "${DOCKAIR_PHASE2_XUNIT:-}" ]]; then
+  test_args+=(--xunit-output "$DOCKAIR_PHASE2_XUNIT")
+fi
+exec xcrun "${test_args[@]}"

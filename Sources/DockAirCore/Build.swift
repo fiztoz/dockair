@@ -54,7 +54,7 @@ extension Gateway {
         try privateDirectory(directory)
         do {
             let body = request.body
-            try await Task.detached { try extractBuild(body, to: directory) }.value
+            try await Task.detached { _ = try extractBuild(body, to: directory) }.value
             let file = directory + "/" + clean
             var info = stat()
             guard lstat(file, &info) == 0, info.st_mode & S_IFMT == S_IFREG else {
@@ -140,16 +140,43 @@ func archivePath(_ name: String) throws -> String {
 }
 
 /// A bounded tar reader. It never materializes links or special files.
+///
+/// With `collectOwnership` it also returns the numeric owner each entry declared,
+/// keyed by the same normalized path it stages. It always reports the
+/// directories it had to invent, because no tar header may describe them.
+@discardableResult
 func extractBuild(
-    _ input: Data, to directory: String, limit: Int = maxBuildBytes, preserveMetadata: Bool = false
-) throws {
+    _ input: Data, to directory: String, limit: Int = maxBuildBytes, preserveMetadata: Bool = false,
+    collectOwnership: Bool = false
+) throws -> ArchiveExtraction {
     guard input.count <= limit else { throw invalid("build context exceeds byte limit") }
     let data = input.starts(with: [0x1f, 0x8b]) ? try gunzip(input, limit: limit) : input
     var offset = 0
     var total = 0
     var entries = 0
+    var owners: [String: ArchiveOwner] = [:]
+    var declared: Set<String> = []
+    var synthesized: Set<String> = []
     var pax: [String: String] = [:]
     var directories: [(String, Int, Date)] = []
+    // Moby only creates a parent that the destination lacks, and never rewrites
+    // an existing one (`createImpliedDirectories` in pkg/archive). So a parent
+    // invented here must not become a header: the guest tar creates a missing
+    // parent itself and leaves an existing one alone, exactly like Moby.
+    func makeDirectory(_ target: String) throws {
+        let prefix = directory + "/"
+        var probe = target
+        while probe.utf8.count > directory.utf8.count, !FileManager.default.fileExists(atPath: probe) {
+            if probe.hasPrefix(prefix) { synthesized.insert(String(probe.dropFirst(prefix.count))) }
+            probe = (probe as NSString).deletingLastPathComponent
+        }
+        try FileManager.default.createDirectory(
+            atPath: target, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o755])
+    }
+    func extraction() -> ArchiveExtraction {
+        ArchiveExtraction(
+            owners: collectOwnership ? owners : [:], impliedDirectories: synthesized.subtracting(declared))
+    }
     while offset + 512 <= data.count {
         try Task.checkCancellation()
         let header = data.subdata(in: offset..<offset + 512)
@@ -160,7 +187,7 @@ func extractBuild(
                 try FileManager.default.setAttributes(
                     [.posixPermissions: mode, .modificationDate: modified], ofItemAtPath: path)
             }
-            return
+            return extraction()
         }
         entries += 1
         guard entries <= 100_000 else { throw invalid("build context exceeds entry limit") }
@@ -204,6 +231,18 @@ func extractBuild(
         let filename = try string(0..<100)
         let path = try archivePath(pax["path"] ?? (prefix.isEmpty ? filename : prefix + "/" + filename))
         let mode = try octal(100..<108) & 0o777
+        let owner: ArchiveOwner?
+        if collectOwnership, !path.isEmpty {
+            // USTAR numeric or base-256, overridden by local PAX uid/gid records.
+            let uid = try pax["uid"].map(archivePAXID) ?? archiveHeaderNumber(header, 108..<116, allowBase256: true)
+            let gid = try pax["gid"].map(archivePAXID) ?? archiveHeaderNumber(header, 116..<124, allowBase256: true)
+            guard let resolved = ArchiveOwner(uid: uid, gid: gid) else {
+                throw invalid("tar owner is outside the 32-bit Linux ID range")
+            }
+            owner = resolved
+        } else {
+            owner = nil
+        }
         let modified: Date
         if preserveMetadata {
             let seconds = try pax["mtime"].flatMap(Double.init) ?? Double(octal(136..<148))
@@ -217,17 +256,16 @@ func extractBuild(
             guard type == 53 else { throw invalid("empty archive file path") }
             continue
         }
+        if let owner { owners[path] = owner }
         let target = directory + "/" + path
         switch type {
         case 53:
             guard size == 0 else { throw invalid("tar directory has a body") }
-            try FileManager.default.createDirectory(
-                atPath: target, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o755])
+            declared.insert(path)
+            try makeDirectory(target)
             if preserveMetadata { directories.append((target, mode, modified)) }
         case 0, 48:
-            try FileManager.default.createDirectory(
-                atPath: URL(fileURLWithPath: target).deletingLastPathComponent().path,
-                withIntermediateDirectories: true, attributes: [.posixPermissions: 0o755])
+            try makeDirectory(URL(fileURLWithPath: target).deletingLastPathComponent().path)
             let fd = open(target, O_CREAT | O_EXCL | O_WRONLY | O_NOFOLLOW, mode_t(mode))
             guard fd >= 0 else { throw invalid("duplicate or invalid archive entry: \(path)") }
             let handle = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
@@ -241,6 +279,25 @@ func extractBuild(
         }
     }
     throw invalid("truncated tar archive")
+}
+
+/// What an upload staged, besides the files themselves.
+struct ArchiveExtraction: Sendable {
+    /// Numeric owner declared by each client entry, keyed by staged path.
+    var owners: [String: ArchiveOwner] = [:]
+    /// Directories that exist only because a staged path needed a parent. The
+    /// client never listed them, so they carry no client metadata and must never
+    /// be written as headers. See `createImpliedDirectories` in Moby
+    /// v26.1.5 `pkg/archive/archive.go`.
+    var impliedDirectories: Set<String> = []
+}
+
+/// Local PAX `uid`/`gid` records are decimal; anything else is malformed.
+func archivePAXID(_ text: String) throws -> Int {
+    guard !text.isEmpty, text.utf8.count <= 10, text.utf8.allSatisfy({ $0 >= 48 && $0 <= 57 }),
+        let value = Int(text), (0...ArchiveOwner.maximumID).contains(value)
+    else { throw invalid("invalid PAX owner") }
+    return value
 }
 
 func parsePAX(_ data: Data) throws -> [String: String] {

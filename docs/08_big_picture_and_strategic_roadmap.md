@@ -105,6 +105,8 @@ The ultimate goal of this foundation project is to create the **definitive devel
 ---
 
 ### Phase 2: Developer Experience & Multi-Container Compose Parity (Milestone 2)
+
+**Implementation status:** the [Phase 2 single-gateway developer baseline](PHASE2.md) now has a passing, cached-image-only 13-case native profile using standard Docker Compose/Watch, with resource-preservation checks. This is a narrower operational milestone than the original aspirations below. A custom Compose engine, FSEvents-to-vsock bridge and ~25 MB memory ballooning are **not** implemented or verified by that profile. Cross-client shared-runtime networking failures remain open; see the baseline's explicit boundary.
 * **Goal**: Enable seamless execution of multi-container microservice stacks and eliminate file-watching and volume-locking friction.
 * **Deliverables**:
   1. **Native macOS `/etc/resolver` & `vmnet` DNS Integration**: Leverages `container system dns create` and local resolver daemons to map container names (`web`, `api`, `database`) dynamically to microVM IPs.

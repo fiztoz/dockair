@@ -247,7 +247,7 @@ actor FixtureRuntime: ContainerRuntime {
         }
         if command.count > 3, let result = archiveResults[command[3]] {
             archiveRequests.append(request)
-            if let stdin { archiveUploads.append(try stdin.readToEnd() ?? Data()) }
+            if let stdin { archiveUploads.append(try await drainUpload(stdin)) }
             await started(FixtureProcess())
             try await output(1, result.stdout)
             return result.code
@@ -282,6 +282,17 @@ actor FixtureRuntime: ContainerRuntime {
         if buildKit { try await output(2, Data("diagnostic-must-not-enter-protocol".utf8)) }
         try await pump(reader) { try await output(1, $0) }
         return buildKit ? 0 : 7
+    }
+    /// Drains an archive stdin pipe without a synchronous `readToEnd()`: the
+    /// producer that feeds this pipe runs on the cooperative executor, so a
+    /// blocking read here would block every worker and never see the writer.
+    private func drainUpload(_ stdin: FileHandle) async throws -> Data {
+        var uploaded = Data()
+        while true {
+            let chunk = try await readChunk(stdin)
+            if chunk.isEmpty { return uploaded }
+            uploaded.append(chunk)
+        }
     }
     private var holdImageListing = false
     private var imageListingContinuation: CheckedContinuation<Void, Never>?

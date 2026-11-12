@@ -38,6 +38,7 @@ func nativeSupervisionAndCompose() async throws {
     let restartName = project + "-retry"
     let healthName = project + "-health"
     let tag = "dockair-health:" + suffix
+    let buildEnabled = ProcessInfo.processInfo.environment["DOCKAIR_TEST_BUILD"] == "1"
     @Sendable func call(_ args: [String], code: Int32 = 0) async throws -> String {
         FileHandle.standardError.write(Data("Checking docker \(args.joined(separator: " "))\n".utf8))
         let result = try await docker.run(args, timeout: .seconds(180))
@@ -52,7 +53,8 @@ func nativeSupervisionAndCompose() async throws {
     @Sendable func cleanup() async {
         _ = try? await docker.run(compose + ["down", "--volumes", "--timeout", "1"], timeout: .seconds(30))
         for record in store.snapshot().containers.values { try? await runtime.delete(record.runtimeName, force: true) }
-        try? await runtime.deleteImage(tag)
+        // The no-build lifecycle check must not invoke shared-store image cleanup.
+        if buildEnabled { try? await runtime.deleteImage(tag) }
         await server.stop()
     }
     do {
@@ -104,7 +106,7 @@ func nativeSupervisionAndCompose() async throws {
         #expect(healthyNames == healthName, "Health at the filtered-list check: \(healthDiagnostic)")
         _ = try await call(["rm", "-f", healthName])
 
-        if ProcessInfo.processInfo.environment["DOCKAIR_TEST_BUILD"] == "1" {
+        if buildEnabled {
             let context = directory + "/build"
             try privateDirectory(context)
             try Data(

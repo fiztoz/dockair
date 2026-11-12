@@ -6,7 +6,14 @@ import Testing
 @Test(.enabled(if: ProcessInfo.processInfo.environment["DOCKAIR_TEST_RUNTIME"] != nil))
 func nativeDockerLinuxVolumes() async throws {
     let directory = try temporaryDirectory()
-    defer { try? FileManager.default.removeItem(atPath: directory) }
+    var retainDirectory = false
+    defer {
+        if retainDirectory {
+            print("native-linux-volumes: cleanup incomplete; retained " + directory)
+        } else {
+            try? FileManager.default.removeItem(atPath: directory)
+        }
+    }
     let runtime = try await NativeRuntime()
     let store = try Store(directory: directory + "/state")
     var server = try await GatewayServer.start(
@@ -26,7 +33,22 @@ func nativeDockerLinuxVolumes() async throws {
     }
     func cleanup() async {
         await server.stop()
-        for record in store.snapshot().containers.values { try? await runtime.delete(record.runtimeName, force: true) }
+        let cleanupGateway = Gateway(store: store, runtime: runtime)
+        for record in store.snapshot().containers.values {
+            do {
+                _ = try await cleanupGateway.deleteContainer(
+                    Request(method: "DELETE", uri: "/containers/\(record.id)?force=true"), ref: record.id)
+            } catch {
+                retainDirectory = true
+                Issue.record("owned volume-test container cleanup refused; preserving its backing files")
+            }
+        }
+        for name in store.snapshot().volumes.keys {
+            do { try store.removeVolume(name) } catch {
+                retainDirectory = true
+                Issue.record("owned test-volume cleanup refused; preserving its backing files")
+            }
+        }
     }
     do {
         _ = try await command(["volume", "create", "--opt", "type=ext4", "--opt", "size=64M", volume])

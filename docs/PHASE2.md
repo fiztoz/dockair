@@ -1,0 +1,97 @@
+# Phase 2: single-gateway daily-development baseline
+
+> **Known limitation — not native concurrency certification:** running the
+> independently managed native DNS resolver test and Compose Watch at the same
+> time reliably fails both. Initial DNS lookups time out; Watch's host HTTP
+> request times out even while guest HTTP is healthy and `eth0` is up. This
+> reproduces with vminit 0.52.1 and 0.54.0. Each test passes alone. A separate
+> same-gateway control covering two other network lifecycles passes. The root
+> cause is unestablished; serialization is a baseline constraint, not a fix.
+> This profile does **not** certify multiclient shared-runtime concurrency or
+> stress behavior.
+
+## Run
+
+```sh
+make test-phase2
+```
+
+With Apple Container already running and the required images cached, no extra
+variables are needed. The default init image is
+`ghcr.io/apple/containerization/vminit:0.54.0`; `DOCKAIR_INIT_IMAGE` can select
+another image explicitly. The runner checks required tools, versions and cached
+images before starting VMs. It does not install or pull anything, prune builds,
+change a shared builder, edit global Docker configuration, or change services.
+A DNS check may resolve `example.com` and therefore require network access.
+
+The runner compiles Swift tests locally, uses private configuration and a private
+Compose plugin link, and executes named cases serially. Host Python 3 (standard
+library only) validates each pass's Swift xUnit report: exactly one expected,
+unskipped, successful test must have executed. Missing, zero-test or skipped
+reports fail even when Swift exits zero. It is fail-fast. If a
+baseline exists, failure still triggers a read-only postflight inventory check
+and preserves the original failure exit status. On a failed guard or
+cancellation, the private 0700 baseline directory is retained for investigation;
+there is no automatic global cleanup. A missing baseline means there is nothing
+to compare, so no postflight guard can establish preservation.
+
+## Covered native cases
+
+The profile runs these 13 cases, plus SDK inventory preflight and postflight:
+
+1. `nativeSupervisionAndCompose` — Compose supervision and health.
+2. `nativeServiceDNSAndCompose` — Compose service DNS.
+3. `nativeMultipleNetworksAndCompose` — Compose multiple networks.
+4. `nativeGatewayRestartRecovery` — gateway crash/restart recovery.
+5. `nativeServiceDNSResolverFileRecovery` — resolver-file recovery.
+6. `nativeDockerLinuxVolumes` — ext4 persistence.
+7. `nativeComposeWatch` — nonroot Compose Watch.
+8. `nativePublishedPortSurvivesOtherNetworkLifecycle` — published HTTP across
+   two other network/client/helper lifecycles on the same gateway.
+9. `nativeArchiveOwnershipKeepsIncomingIDsWithoutConfiguredUser`.
+10. `nativeArchiveOwnershipOverridesIncomingIDsWithConfiguredNumericUser`.
+11. `nativeArchiveOwnershipResolvesNamedUserFromWorkloadPasswd`.
+12. `nativeArchiveOwnershipReadsStoppedTargetPasswdNotHelperImage`.
+13. `nativeArchiveOwnershipLeavesExistingDestinationParentAlone`.
+
+Watch covers edit, create, delete, rename and atomic save (ignore the temporary
+file, then rename), ignored paths, and nested transfer verified by explicit guest
+reads. Its application uses flat, nonrecursive inotify; the test also verifies a
+guest-generated event and no host per-request polling. It covers sync+restart
+in the same container with a new boot, and replacement of the private gateway
+while the Watch process survives.
+
+For archive copies, `copyUIDGID=true` preserves incoming IDs when `Config.User`
+is absent. Numeric or named `Config.User` overrides them using the workload's
+account database, including for a stopped target. Host staging is sanitized;
+there is no host `chown`. Compose 5.7 had returned UID 501 before the fix.
+The existing `no-same-owner` behavior for false/default remains an explicit
+Docker deviation. Implicit new parents are root-owned: precreate writable nested
+directories when a nonroot workload needs them.
+
+## Verified evidence and inventory
+
+`.build/temp/phase2-profile-final.log` records a successful
+`make test-phase2`: all 13 native cases and SDK pre/postflight passed using stock
+vminit 0.54.0. Environment: macOS 27.0.1 arm64, Swift 6.4.2, Apple Container
+1.7.1, Docker 29.9.3, Compose 5.7.0 and Node 26.2.0.
+
+The guarded inventory was unchanged: one stopped BuildKit container, one
+network, zero native volumes, and 30 SDK image reference/digest pairs. The CLI
+list/inspect view hid current infrastructure and showed 28 images; the full
+30-image SDK guard uses both `buildReference` and digest. This is evidence for
+this run and inventory, not a promise about every machine or workload.
+
+## Scope and related documents
+
+This is a named **single-gateway daily-development baseline**, using standard
+Compose rather than a custom engine. It does not establish full native
+certification or complete every historical Phase 2 aspiration. It adds no
+coverage claim for an FSEvents–vsock bridge, 25 MB ballooning, cross-image
+framework certification, BuildKit/rebuild, DevContainers or Testcontainers,
+host integration, or public release readiness.
+
+- [Compose](COMPOSE.md) and [compatibility](COMPATIBILITY.md)
+- [Verification](VERIFICATION.md)
+- [Compose Watch example](../examples/compose-watch/README.md)
+- [Original strategic roadmap](08_big_picture_and_strategic_roadmap.md)
