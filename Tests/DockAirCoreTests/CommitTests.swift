@@ -91,6 +91,13 @@ private func sha256(_ data: Data) -> String {
     #expect(cleared["Entrypoint"] == [])
     #expect(cleared["Cmd"] == ["serve"])
     #expect(mergeCommitConfig(["Cmd": ["run"]], image: image)["Cmd"] == ["run"])
+    let source: JSON = ["OnBuild": ["RUN source"]]
+    let bodies: [JSON] = [[:], ["OnBuild": []], ["OnBuild": .null], ["OnBuild": ["RUN user"]]]
+    for body in bodies {
+        #expect(mergeCommitConfig(body, image: source).object["OnBuild"] == body.object["OnBuild"])
+        let created = mergeCommitConfig([:], image: source)
+        #expect(mergeCommitConfig(body, image: created).object["OnBuild"] == body.object["OnBuild"])
+    }
 }
 
 @Test func commitChangesApplyTheDockerfileSubset() throws {
@@ -117,8 +124,49 @@ private func sha256(_ data: Data) -> String {
     #expect(entry["Cmd"] == .null)
 }
 
+@Test func commitOnBuildChangesPreserveOrderedTriggerText() throws {
+    let changed = try commitChanges(
+        ["OnBuild": ["RUN existing"]],
+        changes: [
+            #"ONBUILD RUN ["echo", "Hello world"]"#,
+            "onbuild\tCoPy --from=builder\t\"/a b\" /dest",
+            "ONBUILD RUN --mount=type=cache,target=/tmp echo 'hello'",
+            "ONBUILD HEALTHCHECK NONE", "ONBUILD arbitrary-command --flag value",
+        ])
+    #expect(
+        changed["OnBuild"] == [
+            "RUN existing", #"RUN ["echo", "Hello world"]"#,
+            "CoPy --from=builder\t\"/a b\" /dest",
+            "RUN --mount=type=cache,target=/tmp echo 'hello'",
+            "HEALTHCHECK NONE", "arbitrary-command --flag value",
+        ])
+    #expect(try commitChanges(["OnBuild": .null], changes: ["ONBUILD RUN true"])["OnBuild"] == ["RUN true"])
+}
+
+@Test func commitOnBuildHandlesCRLFAsInstructionBoundaries() throws {
+    for newline in ["\n", "\r\n"] {
+        let changed = try commitChanges(
+            [:], changes: ["ONBUILD RUN first\(newline)ONBUILD COPY second /dst\(newline)"])
+        #expect(changed["OnBuild"] == ["RUN first", "COPY second /dst"])
+        for change in [
+            "ONBUILD FROM\(newline)alpine", "ONBUILD ONBUILD\(newline)RUN x", "ONBUILD RUN x \\\(newline)continued",
+        ] {
+            do {
+                _ = try commitChanges([:], changes: [change])
+                Issue.record("expected CRLF/LF change to fail: \(String(reflecting: change))")
+            } catch {
+                #expect(runtimeError(error).status == 400)
+            }
+        }
+    }
+}
+
 @Test(arguments: [
-    ("RUN echo hi", 400), ("FROM alpine", 400), ("ONBUILD RUN x", 501), ("HEALTHCHECK NONE", 501),
+    ("RUN echo hi", 400), ("FROM alpine", 400), ("HEALTHCHECK NONE", 501),
+    ("ONBUILD", 400), ("ONBUILD ONBUILD RUN x", 400), ("ONBUILD FROM alpine", 400),
+    ("ONBUILD MAINTAINER someone", 400), ("ONBUILD --flag RUN x", 400),
+    ("ONBUILD RUN echo foo \\\nbar", 400), ("ONBUILD RUN <<EOF\nhello\nEOF", 400),
+    ("ONBUILD FROM\ralpine", 400), ("ONBUILD RUN echo\rx", 400),
     ("EXPOSE 70000", 400), ("EXPOSE 80/icmp", 400), ("VOLUME relative", 400), ("ENV =x", 400), ("CMD", 400),
     (#"ENV A="unterminated"#, 400),
 ])
@@ -170,6 +218,38 @@ func commitChangesRejectUnsupportedInstructions(change: String, status: Int) asy
     }
 }
 
+@Test func commitOnBuildRoundTripsThroughOCIConfig() async throws {
+    try await withCommitFixture { f in
+        await f.runtime.setCommitSourceTriggers(["RUN source-trigger"])
+        _ = try await f.container("onbuild")
+        let changes = [
+            #"ONBUILD RUN ["echo", "Hello world"]"#, "ONBUILD\tCOPY --from=builder /src /dst",
+            "ONBUILD HEALTHCHECK NONE",
+        ]
+        var components = URLComponents()
+        components.queryItems =
+            [URLQueryItem(name: "container", value: "onbuild")]
+            + changes.map { URLQueryItem(name: "changes", value: $0) }
+        let response = try await f.commit(
+            try #require(components.percentEncodedQuery), body: Data(#"{"OnBuild":["RUN body-trigger"]}"#.utf8))
+        #expect(response.status == 201, "\(String(decoding: response.body, as: UTF8.self))")
+        let (_, _, config, _) = try await f.layout()
+        #expect(
+            config["config"]["OnBuild"] == [
+                "RUN body-trigger", #"RUN ["echo", "Hello world"]"#, "COPY --from=builder /src /dst",
+                "HEALTHCHECK NONE",
+            ])
+        #expect(await f.runtime.exports.count == 1)
+        #expect(await f.runtime.loadedImageArchives.count == 1)
+        // Neither merge inherits source triggers. Pure merge/parser tests cover
+        // null/empty/body-only permutations without redundant tar subprocesses.
+        let plainResponse = try await f.commit("container=onbuild")
+        #expect(plainResponse.status == 201)
+        let (_, _, plainConfig, _) = try await f.layout(1)
+        #expect(plainConfig["config"].object["OnBuild"] == nil)
+    }
+}
+
 @Test func commitWithoutRepositoryNamesADanglingDigestReference() async throws {
     try await withCommitFixture { f in
         _ = try await f.container("plain")
@@ -201,6 +281,22 @@ func commitChangesRejectUnsupportedInstructions(change: String, status: Int) asy
         #expect(try await f.commit("container=ok", body: Data("[1]".utf8)).status == 400)
         #expect(try await f.commit("container=ok", body: Data(#"{"MacAddress":"x"}"#.utf8)).status == 501)
         #expect(try await f.commit("container=ok&changes=RUN%20x").status == 400)
+        for body in [#"{"OnBuild":"RUN x"}"#, #"{"OnBuild":["RUN x",1]}"#, #"{"OnBuild":{}}"#, #"{"OnBuild":true}"#] {
+            #expect(try await f.commit("container=ok", body: Data(body.utf8)).status == 400)
+        }
+        for change in [
+            "ONBUILD", "ONBUILD ONBUILD RUN x", "ONBUILD FROM alpine", "ONBUILD MAINTAINER x", "ONBUILD --flag RUN x",
+            "ONBUILD RUN echo x \\\ncontinued", "ONBUILD RUN <<EOF\ntext\nEOF",
+            "ONBUILD FROM\r\nalpine", "ONBUILD ONBUILD\r\nRUN x", "ONBUILD RUN x \\\r\ncontinued",
+            "ONBUILD FROM\ralpine",
+        ] {
+            var query = URLComponents()
+            query.queryItems = [
+                URLQueryItem(name: "container", value: "ok"), URLQueryItem(name: "changes", value: change),
+            ]
+            #expect(try await f.commit(try #require(query.percentEncodedQuery)).status == 400)
+        }
+        #expect(await f.runtime.loadedImageArchives.isEmpty)
         #expect(try await f.commit("container=missing").status == 404)
         #expect(try await f.commit("container=unowned").status == 409)
         #expect(try await f.commit("container=stopping").status == 409)
@@ -214,4 +310,9 @@ func commitChangesRejectUnsupportedInstructions(change: String, status: Int) asy
 
 extension FixtureRuntime {
     fileprivate func setImageLoadReferences(_ references: [String]) { imageLoadReferences = references }
+    fileprivate func setCommitSourceTriggers(_ triggers: [String]) {
+        var variants = listedImages[0]["variants"].array
+        variants[0]["config"]["config"]["OnBuild"] = .strings(triggers)
+        listedImages[0]["variants"] = .array(variants)
+    }
 }

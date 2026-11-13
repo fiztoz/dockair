@@ -156,22 +156,35 @@ func mergeCommitConfig(_ user: JSON, image: JSON) -> JSON {
     } else {
         result["Healthcheck"] = user["Healthcheck"]
     }
-    return .object(result.object.filter { $0.value != .null })
+    result = .object(result.object.filter { $0.value != .null })
+    // Commit preserves explicit triggers (including null/empty), but unlike
+    // ordinary settings never inherits triggers from the source image.
+    if let onBuild = user.object["OnBuild"] { result["OnBuild"] = onBuild }
+    return result
 }
 
 /// The `--change` subset of Moby's `BuildFromConfig`, applied to `base`.
 func commitChanges(_ base: JSON, changes: [String]) throws -> JSON {
+    if let onBuild = base.object["OnBuild"], onBuild != .null {
+        guard case .array(let triggers) = onBuild,
+            triggers.allSatisfy({ if case .string = $0 { true } else { false } })
+        else { throw invalid("OnBuild must be a JSON array of strings or null") }
+    }
     var config = base
     var cmdSet = false
-    for line in changes.flatMap({ $0.split(separator: "\n", omittingEmptySubsequences: true) }) {
-        let text = line.trimmingCharacters(in: .whitespaces)
+    // Swift treats CRLF as one Character, so a bare LF separator cannot split it.
+    let lines = changes.flatMap { $0.replacingOccurrences(of: "\r\n", with: "\n").split(separator: "\n") }
+    for line in lines {
+        let text = line.trimmingCharacters(in: .whitespacesAndNewlines)
         if text.isEmpty || text.hasPrefix("#") { continue }
-        let parts = text.split(separator: " ", maxSplits: 1).map(String.init)
+        let parts = text.split(maxSplits: 1, whereSeparator: { $0 == " " || $0 == "\t" }).map(String.init)
         let instruction = parts[0].uppercased()
         let argument = parts.count > 1 ? parts[1].trimmingCharacters(in: .whitespaces) : ""
-        if ["ONBUILD", "HEALTHCHECK"].contains(instruction) { throw unsupported("commit change \(instruction)") }
+        if instruction == "HEALTHCHECK" { throw unsupported("commit change \(instruction)") }
         guard !argument.isEmpty else { throw invalid("\(instruction) requires an argument") }
         switch instruction {
+        case "ONBUILD":
+            config["OnBuild"] = .strings(config["OnBuild"].strings + [try commitOnBuildTrigger(argument)])
         case "CMD":
             config["Cmd"] = .strings(commandForm(argument))
             cmdSet = true
@@ -207,6 +220,25 @@ func commitChanges(_ base: JSON, changes: [String]) throws -> JSON {
         }
     }
     return config
+}
+
+/// Validate only the ONBUILD wrapper, not the deferred instruction's semantics.
+/// A full Dockerfile parser is intentionally out of scope for commit changes.
+private func commitOnBuildTrigger(_ trigger: String) throws -> String {
+    guard !trigger.contains(where: { $0.isNewline }) else { throw invalid("ONBUILD trigger must be one line") }
+    let instruction =
+        trigger.split(maxSplits: 1, whereSeparator: { $0 == " " || $0 == "\t" })
+        .first.map(String.init) ?? ""
+    guard !instruction.hasPrefix("--") else { throw invalid("ONBUILD does not accept flags") }
+    guard !["ONBUILD", "FROM", "MAINTAINER"].contains(instruction.uppercased()) else {
+        throw invalid("ONBUILD cannot trigger \(instruction)")
+    }
+    // Reject even quoted/literal heredoc markers conservatively: recognizing
+    // their context requires Dockerfile parsing, not shell word splitting.
+    guard !trigger.hasSuffix("\\"), !trigger.contains("<<") else {
+        throw invalid("ONBUILD line continuations and heredocs are not supported in commit changes")
+    }
+    return trigger
 }
 
 private func commandForm(_ argument: String) -> [String] {

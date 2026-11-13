@@ -78,6 +78,10 @@ func commitDockerClient() async throws {
                     + manifest["layers"].array[0]["digest"].string.dropFirst(7)))
         #expect(layer == layerData)
         #expect(config["config"]["Cmd"] == ["serve"])
+        #expect(
+            config["config"]["OnBuild"] == [
+                #"RUN ["echo", "hello world"]"#, "COPY --from=builder /src /dst",
+            ])
         #expect(config["config"]["Env"] == ["MODE=prod", "PATH=/bin:/usr/bin"])
         #expect(config["config"]["ExposedPorts"] == ["80/tcp": [:], "8080/tcp": [:]])
         #expect(config["config"]["Labels"] == ["team": "blue"])

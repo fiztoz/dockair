@@ -21,11 +21,13 @@ const failure = async (expected, ...args) => {
 // The first successful commit is the one the Swift test unpacks and inspects.
 const committed = await cli(
   "commit", "--change", 'CMD ["serve"]', "--change", "ENV MODE=prod", "--change", "EXPOSE 8080",
+  "--change", 'ONBUILD RUN ["echo", "hello world"]',
+  "--change", "ONBUILD COPY --from=builder /src /dst",
   "-m", "snapshot", "-a", "Dev", source, "committed:v1");
 assert.ok(committed.stdout.startsWith("sha256:"), committed.stdout);
 
 await failure(/not a valid change command/, "commit", "--change", "RUN echo x", source, "bad:v1");
-await failure(/ONBUILD/i, "commit", "--change", "ONBUILD RUN x", source, "bad:v1");
+await failure(/ONBUILD/i, "commit", "--change", "ONBUILD FROM alpine", source, "bad:v1");
 await failure(/No such container/, "commit", "missing-container", "x:v1");
 
 const unpaused = await cli("commit", "-p=false", source, "plain");
