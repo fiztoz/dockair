@@ -8,7 +8,7 @@ This repository started as [research](docs/README.md). Version **0.21.0** target
 
 `make test-phase2` verifies the [named day-to-day workflows](docs/PHASE2.md): Compose health/DNS/multiple networks, non-root Compose Watch and guest notifications, recovery, persistent ext4 data, and archive ownership. The cached-image-only profile runs 13 native cases sequentially and checks the complete SDK resource inventory before and after, including infrastructure images hidden by Apple's CLI.
 
-**Known boundary:** overlapping native VM startup across networks can disrupt DNS and later published HTTP, now [reproduced using Apple's CLI without a DockAir gateway](docs/NETWORK_STARTUP.md). The app-first sequential control passes; the precise native-stack cause remains unresolved. This is not full native-matrix, stress, or arbitrary-stack certification. No custom FSEvents bridge or memory-ballooning claim is implied.
+**Known boundary:** on Apple Container 1.7.1 a network that loses its last guest and later gets one again can take over the host bridge another network is using, which breaks both networks' gateway, DNS and published-port access. It is [reproduced with Apple's CLI alone and does not need overlapping startup](docs/NETWORK_BRIDGE_COLLISION.md). Managed networks keep their service DNS helper attached; set `DOCKAIR_DEFAULT_NETWORK_ANCHOR=1` to keep an idle helper on the built-in bridge as well. The earlier [startup-ordering record](docs/NETWORK_STARTUP.md) is superseded on the cause. This is not full native-matrix, stress, or arbitrary-stack certification. No custom FSEvents bridge or memory-ballooning claim is implied.
 
 ## Install for everyday use
 

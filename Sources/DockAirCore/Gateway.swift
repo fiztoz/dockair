@@ -23,15 +23,23 @@ public actor Gateway {
     var healthStates: [String: HealthState] = [:]
     var dnsRetryAfter: [String: Date] = [:]
     var dnsErrors: [String: String] = [:]
+    let anchorDefaultNetwork: Bool
+    var anchorRetryAfter: Date?
+    var anchorError: String?
+    var anchorRetired = false
     var subscribers: [String: AsyncStream<JSON>.Continuation] = [:]
     var consoles: [String: ConsoleSession] = [:]
     var execTasks: [String: Task<Void, Never>] = [:]
     var shutdown: (@Sendable () async -> Void)?
 
-    public init(store: Store, runtime: any ContainerRuntime, containerBinary: String = "container") {
+    public init(
+        store: Store, runtime: any ContainerRuntime, containerBinary: String = "container",
+        anchorDefaultNetwork: Bool = false
+    ) {
         self.store = store
         self.runtime = runtime
         self.buildRunner = ProcessRunner(binary: containerBinary)
+        self.anchorDefaultNetwork = anchorDefaultNetwork
     }
     public func onShutdown(_ action: @escaping @Sendable () async -> Void) { shutdown = action }
     func closeStreams() async {
@@ -107,6 +115,8 @@ public actor Gateway {
                     "language": "Swift", "integration": "XPC", "runtime": "ready", "health": health,
                     "dataDir": .string(store.directory),
                     "serviceDNSErrors": .strings(dnsErrors),
+                    "defaultNetworkAnchor": .string(
+                        anchorDefaultNetwork ? anchorError ?? "running" : "disabled"),
                 ])
             } catch {
                 return try Response(json: [

@@ -99,6 +99,8 @@ extension Gateway {
             }
         }
         await removeExitedContainers(native)
+        // Before supervision or service DNS can start a guest on another network.
+        await refreshDefaultAnchor(native)
         await supervise(native)
         await refreshServiceDNS()
     }

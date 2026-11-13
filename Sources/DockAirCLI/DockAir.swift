@@ -45,7 +45,9 @@ struct Serve: AsyncParsableCommand {
         signal(SIGPIPE, SIG_IGN)
         let runtime = try await NativeRuntime()
         let store = try Store(directory: options.directory)
-        let gateway = Gateway(store: store, runtime: runtime, containerBinary: options.binary)
+        let gateway = Gateway(
+            store: store, runtime: runtime, containerBinary: options.binary,
+            anchorDefaultNetwork: ProcessInfo.processInfo.environment["DOCKAIR_DEFAULT_NETWORK_ANCHOR"] == "1")
         let server = try await GatewayServer.start(gateway: gateway, socket: options.socketPath)
         await gateway.onShutdown { await server.stop() }
         let signals = terminationSignals { Task { await server.stop() } }
@@ -118,6 +120,8 @@ struct Status: AsyncParsableCommand {
         print(
             "DockAir \(value["version"].string) · Swift/XPC · runtime \(value["runtime"].string)\nSocket: \(options.socketPath)\nData: \(options.directory)"
         )
+        let anchor = value["defaultNetworkAnchor"].string
+        if !anchor.isEmpty, anchor != "disabled" { print("Default network anchor: \(anchor)") }
         guard response.status == 200, value["runtime"].string == "ready" else {
             throw ValidationError(value["detail"].string)
         }
