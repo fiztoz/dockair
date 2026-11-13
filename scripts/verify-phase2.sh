@@ -163,7 +163,8 @@ run_pass() {
   # Start every pass from a clean gate set, then add exactly what this pass needs.
   unset DOCKAIR_TEST_BUILD DOCKAIR_TEST_STRESS DOCKAIR_TEST_RETAG \
     DOCKAIR_TEST_DEVCONTAINERS DOCKAIR_TEST_TESTCONTAINERS DOCKAIR_TEST_COMPOSE_WATCH \
-    DOCKAIR_TEST_ARCHIVE_OWNERSHIP DOCKAIR_TEST_PHASE2_NETWORK DOCKAIR_PHASE2_STAGE
+    DOCKAIR_TEST_ARCHIVE_OWNERSHIP DOCKAIR_TEST_PHASE2_NETWORK DOCKAIR_TEST_COMPOSE_STACK \
+    DOCKAIR_PHASE2_STAGE
   local assignment
   for assignment in "$@"; do
     export "$assignment"
@@ -221,6 +222,7 @@ for name in \
   nativeArchiveOwnershipLeavesExistingDestinationParentAlone; do
   passes+=("$name|DOCKAIR_TEST_ARCHIVE_OWNERSHIP=1")
 done
+passes+=("nativeComposeStack|DOCKAIR_TEST_COMPOSE_STACK=1")
 passes+=("nativePhase2ProfilePostflight|DOCKAIR_PHASE2_STAGE=postflight")
 
 status=0
@@ -256,7 +258,7 @@ if ((status == 0)); then
     preserve_root=1
     die "postflight exited 0 without recording a receipt; preservation is unverified"
   fi
-  printf '\n[phase2] 13 native cases and both profile checks passed\n'
+  printf '\n[phase2] 14 native cases and both profile checks passed\n'
   exit 0
 fi
 

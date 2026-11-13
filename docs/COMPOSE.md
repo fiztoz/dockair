@@ -70,6 +70,24 @@ The [Compose development example](../examples/compose-development/README.md) exe
 | `down`, then `up --wait` | Database receives a new container ID while retaining its data on the named ext4 volume |
 | Cleanup | `down --volumes --rmi local` removes the unique project, data volume and app image |
 
+## Web app + PostgreSQL + Redis stack
+
+The [compose-stack example](../examples/compose-stack/README.md) is build-free: `python:3.12-alpine`, `postgres:17.6-alpine` and `redis:7.4.5-alpine`, all with `pull_policy: never`, on one project network with ext4 volumes for both stores. The app's runtime is a read-only bind mount; its code and SQL migrations arrive only through Compose Watch `sync`, and a small inotify dev server reloads the worker and applies new migrations. `nativeComposeStack` runs the dependency-free Node verifier against a private gateway and unique project, and is case 14 of the [Phase 2 profile](PHASE2.md).
+
+| Workflow | Coverage |
+| --- | --- |
+| `up -d --wait` | PostgreSQL and Redis become healthy first; the app is healthy only once it reaches both by service name |
+| Initial `watch` sync | Code and the first migration arrive without a container restart; the dev server applies the migration and loads the code |
+| Writes | Notes stored in PostgreSQL; Redis counts them and caches the list per code version |
+| Code edit | New worker process and generation; same container ID, `StartedAt` and dev-server boot |
+| New migration | Applied once by the dev server in the same container; earlier `applied_at` values unchanged |
+| `restart app` | New container start; synced code kept; no migration applied again |
+| Gateway replacement | Container IDs, worker pid, Watch process, service DNS writes and later code reloads survive |
+| `down`, then `up --wait` | Three new containers; notes, migration history and the Redis append-only counter persist on the named ext4 volumes |
+| `down --volumes` | No project containers or volumes remain; the native inventory is unchanged |
+
+Compose 5.7.0's `initial_sync` copies files without restarting the service, even for a `sync+restart` rule, so this stack does not rely on `sync+restart` to apply its first migrations.
+
 ## Outside this matrix
 
 Dynamic network connect/disconnect, gateway priorities, Swarm deployment options and arbitrary existing Compose stacks remain outside this matrix. `docker update` has the bounded contract described in [compatibility](COMPATIBILITY.md). Additional Buildx operations have their own [build matrix](BUILDKIT.md). The Opossum example is a separate native integration.
@@ -101,6 +119,9 @@ make check FILTER=nativeSupervisionAndCompose \
 
 # Dockerfile app, host edits, PostgreSQL writes and persistence:
 make test-native FILTER=nativeComposeDevelopment DOCKAIR_TEST_BUILD=1
+
+# Build-free app + PostgreSQL + Redis with Watch, restarts and persistence:
+DOCKAIR_TEST_COMPOSE_STACK=1 make test-native FILTER=nativeComposeStack
 ```
 
 Use the path to the installed Apple `container` binary. The Apple service must already be running. The Compose test keeps registry credentials isolated while retaining the user's installed CLI plugin directories. See the exact tested versions and results in [VERIFICATION.md](VERIFICATION.md).

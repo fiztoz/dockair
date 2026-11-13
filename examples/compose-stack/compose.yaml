@@ -1,0 +1,110 @@
+# Build-free web app + PostgreSQL + Redis development stack.
+#
+# Every image is already cached and `pull_policy: never` turns a cache miss into
+# an error instead of a download. Nothing here builds or touches a shared
+# builder.
+#
+# The app's runtime (dev server, migration runner and small standard-library
+# PostgreSQL and Redis clients) is a read-only bind mount. Application code and
+# migrations reach the guest only through Compose Watch `sync`. The dev server
+# sees synced files through Linux inotify, like a framework reloader: a `.py`
+# change in `src/` starts a new worker process; a `.sql` change in
+# `migrations/` applies pending migrations first. `sync+restart` is not used
+# for migrations because Compose 5.7.0's initial sync never restarts a service,
+# so the first migrations would only be applied by a later manual restart.
+#
+# All three services share the project network and reach each other by service
+# name through DockAir's service DNS. Only the app's HTTP port is published, on
+# host loopback with an automatically allocated port. Both data stores keep
+# their data on journaled ext4 volumes. The app runs as 1000:1000 and keeps its
+# synced code under /tmp, which that user may create.
+services:
+  app:
+    image: python:3.12-alpine
+    pull_policy: never
+    cpus: 1
+    mem_limit: 256m
+    user: "1000:1000"
+    working_dir: /tmp
+    command:
+      - sh
+      - -c
+      - mkdir -p /tmp/app/src /tmp/app/migrations && python3 /bootstrap/migrate.py && exec python3 /bootstrap/devserver.py
+    environment:
+      PYTHONDONTWRITEBYTECODE: "1"
+      PYTHONUNBUFFERED: "1"
+      APP_ROOT: /tmp/app
+      APP_PORT: "8080"
+      PGHOST: db
+      PGUSER: dockair
+      PGDATABASE: development
+      PGPASSWORD: local-dev
+      REDIS_HOST: cache
+    volumes:
+      - ./bootstrap:/bootstrap:ro
+    ports:
+      - "127.0.0.1::8080"
+    depends_on:
+      db:
+        condition: service_healthy
+      cache:
+        condition: service_healthy
+    healthcheck:
+      test: [CMD, python3, -c, "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/health', timeout=2)"]
+      interval: 1s
+      timeout: 3s
+      retries: 30
+    develop:
+      watch:
+        - action: sync
+          path: ./src
+          target: /tmp/app/src
+          initial_sync: true
+          ignore:
+            - __pycache__/
+        - action: sync
+          path: ./migrations
+          target: /tmp/app/migrations
+          initial_sync: true
+  db:
+    image: postgres:17.6-alpine
+    pull_policy: never
+    cpus: 1
+    mem_limit: 512m
+    environment:
+      POSTGRES_USER: dockair
+      POSTGRES_DB: development
+      POSTGRES_PASSWORD: local-dev
+    volumes:
+      - database:/var/lib/postgresql/data
+    # TCP, not the Unix socket: the image's temporary initialization server
+    # listens only on the socket, so this succeeds only for the final server.
+    healthcheck:
+      test: [CMD, pg_isready, -h, 127.0.0.1, -U, dockair, -d, development]
+      interval: 1s
+      timeout: 3s
+      retries: 30
+  cache:
+    image: redis:7.4.5-alpine
+    pull_policy: never
+    cpus: 1
+    mem_limit: 256m
+    command: [redis-server, --appendonly, "yes", --save, ""]
+    volumes:
+      - cache:/data
+    healthcheck:
+      test: [CMD-SHELL, "redis-cli ping | grep -qx PONG"]
+      interval: 1s
+      timeout: 3s
+      retries: 30
+volumes:
+  database:
+    driver: local
+    driver_opts:
+      type: ext4
+      size: 1G
+  cache:
+    driver: local
+    driver_opts:
+      type: ext4
+      size: 256M

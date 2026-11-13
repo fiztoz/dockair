@@ -2,15 +2,17 @@
 
 > **Known limitation — not native concurrency certification:** running the
 > independently managed native DNS resolver test and Compose Watch at the same
-> time reliably fails both. A [smaller reproduction](NETWORK_STARTUP.md) now
+> time reliably fails both. A [smaller reproduction](NETWORK_STARTUP.md)
 > reproduces the DNS/ARP failure and later host HTTP loss using **only Apple's
-> CLI for VM/network operations**, with no DockAir gateway or Watch. Overlapping
-> startup fails; the same lifecycle with the app HTTP-ready first passes. The
-> earlier same-gateway control was also sequential, so client count alone was
-> not established as the cause. The exact native-stack mechanism remains
-> unknown; sequential execution is a baseline constraint, not a fix.
-> This profile does **not** certify multiclient shared-runtime concurrency or
-> stress behavior.
+> CLI for VM/network operations**, with no DockAir gateway or Watch. The
+> mechanism has since been observed in Apple Container 1.7.1: a network that
+> empties and later gets a guest again can take over the host bridge another
+> network is using ([bridge reuse](NETWORK_BRIDGE_COLLISION.md)). Overlap is not
+> required, so sequential execution is a baseline constraint, not a sufficient
+> control. Case 14 uses one project network, kept attached by its DNS helper,
+> and never the built-in bridge; the ordering of the other cases has not been
+> re-examined against this mechanism. This profile does **not** certify
+> multiclient shared-runtime concurrency or stress behavior.
 
 ## Run
 
@@ -39,7 +41,7 @@ to compare, so no postflight guard can establish preservation.
 
 ## Covered native cases
 
-The profile runs these 13 cases, plus SDK inventory preflight and postflight:
+The profile runs these 14 cases, plus SDK inventory preflight and postflight:
 
 1. `nativeSupervisionAndCompose` — Compose supervision and health.
 2. `nativeServiceDNSAndCompose` — Compose service DNS.
@@ -55,6 +57,7 @@ The profile runs these 13 cases, plus SDK inventory preflight and postflight:
 11. `nativeArchiveOwnershipResolvesNamedUserFromWorkloadPasswd`.
 12. `nativeArchiveOwnershipReadsStoppedTargetPasswdNotHelperImage`.
 13. `nativeArchiveOwnershipLeavesExistingDestinationParentAlone`.
+14. `nativeComposeStack` — build-free web app + PostgreSQL + Redis stack.
 
 Watch covers edit, create, delete, rename and atomic save (ignore the temporary
 file, then rename), ignored paths, and nested transfer verified by explicit guest
@@ -71,12 +74,25 @@ The existing `no-same-owner` behavior for false/default remains an explicit
 Docker deviation. Implicit new parents are root-owned: precreate writable nested
 directories when a nonroot workload needs them.
 
+The [stack](../examples/compose-stack/README.md) starts PostgreSQL and Redis on
+ext4 volumes and a nonroot app gated on both health checks, all from cached
+images on one project network. Compose Watch `sync` delivers the app's code and
+SQL migrations; its inotify dev server reloads the worker and applies each
+migration once without a container restart, because Compose 5.7.0's initial
+sync never restarts a service. The case covers writes through service DNS,
+Redis caching, a code edit, a new migration, `restart app`, private gateway
+replacement while the stack and Watch run, persistence of both stores across
+`down`/`up`, and `down --volumes`. Its fixture also requires an unchanged
+native inventory, and the Compose Watch case now uses the same fixture.
+
 ## Verified evidence and inventory
 
-`.build/temp/phase2-profile-final.log` records a successful
-`make test-phase2`: all 13 native cases and SDK pre/postflight passed using stock
-vminit 0.54.0. Environment: macOS 27.0.1 arm64, Swift 6.4.2, Apple Container
-1.7.1, Docker 29.9.3, Compose 5.7.0 and Node 26.2.0.
+`.build/temp/compose-stack-phase2-profile.log` records a successful
+`make test-phase2` on 2026-11-13: all 14 native cases and SDK pre/postflight
+passed in 370 s using stock vminit 0.54.0; `nativeComposeStack` took 41.6 s.
+The earlier 13-case pass is `.build/temp/phase2-profile-final.log`.
+Environment: macOS 27.0.1 arm64, Swift 6.4.2, Apple Container 1.7.1, Docker
+29.9.3, Compose 5.7.0 and Node 26.2.0.
 
 The guarded inventory was unchanged: one stopped BuildKit container, one
 network, zero native volumes, and 30 SDK image reference/digest pairs. The CLI
@@ -96,4 +112,5 @@ host integration, or public release readiness.
 - [Compose](COMPOSE.md) and [compatibility](COMPATIBILITY.md)
 - [Verification](VERIFICATION.md)
 - [Compose Watch example](../examples/compose-watch/README.md)
+- [Web app + PostgreSQL + Redis stack](../examples/compose-stack/README.md)
 - [Original strategic roadmap](08_big_picture_and_strategic_roadmap.md)

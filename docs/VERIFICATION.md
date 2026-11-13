@@ -1,5 +1,17 @@
 # Swift verification record
 
+## Web app + PostgreSQL + Redis stack (2026-11-13)
+
+**Result:** the new build-free [compose-stack example](../examples/compose-stack/README.md) passed natively twice on its own (`DOCKAIR_TEST_COMPOSE_STACK=1 make test-native FILTER=nativeComposeStack`: **48.2 s**, **43.7 s**), then as case 14 of a full `make test-phase2`: **14/14 native cases** plus SDK preflight and postflight in **370 s** (`nativeComposeStack` **41.6 s**). Every pass produced its xUnit proof. Environment: macOS **27.0.1**, Swift **6.4.2**, Apple Container **1.7.1**, guest init **0.54.0**, Docker CLI **29.9.3**, Compose **5.7.0**, Node **26.2.0**. Only cached images were used; nothing was built, pulled or pruned, and the shared builder was not started.
+
+- The verifier covers health-gated startup, PostgreSQL and Redis reached by service name, Redis list caching and counting, a Watch-delivered code edit (new worker, same container and `StartedAt`), a Watch-delivered migration applied once, `restart app` (new `StartedAt`, synced code kept, no migration reapplied), private gateway replacement while the stack and Watch run, persistence of notes, migration history and the Redis append-only counter across `down`/`up`, and `down --volumes`.
+- Inventory: each standalone run and the profile postflight matched exactly — **1 container** (`buildkit`, stopped), **1 network**, **0 native volumes**, **30 image reference/digest pairs**.
+- **First native run failed, and the design changed:** with migrations on a `sync+restart` rule, initial sync never applied `0001` (app healthy, all services running; 120 s settle timeout). Compose 5.7.0's `initialSync` only copies files and never restarts a service, even for `sync+restart` ([source](https://github.com/docker/compose/blob/v5.7.0/pkg/compose/watch.go)). Migrations now use `sync`, and the example's dev server applies them when they arrive. Teardown and the inventory guard passed on the failed run as well.
+- The shared `NativeComposeFixture.swift` now runs both Compose verifiers. The Watch case also passed on it within the profile (**35.1 s**), and both now require an unchanged native inventory, not only unchanged images.
+- Offline gate: `make check` passed **166/166 JavaScript tests** and **415 declared Swift tests (366 passed, 49 opt-in skips)**, with strict formatting. The new `compose-stack.test.mjs` drives the standard-library clients against scripted PostgreSQL and Redis peers, including the RFC 7677 SCRAM vector.
+
+Logs (ignored): `.build/temp/compose-stack-native-run1-initial-sync-failure.log`, `compose-stack-native-run2.log`, `compose-stack-native-run3.log`, `compose-stack-make-check.log` and `compose-stack-phase2-profile.log`. The stack uses one project network, kept attached by its DNS helper, and never the built-in bridge, so its own steps do not exercise [bridge reuse](NETWORK_BRIDGE_COLLISION.md); the profile's other cases have not been re-examined against that mechanism.
+
 ## Native networking startup investigation after c14755e
 
 The previous concurrency boundary is now reproduced without Compose Watch or a DockAir gateway. See [the networking investigation and upstream-report draft](NETWORK_STARTUP.md).
@@ -15,7 +27,7 @@ The exact mechanism inside the native stack or host environment remains unestabl
 
 ## Phase 2 single-gateway developer baseline
 
-**Result:** `make test-phase2` passed all **13 named native cases**, plus its SDK preflight and postflight. This is the bounded [Phase 2 contract](PHASE2.md), not full native-matrix or cross-client concurrency certification. Retained local evidence: `.build/temp/phase2-profile-final.log`.
+**Result:** `make test-phase2` passed all **13 named native cases**, plus its SDK preflight and postflight. (A 14th case was added later; see the stack entry above.) This is the bounded [Phase 2 contract](PHASE2.md), not full native-matrix or cross-client concurrency certification. Retained local evidence: `.build/temp/phase2-profile-final.log`.
 
 Environment: Apple Silicon, macOS **27.0.1**, Swift **6.4.2**, Apple Container CLI/server **1.7.1**, guest init **0.54.0**, Docker CLI **29.9.3**, Compose **5.7.0**, Node **26.2.0**. The user authorized refreshing the official init-image cache; no runtime default or service setting was changed. All profile workloads then used cached images, with no image builds, pruning, shared-builder start or global Docker configuration change. The existing DNS workflow may resolve `example.com`.
 

@@ -6,7 +6,7 @@ This repository started as [research](docs/README.md). Version **0.21.0** target
 
 ## Phase 2: single-gateway developer baseline
 
-`make test-phase2` verifies the [named day-to-day workflows](docs/PHASE2.md): Compose health/DNS/multiple networks, non-root Compose Watch and guest notifications, recovery, persistent ext4 data, and archive ownership. The cached-image-only profile runs 13 native cases sequentially and checks the complete SDK resource inventory before and after, including infrastructure images hidden by Apple's CLI.
+`make test-phase2` verifies the [named day-to-day workflows](docs/PHASE2.md): Compose health/DNS/multiple networks, non-root Compose Watch and guest notifications, recovery, persistent ext4 data, archive ownership, and a web app + PostgreSQL + Redis stack. The cached-image-only profile runs 14 native cases sequentially and checks the complete SDK resource inventory before and after, including infrastructure images hidden by Apple's CLI.
 
 **Known boundary:** on Apple Container 1.7.1 a network that loses its last guest and later gets one again can take over the host bridge another network is using, which breaks both networks' gateway, DNS and published-port access. It is [reproduced with Apple's CLI alone and does not need overlapping startup](docs/NETWORK_BRIDGE_COLLISION.md). Managed networks keep their service DNS helper attached; set `DOCKAIR_DEFAULT_NETWORK_ANCHOR=1` to keep an idle helper on the built-in bridge as well. The earlier [startup-ordering record](docs/NETWORK_STARTUP.md) is superseded on the cause. This is not full native-matrix, stress, or arbitrary-stack certification. No custom FSEvents bridge or memory-ballooning claim is implied.
 
@@ -286,6 +286,8 @@ docker compose -p dockair-dns -f examples/compose-dns/compose.yaml down
 DockAir-created networks resolve container names, short IDs and aliases, including shared aliases. Each network used as a workload's primary DNS network starts one additional 256 MiB, one-vCPU CoreDNS helper VM; removing the network removes its helper. New records converge within a few seconds. Helpers survive gateway shutdown with their last published records and recover after restart. See [service DNS behavior and limits](docs/SERVICE_DNS.md) and the exact [Compose verification matrix](docs/COMPOSE.md).
 
 For a complete build-and-edit workflow, the [Compose development example](examples/compose-development/README.md) builds a Python HTTP app, mounts its source from the host and connects to PostgreSQL by service name. Its verifier checks host edits, app recreation and database persistence across `down`/`up` with a Linux ext4 volume.
+
+The build-free [web app + PostgreSQL + Redis stack](examples/compose-stack/README.md) runs from cached images only. Compose Watch delivers its code and SQL migrations; a small dev server reloads the app and applies new migrations once, without restarting the container. Its verifier also covers app and gateway restarts, Redis caching and persistence of both stores across `down`/`up`.
 
 The [two-network example](examples/compose-multinet/README.md) connects one client to frontend and backend services:
 

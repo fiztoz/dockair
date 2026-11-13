@@ -1,4 +1,7 @@
-// Dependency-free helpers behind examples/compose-watch/verify.mjs.
+// Dependency-free helpers behind examples/compose-watch/verify.mjs, also used
+// by examples/compose-stack/verify.mjs. The defaults describe the Watch
+// verifier; the stack verifier passes its own workdir prefix, project prefix
+// and fixture kind.
 //
 // Everything here is exported so scripts/tests/compose-watch.test.mjs can cover
 // the private fixture gate, argument scoping, bounded output, timeouts,
@@ -15,12 +18,14 @@ import { basename, isAbsolute, join, resolve, sep } from "node:path";
 // A private copy of the example lives in a fresh directory with this prefix.
 // Cleanup only ever removes such an owned directory.
 export const WORKDIR_PREFIX = "dockair-compose-watch-";
-const WORKDIR_PATTERN = /^dockair-compose-watch-[A-Za-z0-9]{6,16}$/;
+// Any other verifier prefix must have the same owned shape.
+const WORKDIR_PREFIX_PATTERN = /^dockair-[a-z0-9]+(-[a-z0-9]+)*-$/;
 
 // Unique Compose projects only, so `down --volumes` can never touch a project
 // this verifier did not create.
 const PROJECT_PATTERN = /^dockair-[a-z0-9]+(-[a-z0-9]+)*$/;
 const PROJECT_MAX_LENGTH = 63;
+const PROJECT_PREFIX = "dockair-watch";
 
 // Entries copied into the private workdir. The verifier's own sources and the
 // README are not part of the fixture and never enter the container.
@@ -106,8 +111,11 @@ export function assertProject(project) {
 }
 
 /** A project name this verifier minted itself; no caller may choose one. */
-export function uniqueProject() {
-  return assertProject(`dockair-watch-${randomBytes(5).toString("hex")}`);
+export function uniqueProject(prefix = PROJECT_PREFIX) {
+  if (typeof prefix !== "string" || !PROJECT_PATTERN.test(prefix)) {
+    throw new Error(`project prefix "${prefix}" is not an owned dockair-* prefix`);
+  }
+  return assertProject(`${prefix}-${randomBytes(5).toString("hex")}`);
 }
 
 /**
@@ -417,10 +425,19 @@ export async function terminateWatch(child, { graceMs = 10_000, killGraceMs = 10
   return { ...forced, escalated: true };
 }
 
+function workdirPattern(prefix) {
+  if (typeof prefix !== "string" || !WORKDIR_PREFIX_PATTERN.test(prefix)) {
+    throw new Error(`workdir prefix "${prefix}" is not an owned dockair-*- prefix`);
+  }
+  // The prefix is restricted to [a-z0-9-], so it needs no escaping here.
+  return new RegExp(`^${prefix}[A-Za-z0-9]{6,16}$`, "u");
+}
+
 /** A fresh private workdir; the only directory this verifier may delete. */
-export function createWorkdir(base = tmpdir()) {
-  const directory = mkdtempSync(join(base, WORKDIR_PREFIX));
-  assertRemovablePath(directory, base);
+export function createWorkdir(base = tmpdir(), prefix = WORKDIR_PREFIX) {
+  workdirPattern(prefix);
+  const directory = mkdtempSync(join(base, prefix));
+  assertRemovablePath(directory, base, prefix);
   return directory;
 }
 
@@ -429,7 +446,8 @@ export function createWorkdir(base = tmpdir()) {
  * verifier's own prefix. Any caller-supplied path outside that shape is
  * rejected instead of being deleted.
  */
-export function assertRemovablePath(path, base = tmpdir()) {
+export function assertRemovablePath(path, base = tmpdir(), prefix = WORKDIR_PREFIX) {
+  const pattern = workdirPattern(prefix);
   if (typeof path !== "string" || path.length === 0) throw new TypeError("workdir path is required");
   if (path.includes("\0")) throw new Error("workdir path contains a NUL byte");
   const root = resolve(base);
@@ -437,19 +455,19 @@ export function assertRemovablePath(path, base = tmpdir()) {
   if (target === root || target === resolve("/")) throw new Error(`refusing to remove ${target}: not an owned workdir`);
   if (!target.startsWith(root + sep)) throw new Error(`refusing to remove ${target}: outside ${root}`);
   const name = basename(target);
-  if (!WORKDIR_PATTERN.test(name) || target !== join(root, name)) {
-    throw new Error(`refusing to remove ${target}: not an owned ${WORKDIR_PREFIX}* workdir`);
+  if (!pattern.test(name) || target !== join(root, name)) {
+    throw new Error(`refusing to remove ${target}: not an owned ${prefix}* workdir`);
   }
   return target;
 }
 
-export function removeWorkdir(path, base = tmpdir()) {
-  rmSync(assertRemovablePath(path, base), { recursive: true, force: true });
+export function removeWorkdir(path, base = tmpdir(), prefix = WORKDIR_PREFIX) {
+  rmSync(assertRemovablePath(path, base, prefix), { recursive: true, force: true });
 }
 
 /** Copy only the fixture entries into the private workdir. */
-export function copyExample(source, workdir, entries = EXAMPLE_ENTRIES) {
-  assertRemovablePath(workdir);
+export function copyExample(source, workdir, entries = EXAMPLE_ENTRIES, prefix = WORKDIR_PREFIX) {
+  assertRemovablePath(workdir, tmpdir(), prefix);
   const copied = [];
   for (const entry of entries) {
     const from = join(source, entry);
@@ -481,7 +499,7 @@ function assertDirectChild(root, path, what) {
  * same-user fixture root and nothing else, before any docker command runs. It
  * is not a security boundary against a malicious same-user caller.
  */
-export function validateVerifyRoot(env = process.env) {
+export function validateVerifyRoot(env = process.env, kind = FIXTURE_KIND) {
   const rootValue = env.DOCKAIR_VERIFY_ROOT;
   if (typeof rootValue !== "string" || rootValue.length === 0) {
     throw fail("fixture", "DOCKAIR_VERIFY_ROOT is required; an ordinary Docker daemon or context is not accepted");
@@ -537,7 +555,7 @@ export function validateVerifyRoot(env = process.env) {
   if (fixture === null || typeof fixture !== "object" || Array.isArray(fixture)) {
     throw fail("fixture", "the fixture description is not an object");
   }
-  if (fixture.kind !== FIXTURE_KIND) throw fail("fixture", `the fixture description is not a ${FIXTURE_KIND} fixture`);
+  if (fixture.kind !== kind) throw fail("fixture", `the fixture description is not a ${kind} fixture`);
   if (fixture.restartSupported !== undefined && typeof fixture.restartSupported !== "boolean") {
     throw fail("fixture", "the fixture restartSupported marker is not a boolean");
   }
@@ -551,7 +569,7 @@ export function validateVerifyRoot(env = process.env) {
     dockerConfig,
     tmp,
     dataDir,
-    kind: FIXTURE_KIND,
+    kind,
     restartSupported: fixture.restartSupported === true,
   });
 }
@@ -748,12 +766,16 @@ export async function assertDockairStatus(fixture, { timeoutMs = 10_000, signal 
 }
 
 /**
- * Minimal JSON GET with a bounded body. The timeout is a plain timer that is
- * always cleared, so a finished or aborted request never leaves a live timer
- * (and therefore a lingering process) behind.
+ * Minimal JSON request with a bounded body: a GET by default, or a POST of a
+ * JSON object when `body` is given. Any 2xx status is accepted. The timeout is
+ * a plain timer that is always cleared, so a finished or aborted request never
+ * leaves a live timer (and therefore a lingering process) behind.
  */
-export async function httpJson(url, { timeoutMs = 10_000, signal } = {}) {
+export async function httpJson(url, { timeoutMs = 10_000, signal, body } = {}) {
   if (!Number.isInteger(timeoutMs) || timeoutMs <= 0) throw new TypeError("timeout must be a positive integer");
+  if (body !== undefined && (body === null || typeof body !== "object" || Array.isArray(body))) {
+    throw new TypeError("request body must be a JSON object");
+  }
   if (signal?.aborted) throw abortError(signal);
   const controller = new AbortController();
   const onAbort = () => controller.abort();
@@ -764,26 +786,30 @@ export async function httpJson(url, { timeoutMs = 10_000, signal } = {}) {
     controller.abort();
   }, timeoutMs);
   try {
+    const request =
+      body === undefined
+        ? { headers: { accept: "application/json" } }
+        : { method: "POST", headers: { accept: "application/json", "content-type": "application/json" }, body: JSON.stringify(body) };
     let response;
     try {
-      response = await fetch(url, { headers: { accept: "application/json" }, signal: controller.signal });
+      response = await fetch(url, { ...request, signal: controller.signal });
     } catch {
       if (signal?.aborted) throw abortError(signal);
       if (timedOut) throw fail("request", "guest endpoint request timed out");
       throw fail("request", "guest endpoint request failed");
     }
-    let body;
+    let text;
     try {
-      body = await response.text();
+      text = await response.text();
     } catch {
       if (signal?.aborted) throw abortError(signal);
       if (timedOut) throw fail("request", "guest endpoint request timed out");
       throw fail("request", "guest endpoint response failed");
     }
     if (!response.ok) throw fail("request", `guest endpoint answered ${Number(response.status) || 0}`);
-    if (body.length > STATUS_MAX_BYTES) throw fail("request", "guest endpoint response is too large");
+    if (text.length > STATUS_MAX_BYTES) throw fail("request", "guest endpoint response is too large");
     try {
-      return JSON.parse(body);
+      return JSON.parse(text);
     } catch {
       throw fail("request", "guest endpoint returned invalid JSON");
     }

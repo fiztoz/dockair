@@ -30,7 +30,9 @@ private struct Phase2Receipt: Codable, Sendable {
     let result: String
 }
 
-private struct Phase2ProfileSnapshot: Codable, Equatable, Sendable {
+/// Native identities and states; also the before/after guard of the Compose
+/// example verifiers in `NativeComposeFixture.swift`.
+struct Phase2ProfileSnapshot: Codable, Equatable, Sendable {
     let version: Int
     let containers: [String: String]
     let networks: [String]
@@ -131,7 +133,7 @@ private func phase2NetworkIdentity(_ network: JSON) throws -> String {
     #expect(throws: APIError.self) { try phase2NetworkIdentity(["name": "not-a-resource-id"]) }
 }
 
-private func capturePhase2Profile(_ runtime: NativeRuntime) async throws -> Phase2ProfileSnapshot {
+func capturePhase2Profile(_ runtime: NativeRuntime) async throws -> Phase2ProfileSnapshot {
     var containers: [String: String] = [:]
     for container in try await runtime.containers() {
         let id = container["configuration"]["id"].string
@@ -160,7 +162,9 @@ func nativePhase2ProfilePreflight() async throws {
     // NativeRuntime enforces the Apple Container 1.7 compatibility gate.
     let runtime = try await NativeRuntime()
     // Cached references only: a miss must fail here rather than download.
-    var requiredImages = ["alpine:3.22", "python:3.12-alpine", serviceDNSImage]
+    var requiredImages = [
+        "alpine:3.22", "python:3.12-alpine", "postgres:17.6-alpine", "redis:7.4.5-alpine", serviceDNSImage,
+    ]
     if let selectedInit = ProcessInfo.processInfo.environment["DOCKAIR_INIT_IMAGE"] {
         requiredImages.append(selectedInit)
     }
