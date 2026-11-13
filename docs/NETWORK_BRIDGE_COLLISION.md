@@ -99,8 +99,9 @@ source or from these probes.
 
 ## Consequences for DockAir
 
-- Starting workloads sequentially is **not** a sufficient control. The Phase 2
-  profile passes because of its ordering, not because it avoids overlap.
+- Starting workloads sequentially is **not** a sufficient control. The
+  [Phase 2 profile](PHASE2.md)'s ordering has not been re-examined against this
+  mechanism, so its pass should not be read as evidence that sequencing is safe.
 - Any flow that empties a network and later reuses it while another network is
   active can break both networks. Using `default` after a user network has
   started is the common case.
