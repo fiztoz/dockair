@@ -28,6 +28,7 @@ public actor Gateway {
     var anchorError: String?
     var anchorRetired = false
     var subscribers: [String: AsyncStream<JSON>.Continuation] = [:]
+    var eventHistory = EventHistory()
     var consoles: [String: ConsoleSession] = [:]
     var execTasks: [String: Task<Void, Never>] = [:]
     var shutdown: (@Sendable () async -> Void)?

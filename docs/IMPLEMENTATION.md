@@ -60,7 +60,10 @@ DockAir targets macOS and Apple's container stack. Swift lets it use public nati
 | Ports.swift | IPv4 TCP/UDP request validation, temporary socket reservations and persisted automatic host-port allocation |
 | JSON.swift, Translation.swift | Sendable JSON values, validation and Docker response mapping, including shared network identities: configured endpoints projected in every state, overlaid by live Apple attachments while running |
 | Store.swift, Volumes.swift | Atomic state, exclusive lock, snapshot-scoped container reference resolution, shared directories, journaled ext4 disks and reference checks |
-| Streams.swift | Docker multiplexing, logs, attached/detached exec sessions and live events |
+| Streams.swift | Docker multiplexing, logs, attached/detached exec sessions and the `/events` handler that selects replay, subscribes and applies filters in one actor turn |
+| EventWindow.swift | `since`/`until` parsing as Moby's `ParseTimestamps` (Unix seconds with optional fraction, Go `strconv` error text), the `since`-after-`until` check and the past/future `until` decision; independent of the gateway |
+| EventHistory.swift | Ring of the newest 256 events, held in the gateway actor and never persisted, with Moby's `loadBufferedEvents` selection (inclusive bounds, oldest first, filter applied) |
+| EventFeed.swift | One `/events` response: replay written directly to the client, then the live stream with an optional `until` timer; replay bypasses the 64-event live buffer |
 | ExecOutput.swift | One-frame exec output handoff, acknowledgement after socket delivery and disconnect/cancellation release |
 | Attach.swift, Console.swift, ConsoleInput.swift | Pre-start attachment, persistent TTY input, duplex sockets, detach keys and terminal resizing |
 | Reconciliation.swift | Startup and periodic native-run discovery, process reconnection and stale-observer protection |

@@ -319,6 +319,7 @@ extension Gateway {
             "scope": "local", "time": .integer(Int64(now)), "timeNano": .integer(Int64(now * 1_000_000_000)),
             "status": .string(action), "id": .string(id),
         ]
+        eventHistory.record(event)
         for (id, continuation) in subscribers {
             if case .dropped = continuation.yield(event) {
                 continuation.finish()
@@ -327,30 +328,37 @@ extension Gateway {
         }
     }
     func events(_ request: Request) throws -> Response {
-        let filters = try request.filters(["type", "event", "container", "label"])
-        if !request.value("since").isEmpty || !request.value("until").isEmpty {
-            throw unsupported("historical or time-bounded events")
+        let feed = try openEvents(request)
+        return Response(contentType: "application/json") { output in
+            try await feed.run { try await output.json($0) }
         }
+    }
+    /// Synchronous on purpose: no `emit` can run between choosing the replayed
+    /// history and subscribing for the live stream.
+    func openEvents(_ request: Request, now: Date = Date()) throws -> EventFeed {
+        let window = try EventWindow(since: request.value("since"), until: request.value("until"))
+        let filters = try request.filters(["type", "event", "container", "label"])
+        let include: @Sendable (JSON) -> Bool = { event in
+            matches(filters["type"], { $0 == event["Type"].string })
+                && matches(filters["event"], { $0 == event["Action"].string })
+                && matches(
+                    filters["container"],
+                    {
+                        $0 == event["Actor"]["ID"].string || $0 == event["Actor"]["Attributes"]["name"].string
+                            || event["Actor"]["ID"].string.hasPrefix($0)
+                    })
+                && matchesLabels(event["Actor"]["Attributes"], filters["label"])
+        }
+        let replay = eventHistory.replay(window, where: include)
+        let instant = EventTimestamp(now)
+        if window.endsInPast(instant) { return EventFeed(replay: replay, live: nil, deadline: nil, include: include) }
         let id = newID()
         let (stream, continuation) = AsyncStream.makeStream(of: JSON.self, bufferingPolicy: .bufferingOldest(64))
         subscribers[id] = continuation
         continuation.onTermination = { _ in Task { await self.unsubscribe(id) } }
-        return Response(contentType: "application/json") { output in
-            for await event in stream {
-                try Task.checkCancellation()
-                guard matches(filters["type"], { $0 == event["Type"].string }),
-                    matches(filters["event"], { $0 == event["Action"].string }),
-                    matches(
-                        filters["container"],
-                        {
-                            $0 == event["Actor"]["ID"].string || $0 == event["Actor"]["Attributes"]["name"].string
-                                || event["Actor"]["ID"].string.hasPrefix($0)
-                        }),
-                    matchesLabels(event["Actor"]["Attributes"], filters["label"])
-                else { continue }
-                try await output.json(event)
-            }
-        }
+        return EventFeed(
+            replay: replay, live: .init(stream: stream, finish: { continuation.finish() }),
+            deadline: window.remaining(instant), include: include)
     }
     private func unsubscribe(_ id: String) { subscribers.removeValue(forKey: id) }
 }

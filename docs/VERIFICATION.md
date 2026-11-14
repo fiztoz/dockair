@@ -1,5 +1,19 @@
 # Swift verification record
 
+## Bounded event history for `since`/`until` (2026-11-14)
+
+**Summary:** `GET /events` rejected `since` and `until` with `501`. It now replays a bounded in-memory history, then continues live or ends, following Moby 26.1.0. Semantics were read from the pinned source (`daemon/events/events.go`, `api/server/router/system/system_routes.go`, `api/types/time/timestamp.go`), not a live Docker daemon; the exact rules and the deliberate differences (`400` instead of Moby's `500` for malformed values, no replay/live duplicate window, replay outside the 64-event live buffer) are in [COMPATIBILITY.md](COMPATIBILITY.md). History is memory only and is lost when the gateway restarts. Logs `since`/`until` are unchanged and still unsupported.
+
+**What ran:**
+
+- `make check`: **166 Node tests**, **15 Bun tests**, syntax checks and strict Swift format lint passed; **478 declared Swift tests, 425 successful named tests and 53 opt-in native skips, no failures** (the previous record was 450 declared, 397 successful, 53 skips). Native opt-ins were not set, so no native VM, `container` CLI or service was touched.
+- New tests: `EventWindowTests` (every accepted form: integer, signed, fractional with 1 to 10 digits, empty and `-1` as unset, signed fraction carry; thirteen malformed inputs with Moby's `strconv` text; since-after-until with raw values; past, present and future `until`; `UnixNano` wrap), `EventHistoryTests` (256-event ring eviction, inclusive bounds, oldest-first order, `until=0` unbounded quirk, filter on replay, scan stop at first older event), `EventStreamTests` (gateway level: `400` before subscribing, validation before filters, live-only without bounds, past `until` ends after replay, future `until` streams then ends at the deadline, far-future `until` (including the largest accepted value, `9223372036854775807.999999999`) stays open until the client leaves, `since` replay then live in order, no loss or repeat at every one of 61 replay/live splits and under a concurrent emitter, full-ring replay not tripping the live buffer, slow live subscribers still disconnected, type/event/container/label filters on replay and live) and `EventStreamClientTests` driving the real Docker CLI (`docker events` with RFC 3339, Unix, fractional and duration bounds, filters, an `--until=-2s` run that replays, streams a live `volume create` and exits by itself) plus raw API checks for the NDJSON fields and three `400` messages, through `scripts/tests/fixtures/events-client.ts`.
+- A first draft of the replay/live boundary test subscribed only after all events had been emitted, so it exercised nothing; this was found by printing the replay size per round (always 60) and replaced by deterministic splits and a genuinely concurrent emitter.
+
+**Not verified:** behavior against a live Docker daemon, a native VM or Apple Container (none applies: events originate in the gateway), very large or long-running event volumes, and clock changes during a run. Remote CI was not run.
+
+Evidence (ignored, under `.build/temp/`): `events-history-make-check.log`.
+
 ## Image inspect and info identity consistency (2026-11-14)
 
 **Summary:** the grouped image-list follow-up now makes `/info.Images` count distinct native descriptor IDs and makes `/images/{name}/json` expose all matching tag/digest references. This increment was verified on `main` from base `ebccdee`, alongside the preserved ONBUILD, Compose rebuild and image-list work.
