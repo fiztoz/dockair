@@ -5,6 +5,7 @@ DEVELOPER_DIR ?= $(shell if test -d /Applications/Xcode.app/Contents/Developer; 
 export DEVELOPER_DIR
 SWIFT ?= xcrun swift
 NODE ?= node
+BUN ?= bun
 JOBS ?= 8
 
 build:
@@ -23,9 +24,11 @@ check-syntax:
 	"$(NODE)" -e 'if (process.versions.bun || process.release.name !== "node" || process.versions.node.split(".")[0] !== "26") { console.error("Syntax checks require Node.js 26"); process.exit(1); }'
 	git ls-files -z -- '*.js' '*.mjs' '*.cjs' | xargs -0 -n1 "$(NODE)" --check
 
-# Node.js 26 offline regressions; no npm packages or native VMs required.
+# Existing Node.js 26 regressions plus new TypeScript/Bun tests.
+# Neither suite needs packages, native VMs or a running builder.
 test-scripts: check-syntax
 	"$(NODE)" --test scripts/tests/*.test.mjs
+	"$(BUN)" test scripts/tests/*.test.ts
 
 test-native:
 	FILTER="$(FILTER)" ./scripts/verify-native.sh

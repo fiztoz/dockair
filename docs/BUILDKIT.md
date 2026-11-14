@@ -30,6 +30,12 @@ This is a defined Docker-driver slice, not a complete engine image store. Multip
 
 Classic Docker API builds preserve an existing native builder's CPU/memory, managed color environment and SSH mode, avoiding replacement when the gateway inherits different terminal settings. A missing agent for an SSH-enabled builder fails explicitly. Do not reconfigure or stop the shared builder while builds are active; direct native CLI invocations still follow Apple's own configuration reconciliation.
 
+## Separate bounded native acceptance
+
+`nativeCommitOnBuildOrderedOnce` now verifies an owned stopped-container commit with ordered `ONBUILD` instructions, exact image-inspect metadata, a Docker-driver child build that executes them as `AB`, an empty consumed trigger list on the child, and the child's exact output. It requires `DOCKAIR_TEST_RUNTIME`, `DOCKAIR_TEST_BUILD=1`, `DOCKAIR_TEST_ONBUILD=1`, an already-running builder and cached Alpine/infrastructure images. Source/child containers run network-isolated. Cleanup drains the private gateway and verifies ownership before deleting test containers or untagging exact test image references with GC disabled; the full SDK inventory must match its baseline.
+
+The separate [Compose Watch rebuild fixture](../examples/compose-rebuild/README.md) proves one watched build-input edit replaces only the app while PostgreSQL/Redis identities and seeded data survive. Both cases passed on Apple Container 1.7.1, Docker 29.9.3 and Buildx 0.39.0; the Watch case used Compose 5.7.1 and Bun 1.4.4. They write the shared builder cache, leave the builder running, and do not extend the build-free Phase 2 profile or certify the full native build matrix. See [the verification record](VERIFICATION.md).
+
 ## Remote driver
 
 The [Buildx remote driver](https://docs.docker.com/build/builders/drivers/remote/) retains a transparent connection through native exec, including BuildKit's bidirectional session traffic. Its output and capability behavior are independent of the Docker adapter.

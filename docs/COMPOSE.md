@@ -88,6 +88,19 @@ The [compose-stack example](../examples/compose-stack/README.md) is build-free: 
 
 Compose 5.7.0's `initial_sync` copies files without restarting the service, even for a `sync+restart` rule, so this stack does not rely on `sync+restart` to apply its first migrations.
 
+## Opt-in Compose Watch rebuild
+
+The separate [compose-rebuild fixture](../examples/compose-rebuild/README.md) passed natively on Apple Container **1.7.1**, Docker **29.9.3**, Compose **5.7.1**, Buildx **0.39.0** and Bun **1.4.4**. It uses a private gateway, cached Python/PostgreSQL/Redis images, whole-vCPU limits and two ext4 data volumes. The app serves a file copied into its image, not a bind mount; PostgreSQL/Redis are seeded and queried through `compose exec`, not through the app.
+
+| Workflow | Coverage |
+| --- | --- |
+| Initial Docker-driver build and `up --no-build --pull never --wait` | Cached base, no workload image pulls, all services healthy |
+| `watch --no-up` and one build-input edit | Waits for Watch readiness; image rebuild replaces the app and serves new baked HTTP content on its re-resolved published port |
+| Dependency isolation | PostgreSQL/Redis container IDs, `StartedAt` and seeded values remain unchanged |
+| Cleanup | Watch stops before ownership-checked teardown; exact test image untagging disables GC; full SDK inventory restored |
+
+This case requires explicit `DOCKAIR_TEST_BUILD=1` and `DOCKAIR_TEST_COMPOSE_REBUILD=1` opt-ins and an already-running builder. It **writes shared BuildKit cache** and is deliberately not added to the build-free Phase 2 profile. Short generated project names leave room for Compose's temporary recreation name within the 63-character limit. See the [verification record](VERIFICATION.md) for failures found during fixture development, cleanup evidence and limits.
+
 ## Outside this matrix
 
 Dynamic network connect/disconnect, gateway priorities, Swarm deployment options and arbitrary existing Compose stacks remain outside this matrix. `docker update` has the bounded contract described in [compatibility](COMPATIBILITY.md). Additional Buildx operations have their own [build matrix](BUILDKIT.md). The Opossum example is a separate native integration.

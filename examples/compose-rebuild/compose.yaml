@@ -1,0 +1,73 @@
+services:
+  app:
+    image: ${REBUILD_IMAGE:?REBUILD_IMAGE is required}
+    pull_policy: never
+    labels: &owner
+      com.dockair.tests.compose-rebuild.owner: ${REBUILD_OWNER:?REBUILD_OWNER is required}
+    build:
+      context: ./app
+      network: none
+      labels: *owner
+    ports:
+      - "127.0.0.1::8000"
+    depends_on:
+      db:
+        condition: service_healthy
+      cache:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python3", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/', timeout=2).read()"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+    mem_limit: 256m
+    cpus: 1
+    develop:
+      watch:
+        - action: rebuild
+          path: ./app/message.txt
+  db:
+    image: postgres:17.6-alpine
+    pull_policy: never
+    labels: *owner
+    environment:
+      POSTGRES_PASSWORD: local-dev
+    volumes:
+      - db-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U postgres"]
+      interval: 2s
+      timeout: 2s
+      retries: 30
+    mem_limit: 512m
+    cpus: 1
+  cache:
+    image: redis:7.4.5-alpine
+    pull_policy: never
+    labels: *owner
+    command: ["redis-server", "--appendonly", "yes"]
+    volumes:
+      - cache-data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 2s
+      timeout: 2s
+      retries: 30
+    mem_limit: 256m
+    cpus: 1
+networks:
+  default:
+    labels: *owner
+volumes:
+  db-data:
+    labels: *owner
+    driver: local
+    driver_opts:
+      type: ext4
+      size: 1G
+  cache-data:
+    labels: *owner
+    driver: local
+    driver_opts:
+      type: ext4
+      size: 256M

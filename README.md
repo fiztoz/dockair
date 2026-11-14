@@ -58,7 +58,7 @@ If the context already exists, skip its creation. For a custom data directory, u
 
 Published ports need Local Network access for Apple's `container-runtime-linux` helper. If macOS requests it, allow access for that helper; its setting is under Privacy & Security → Local Network.
 
-DockAir’s executable, gateway, runtime adapter and unit tests are Swift; client verification scripts use JavaScript on Node.js 26. SwiftNIO serves the Docker API; Apple’s `ContainerAPIClient` manages containers, images, networking and sandbox processes over XPC. Classic builds invoke Apple’s Swift `container build` command; Buildx sessions connect to its native BuildKit daemon. Apple Container owns the microVMs. Stopping DockAir leaves running containers intact.
+DockAir’s executable, gateway, runtime adapter and unit tests are Swift; existing client verification scripts use JavaScript on Node.js 26, while new verification scripts use TypeScript on Bun. SwiftNIO serves the Docker API; Apple’s `ContainerAPIClient` manages containers, images, networking and sandbox processes over XPC. Classic builds invoke Apple’s Swift `container build` command; Buildx sessions connect to its native BuildKit daemon. Apple Container owns the microVMs. Stopping DockAir leaves running containers intact.
 
 ## Commands
 
@@ -289,6 +289,8 @@ For a complete build-and-edit workflow, the [Compose development example](exampl
 
 The build-free [web app + PostgreSQL + Redis stack](examples/compose-stack/README.md) runs from cached images only. Compose Watch delivers its code and SQL migrations; a small dev server reloads the app and applies new migrations once, without restarting the container. Its verifier also covers app and gateway restarts, Redis caching and persistence of both stores across `down`/`up`.
 
+The separate opt-in [Compose Watch rebuild fixture](examples/compose-rebuild/README.md) verifies a baked file change rebuilding the app image and replacing only the app, while PostgreSQL/Redis identities and seeded data survive. Unlike the build-free profile, it requires an already-running BuildKit builder and writes its shared cache.
+
 The [two-network example](examples/compose-multinet/README.md) connects one client to frontend and backend services:
 
 ```sh
@@ -399,12 +401,12 @@ Follow-up checks separated covered-window timer delays from a guest I/O deadlock
 
 ## Development and verification
 
-All Node-side scripts and tests use **JavaScript on Node.js 26**; there is no TypeScript or Bun requirement. The offline regressions use Node's built-in `node:test` runner and the same Node executable for helper subprocesses. `.nvmrc` selects Node 26 locally (`nvm use`) and in CI. No npm install, editor or native VM is required for the offline suite. `make test` invokes the Swift suite; its optional real-client checks use installed CLIs. `make check-syntax` validates tracked JavaScript with Node's parse-only `--check`, rejecting other runtimes before enumerating files. `make test-scripts` runs that preflight and the JavaScript tests.
+Existing scripts and regressions use **JavaScript on Node.js 26**, with Node's built-in `node:test` runner and the same Node executable for helper subprocesses. New verification scripts and tests use **TypeScript on Bun**; CI pins Bun **1.4.4**. `.nvmrc` selects Node 26 locally (`nvm use`) and in CI. Both runtimes are required for `make check`; no npm install, editor, native VM or running builder is required for the offline suite. `make test` invokes the Swift suite; its optional real-client checks use installed CLIs. `make check-syntax` validates tracked JavaScript with Node's parse-only `--check`, rejecting other runtimes before enumerating files. `make test-scripts` runs that preflight, the JavaScript tests, and `bun test scripts/tests/*.test.ts`. Override the executable with `BUN=/path/to/bun` if needed.
 
 **Native-test scope matters:** the unfiltered native suite below is not a read-only check. It can pull missing images, and `nativeImagePrunePrimitivesUntagOneExactReference` performs garbage collection of unreferenced blobs in Apple's shared image store. Build-enabled tests also use the shared builder/cache. When existing resources must remain unchanged, use an explicitly selected, cached-image batch instead; see the [scoped native verification record](docs/VERIFICATION.md#scoped-native-continuation-after-guided-installation).
 
 ```sh
-make check          # Swift formatting/tests and offline JavaScript/Node 26 tests
+make check          # Swift formatting/tests and offline Node 26 + TypeScript/Bun tests
 make build          # bin/dockair
 
 # Real Docker CLI / Apple microVM tests (the Apple service must be running):
