@@ -1,5 +1,13 @@
 # Swift verification record
 
+## Commit WORKDIR normalization (2026-11-14)
+
+**Root cause:** `commitChanges` built a relative `WORKDIR` as `(current.isEmpty ? "/" : current) + "/" + argument`, so a change with no current directory (the usual case, because `changes` start from the request body, not the image) produced `//app`, and an absolute argument was stored uncleaned. Moby 26.1.0's `normalizeWorkdir` ([dispatchers_unix.go](https://raw.githubusercontent.com/moby/moby/v26.1.0/builder/dockerfile/dispatchers_unix.go) lines 16-26) is `filepath.Join("/", current, requested)` for a relative path and `filepath.Clean(requested)` for an absolute one.
+
+**Fix:** `cleanedAbsolutePath` is Go's lexical `Clean` for slash-separated absolute paths, and the `WORKDIR` case uses it for both forms. Nothing else in the change parser moves.
+
+**Validation:** `commitWorkdirChangesFollowMobysNormalizeWorkdir` (eight cases: empty and nonempty current directory, `..`, `.`, repeated and trailing slashes, root) and `commitRelativeWorkdirChangeWithoutACurrentDirectoryIsRooted`, which commits through the gateway and reads the OCI configuration. `swift test --filter commit` passed **12/12** tests (the ten earlier commit tests plus these two); before the fix the table test failed 7 of its 8 cases. The full gate is recorded with the import commit above this one. The existing `commitChangesApplyTheDockerfileSubset` still passes (a relative `WORKDIR app` over `/srv` is `/srv/app`). Native commit was not run.
+
 ## Bounded event history for `since`/`until` (2026-11-14)
 
 **Summary:** `GET /events` rejected `since` and `until` with `501`. It now replays a bounded in-memory history, then continues live or ends, following Moby 26.1.0. Semantics were read from the pinned source (`daemon/events/events.go`, `api/server/router/system/system_routes.go`, `api/types/time/timestamp.go`), not a live Docker daemon; the exact rules and the deliberate differences (`400` instead of Moby's `500` for malformed values, no replay/live duplicate window, replay outside the 64-event live buffer) are in [COMPATIBILITY.md](COMPATIBILITY.md). History is memory only and is lost when the gateway restarts. Logs `since`/`until` are unchanged and still unsupported.

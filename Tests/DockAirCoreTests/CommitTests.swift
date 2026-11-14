@@ -124,6 +124,33 @@ private func sha256(_ data: Data) -> String {
     #expect(entry["Cmd"] == .null)
 }
 
+@Test(arguments: [
+    ("", "app", "/app"), ("/srv", "app", "/srv/app"), ("/srv", "../x/./y", "/x/y"), ("", "/a//b/", "/a/b"),
+    ("/a", "/b/./c", "/b/c"), ("/a/", "b/", "/a/b"), ("", "..", "/"), ("/", "app", "/app"),
+])
+func commitWorkdirChangesFollowMobysNormalizeWorkdir(current: String, requested: String, expected: String) throws {
+    let base: JSON = current.isEmpty ? [:] : ["WorkingDir": .string(current)]
+    #expect(try commitChanges(base, changes: ["WORKDIR " + requested])["WorkingDir"].string == expected)
+}
+
+@Test func commitRelativeWorkdirChangeWithoutACurrentDirectoryIsRooted() async throws {
+    try await withCommitFixture { f in
+        _ = try await f.container("workdir")
+        // An empty current directory used to produce "//app".
+        #expect(try await f.commit("container=workdir&changes=WORKDIR%20app").status == 201)
+        let (_, _, empty, _) = try await f.layout(0)
+        #expect(empty["config"]["WorkingDir"] == "/app")
+        // A body directory is the current one; `..` and a trailing slash are cleaned like filepath.Join.
+        let body = Data(#"{"WorkingDir":"/srv"}"#.utf8)
+        #expect(try await f.commit("container=workdir&changes=WORKDIR%20..%2Fapp%2Fcache%2F", body: body).status == 201)
+        let (_, _, joined, _) = try await f.layout(1)
+        #expect(joined["config"]["WorkingDir"] == "/app/cache")
+        #expect(try await f.commit("container=workdir&changes=WORKDIR%20app%2F.", body: body).status == 201)
+        let (_, _, nested, _) = try await f.layout(2)
+        #expect(nested["config"]["WorkingDir"] == "/srv/app")
+    }
+}
+
 @Test func commitOnBuildChangesPreserveOrderedTriggerText() throws {
     let changed = try commitChanges(
         ["OnBuild": ["RUN existing"]],

@@ -211,9 +211,11 @@ func commitChanges(_ base: JSON, changes: [String]) throws -> JSON {
                 config["Volumes"][path] = [:]
             }
         case "WORKDIR":
+            // Moby's `normalizeWorkdir`: `filepath.Clean` of an absolute path, or
+            // `filepath.Join("/", current, requested)`, so an empty current is "/".
             let current = config["WorkingDir"].string
             config["WorkingDir"] = .string(
-                argument.hasPrefix("/") ? argument : (current.isEmpty ? "/" : current) + "/" + argument)
+                cleanedAbsolutePath(argument.hasPrefix("/") ? argument : "/" + current + "/" + argument))
         case "USER": config["User"] = .string(argument)
         case "STOPSIGNAL": config["StopSignal"] = .string(argument)
         default: throw invalid("\(parts[0]) is not a valid change command")
@@ -239,6 +241,20 @@ private func commitOnBuildTrigger(_ trigger: String) throws -> String {
         throw invalid("ONBUILD line continuations and heredocs are not supported in commit changes")
     }
     return trigger
+}
+
+/// Go's `filepath.Clean` for a slash-separated absolute path.
+func cleanedAbsolutePath(_ path: String) -> String {
+    var parts: [Substring] = []
+    for part in path.split(separator: "/") {
+        if part == "." { continue }
+        if part == ".." {
+            _ = parts.popLast()
+        } else {
+            parts.append(part)
+        }
+    }
+    return "/" + parts.joined(separator: "/")
 }
 
 private func commandForm(_ argument: String) -> [String] {
