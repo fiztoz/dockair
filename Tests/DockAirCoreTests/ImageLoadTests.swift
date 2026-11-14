@@ -71,7 +71,10 @@ func imageLoadRetainsStagingUntilNativeImportFinishes(disconnectFirst: Bool) asy
     for (query, body, status) in [
         ("?platform=linux/arm64", imageLoadArchive(), 501),
         ("?quiet=perhaps", imageLoadArchive(), 400),
-        ("", tarEntry(name: "manifest.json", content: "[]"), 501),
+        // A classic archive is converted, so an empty manifest is a client error rather than an unsupported format.
+        ("", tarEntry(name: "manifest.json", content: "[]"), 400),
+        ("", tarEntry(name: "repositories", content: "{}"), 501),
+        ("", tarEntry(name: "unrelated", content: "x"), 501),
         ("", imageLoadArchive(layout: #"{"imageLayoutVersion":"2.0.0"}"#), 501),
         ("", imageLoadArchive(layout: "{"), 400),
         ("", imageLoadArchive(index: "{"), 400),

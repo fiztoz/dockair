@@ -144,10 +144,15 @@ func archivePath(_ name: String) throws -> String {
 /// With `collectOwnership` it also returns the numeric owner each entry declared,
 /// keyed by the same normalized path it stages. It always reports the
 /// directories it had to invent, because no tar header may describe them.
+///
+/// With `recordSymlinks` a symlink entry is not an error, but it is still never
+/// created: its path and target text are returned in `ArchiveExtraction.symlinks`
+/// for the caller to resolve inside the archive. No path under a recorded link
+/// may be extracted, so nothing on disk can ever be reached through one.
 @discardableResult
 func extractBuild(
     _ input: Data, to directory: String, limit: Int = maxBuildBytes, preserveMetadata: Bool = false,
-    collectOwnership: Bool = false
+    collectOwnership: Bool = false, recordSymlinks: Bool = false
 ) throws -> ArchiveExtraction {
     guard input.count <= limit else { throw invalid("build context exceeds byte limit") }
     let data = input.starts(with: [0x1f, 0x8b]) ? try gunzip(input, limit: limit) : input
@@ -157,6 +162,7 @@ func extractBuild(
     var owners: [String: ArchiveOwner] = [:]
     var declared: Set<String> = []
     var synthesized: Set<String> = []
+    var symlinks: [String: String] = [:]
     var pax: [String: String] = [:]
     var directories: [(String, Int, Date)] = []
     // Moby only creates a parent that the destination lacks, and never rewrites
@@ -175,7 +181,8 @@ func extractBuild(
     }
     func extraction() -> ArchiveExtraction {
         ArchiveExtraction(
-            owners: collectOwnership ? owners : [:], impliedDirectories: synthesized.subtracting(declared))
+            owners: collectOwnership ? owners : [:], impliedDirectories: synthesized.subtracting(declared),
+            symlinks: symlinks)
     }
     while offset + 512 <= data.count {
         try Task.checkCancellation()
@@ -251,6 +258,8 @@ func extractBuild(
         } else {
             modified = Date()
         }
+        var linkTarget = ""
+        if recordSymlinks, type == 50 { linkTarget = try pax["linkpath"] ?? string(157..<257) }
         pax = [:]
         if path.isEmpty {
             guard type == 53 else { throw invalid("empty archive file path") }
@@ -258,7 +267,20 @@ func extractBuild(
         }
         if let owner { owners[path] = owner }
         let target = directory + "/" + path
+        if !symlinks.isEmpty {
+            // Neither a second entry for a link's path nor one beneath it.
+            var ancestor = path
+            while true {
+                guard symlinks[ancestor] == nil else { throw invalid("duplicate or invalid archive entry: \(path)") }
+                guard let slash = ancestor.lastIndex(of: "/") else { break }
+                ancestor = String(ancestor[..<slash])
+            }
+        }
         switch type {
+        case 50 where recordSymlinks:
+            var info = stat()
+            guard lstat(target, &info) != 0 else { throw invalid("duplicate or invalid archive entry: \(path)") }
+            symlinks[path] = linkTarget
         case 53:
             guard size == 0 else { throw invalid("tar directory has a body") }
             declared.insert(path)
@@ -290,6 +312,8 @@ struct ArchiveExtraction: Sendable {
     /// be written as headers. See `createImpliedDirectories` in Moby
     /// v26.1.5 `pkg/archive/archive.go`.
     var impliedDirectories: Set<String> = []
+    /// Symlink entries kept as text with `recordSymlinks`: staged path to target.
+    var symlinks: [String: String] = [:]
 }
 
 /// Local PAX `uid`/`gid` records are decimal; anything else is malformed.

@@ -91,7 +91,7 @@ docker buildx build --builder dockair-native -t my-app:dev \
 docker image load --input ./my-app.oci.tar
 ```
 
-The load route supports OCI-layout tar/gzip archives, including BuildKit's Docker export, and `quiet`. Legacy Docker archives containing only `manifest.json` without `oci-layout`/`index.json`, platform selection and other query options return explicit unsupported errors. Native loading validates the image graph and digests; filesystem layers are unpacked when needed for a container. Imports can update existing tags in the shared native store. Import is not a transaction across multiple images, and a client disconnect does not guarantee rollback.
+The load route supports OCI-layout tar/gzip archives, including BuildKit's Docker export, and `quiet`. Classic Docker archives containing only `manifest.json` are converted for `docker load` (see [the compatibility notes](COMPATIBILITY.md)); the Docker v1 `repositories` format, platform selection and other query options return explicit unsupported errors. Native loading validates the image graph and digests; filesystem layers are unpacked when needed for a container. Imports can update existing tags in the shared native store. Import is not a transaction across multiple images, and a client disconnect does not guarantee rollback.
 
 ## Contexts, secrets and file output
 

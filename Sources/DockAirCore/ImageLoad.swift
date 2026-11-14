@@ -5,8 +5,12 @@ extension Gateway {
     func loadImages(_ request: Request) async throws -> Response {
         for key in request.query.keys where key != "quiet" { throw unsupported("image load option \(key)") }
         let quiet = try archiveFlag(request, "quiet")
-        let (workspace, archive) = try await prepareImageArchive(request.body, parent: store.directory)
         let runtime = runtime
+        let prepared = try await prepareImageLoad(
+            request.body, parent: store.directory, normalize: { try runtime.normalizeImageReference($0) })
+        let workspace = prepared.workspace
+        let archive = prepared.archive
+        let legacy = prepared.legacy
         return Response(contentType: "application/json") { output in
             // Also releases staging when the response is abandoned before streaming.
             defer { withExtendedLifetime(workspace) {} }
@@ -15,6 +19,19 @@ extension Gateway {
                 if !quiet { try await output.json(["stream": "Loading image archive with Apple Container\n"]) }
                 let references = try await withTimeout(.seconds(300)) { try await runtime.loadImages(from: archive) }
                 guard !references.isEmpty else { throw APIError(502, "native image loader returned no images") }
+                if let legacy {
+                    for reference in references { await self.emit("image", "load", reference) }
+                    // Moby's `Load` names each tag, and lists IDs only when the last image has none.
+                    for tag in legacy.flatMap(\.tags) {
+                        try await output.json(["stream": .string("Loaded image: \(tag)\n")])
+                    }
+                    if legacy.last?.tags.isEmpty == true {
+                        for image in legacy {
+                            try await output.json(["stream": .string("Loaded image ID: \(image.id)\n")])
+                        }
+                    }
+                    return
+                }
                 for reference in references {
                     await self.emit("image", "load", reference)
                     try await output.json(["stream": .string("Loaded image: \(reference)\n")])
@@ -29,21 +46,52 @@ extension Gateway {
     }
 }
 
+struct PreparedImageLoad: Sendable {
+    let workspace: ArchiveWorkspace
+    /// The OCI-layout tar for the native loader.
+    let archive: String
+    /// Set for a classic Docker archive: what Moby's `Load` reports for each image.
+    let legacy: [LegacyLoadedImage]?
+}
+
 func prepareImageArchive(_ body: Data, parent: String) async throws -> (ArchiveWorkspace, String) {
+    let prepared = try await prepareImageLoad(body, parent: parent, normalize: nil)
+    return (prepared.workspace, prepared.archive)
+}
+
+/// Stages an upload for the native loader. An OCI layout is validated and
+/// repacked as it is. With `normalize`, an archive that has no OCI layout but a
+/// classic `manifest.json` is converted into one first (`ImageLoadLegacy.swift`).
+func prepareImageLoad(
+    _ body: Data, parent: String, normalize: (@Sendable (String) throws -> String)?
+) async throws -> PreparedImageLoad {
     guard body.count <= maxBuildBytes else { throw APIError(413, "image archive exceeds 512 MiB") }
     let workspace = try ArchiveWorkspace(parent: parent)
     let contents = workspace.directory + "/contents"
     try privateDirectory(contents)
-    let preparation = Task.detached {
-        try extractBuild(body, to: contents)
+    let acceptLegacy = normalize != nil
+    // The symlinks of a classic archive, or nil for an OCI layout.
+    let preparation = Task.detached { () throws -> [String: String]? in
+        let extraction = try extractBuild(body, to: contents, recordSymlinks: acceptLegacy)
+        if acceptLegacy, try isLegacyImageArchive(contents) { return extraction.symlinks }
+        // Links stay unsupported in OCI layouts, as in every other extraction.
+        guard extraction.symlinks.isEmpty else { throw unsupported("archive links and special files (entry type 50)") }
         try validateImageLayout(contents)
+        return nil
     }
-    try await withTaskCancellationHandler {
+    let symlinks = try await withTaskCancellationHandler {
         try await preparation.value
     } onCancel: {
         preparation.cancel()
     }
     try Task.checkCancellation()
+    if let symlinks, let normalize {
+        let converted = try await convertLegacyImageArchive(
+            contents: contents, symlinks: symlinks, workspace: workspace, normalize: normalize)
+        try Task.checkCancellation()
+        try checkPackedSize(converted.archive)
+        return PreparedImageLoad(workspace: workspace, archive: converted.archive, legacy: converted.images)
+    }
     let archive = workspace.directory + "/image.tar"
     // Only validated ordinary files reach Apple's archive reader. Drop unknown
     // PAX fields, host metadata and alternate outer-tar interpretations.
@@ -52,9 +100,13 @@ func prepareImageArchive(_ body: Data, parent: String) async throws -> (ArchiveW
             "--format=pax", "--no-xattrs", "--no-acls", "--no-fflags", "--no-mac-metadata",
             "-cf", archive, "-C", contents, ".",
         ], timeout: .seconds(300))
+    try checkPackedSize(archive)
+    return PreparedImageLoad(workspace: workspace, archive: archive, legacy: nil)
+}
+
+private func checkPackedSize(_ archive: String) throws {
     let size = try FileManager.default.attributesOfItem(atPath: archive)[.size] as? NSNumber
     guard let size, size.intValue <= maxBuildBytes else { throw APIError(413, "image archive exceeds 512 MiB") }
-    return (workspace, archive)
 }
 
 /// Native loading accepts OCI layouts, including BuildKit's Docker-export tar.

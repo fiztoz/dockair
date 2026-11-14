@@ -372,7 +372,7 @@ docker buildx build --builder dockair-native --load -t my-app:dev .
 docker image inspect my-app:dev
 ```
 
-Buildx sends its own build contexts and sessions; secret mounts, local/OCI output, `--load` and the remote driver's `default-load=true` option have native coverage. Loaded images enter Apple's shared image store and can run through DockAir. Imports accept OCI-layout tar/gzip archives, including BuildKit's Docker export, with 512 MiB encoded/expanded/repacked limits, 100,000 entries and a five-minute native import timeout. Legacy Docker archives without an OCI layout remain unsupported. The proxy runs in the foreground and leaves Apple's builder running when stopped. See [BuildKit setup, exports and limits](docs/BUILDKIT.md).
+Buildx sends its own build contexts and sessions; secret mounts, local/OCI output, `--load` and the remote driver's `default-load=true` option have native coverage. Loaded images enter Apple's shared image store and can run through DockAir. Imports accept OCI-layout tar/gzip archives, including BuildKit's Docker export, with 512 MiB encoded/expanded/repacked limits, 100,000 entries and a five-minute native import timeout. Classic Docker archives (`manifest.json`) load through `docker load`; the Docker v1 `repositories` format remains unsupported. The proxy runs in the foreground and leaves Apple's builder running when stopped. See [BuildKit setup, exports and limits](docs/BUILDKIT.md).
 
 ```sh
 # Docker's classic build API, translated to Apple's BuildKit-backed builder:

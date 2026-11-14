@@ -53,16 +53,25 @@ func archiveSingleLayerImage(
         .write(to: URL(fileURLWithPath: staging.layout + "/oci-layout"))
     try JSON.object(["schemaVersion": 2, "manifests": [descriptor]]).data()
         .write(to: URL(fileURLWithPath: staging.layout + "/index.json"))
+    return try await packImageLayout(staging, in: workspace, timeout: .seconds(600))
+}
+
+/// Tars a staged layout into `image.tar`, with no host metadata or extended
+/// attributes, and returns its path.
+func packImageLayout(_ staging: ImageLayoutStaging, in workspace: ArchiveWorkspace, timeout: Duration) async throws
+    -> String
+{
     let archive = workspace.directory + "/image.tar"
     _ = try await ProcessRunner(binary: "/usr/bin/tar").checked(
         [
             "--format=pax", "--no-xattrs", "--no-acls", "--no-fflags", "--no-mac-metadata",
             "-cf", archive, "-C", staging.layout, ".",
-        ], timeout: .seconds(600))
+        ], timeout: timeout)
     return archive
 }
 
-/// Hashes a staged file in bounded chunks and renames it to its blob path.
+/// Hashes a staged file in bounded chunks and renames it to its blob path. A
+/// blob that already exists has the same content, so the staged copy is dropped.
 func moveIntoBlobs(_ path: String, blobs: String) throws -> (digest: String, size: Int64) {
     let handle = try FileHandle(forReadingFrom: URL(fileURLWithPath: path))
     defer { try? handle.close() }
@@ -73,7 +82,11 @@ func moveIntoBlobs(_ path: String, blobs: String) throws -> (digest: String, siz
         size += Int64(chunk.count)
     }
     let hex = hasher.finalize().map { String(format: "%02x", $0) }.joined()
-    try FileManager.default.moveItem(atPath: path, toPath: blobs + "/" + hex)
+    if FileManager.default.fileExists(atPath: blobs + "/" + hex) {
+        try FileManager.default.removeItem(atPath: path)
+    } else {
+        try FileManager.default.moveItem(atPath: path, toPath: blobs + "/" + hex)
+    }
     return ("sha256:" + hex, size)
 }
 
