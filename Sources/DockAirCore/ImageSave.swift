@@ -128,7 +128,7 @@ func isDigestOnlyImageReference(_ reference: String) -> Bool {
 /// Docker's reference grammar, anchored full-string. Reference.parse matches
 /// prefixes, so without this an unvalidated spelling like "alpine::3.22"
 /// would parse as a bare repository and select every alpine tag.
-private let imageNamePattern =
+let imageNamePattern =
     #"^(?:(?:[a-zA-Z0-9](?:[a-zA-Z0-9-]*[a-zA-Z0-9])?(?:\.[a-zA-Z0-9](?:[a-zA-Z0-9-]*[a-zA-Z0-9])?)*|\[[a-fA-F0-9:]+\])(?::[0-9]+)?/)?"#
     + #"[a-z0-9]+(?:(?:[._]|__|-+)[a-z0-9]+)*(?:/[a-z0-9]+(?:(?:[._]|__|-+)[a-z0-9]+)*)*"#
     + #"(?::[a-zA-Z0-9_][a-zA-Z0-9._-]{0,127})?(?:@sha256:[0-9a-fA-F]{64})?$"#

@@ -336,7 +336,8 @@ actor FixtureRuntime: ContainerRuntime {
     }
     func tag(_ reference: String, target: String) {}
     func push(_ reference: String) { pushed.append(reference) }
-    func deleteImage(_ reference: String) {}
+    var deletedImages: [String] = []
+    func deleteImage(_ reference: String) { deletedImages.append(reference) }
     var statsSamples: [String: JSON] = [:]
     var statsCalls = 0
     func setStats(_ name: String, _ sample: JSON) { statsSamples[name] = sample }

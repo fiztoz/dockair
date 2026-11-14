@@ -149,7 +149,6 @@ extension Gateway {
 
     func pullImage(_ request: Request) throws -> Response {
         try checkRegistryAuth(request)
-        if !request.value("fromSrc").isEmpty { throw unsupported("image import; use container image load") }
         var ref = request.value("fromImage")
         let tag = request.value("tag")
         if !tag.isEmpty { ref += (tag.hasPrefix("sha256:") ? "@" : ":") + tag }

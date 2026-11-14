@@ -161,7 +161,12 @@ private final class HTTPHandler: ChannelInboundHandler, RemovableChannelHandler,
             let isImageLoad =
                 head?.method == .POST
                 && (head?.uri.split(separator: "?", maxSplits: 1).first?.hasSuffix("/images/load") == true)
-            let limit = isBuild || isArchive || isImageLoad ? maxBuildBytes : 1 << 20
+            // Only `fromSrc` imports carry a body; a pull has none.
+            let isImageImport =
+                head?.method == .POST
+                && (head?.uri.split(separator: "?", maxSplits: 1).first?.hasSuffix("/images/create") == true)
+                && (head?.uri.contains("fromSrc=") == true)
+            let limit = isBuild || isArchive || isImageLoad || isImageImport ? maxBuildBytes : 1 << 20
             guard body.count <= limit - buffer.readableBytes else {
                 fail(context, APIError(413, "request body exceeds \(limit) bytes"))
                 return

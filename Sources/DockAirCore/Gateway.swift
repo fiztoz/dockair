@@ -136,7 +136,7 @@ public actor Gateway {
         case "POST /containers/create": return try await createContainer(request)
         case "POST /containers/prune": return try await pruneContainers(request)
         case "GET /images/json": return try await listImages(request)
-        case "POST /images/create": return try pullImage(request)
+        case "POST /images/create": return try await createImage(request)
         case "POST /images/load": return try await loadImages(request)
         case "POST /images/prune": return try await pruneImages(request)
         case "GET /images/get": return try await saveImages(request, name: nil)
