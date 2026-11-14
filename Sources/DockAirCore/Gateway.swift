@@ -222,7 +222,7 @@ public actor Gateway {
         let running = snapshot.containers.values.filter {
             ["running", "restarting"].contains(dockerContainerState($0, native[$0.runtimeName]))
         }.count
-        let images = try await runtime.images()
+        let images = try imageIdentityGroups(await runtime.images())
         return try Response(json: [
             "ID": "dockair", "Name": "dockair", "ServerVersion": .string(dockAirVersion),
             "Containers": .integer(Int64(snapshot.containers.count)), "ContainersRunning": .integer(Int64(running)),

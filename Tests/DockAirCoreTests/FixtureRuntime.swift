@@ -21,6 +21,7 @@ actor FixtureRuntime: ContainerRuntime {
     var records: [String: JSON] = [:]
     var networkRecords: [String: JSON] = [:]
     var listedImages: [JSON] = [fixtureImage]
+    var imagesCallCount = 0
     var pushed: [String] = []
     var lastRecord: ContainerRecord?
     var logPath: String?
@@ -304,13 +305,17 @@ actor FixtureRuntime: ContainerRuntime {
         imageListingContinuation = nil
     }
     func images() async -> [JSON] {
+        imagesCallCount += 1
         if holdImageListing { await withCheckedContinuation { imageListingContinuation = $0 } }
         return listedImages
     }
     func addImage(_ image: JSON) { listedImages.append(image) }
     var imageLookups: [String] = []
+    var imageLookupOverrides: [String: JSON] = [:]
+    func setImageLookupOverrides(_ overrides: [String: JSON]) { imageLookupOverrides = overrides }
     func image(_ reference: String) -> JSON {
         imageLookups.append(reference)
+        if let override = imageLookupOverrides[reference] { return override }
         return listedImages.first { $0["configuration"]["name"].string == reference } ?? listedImages[0]
     }
     private var holdPull = false
