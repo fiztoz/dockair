@@ -181,7 +181,10 @@ func linuxVolumeSize(_ options: JSON) throws -> UInt64? {
         throw invalid("volume size must be bytes or an integer with K, M or G suffix")
     }
     let (bytes, overflow) = number.multipliedReportingOverflow(by: multiplier)
-    guard !overflow, (64 * 1024 * 1024...64 * 1024 * 1024 * 1024).contains(bytes), bytes % 4096 == 0 else {
+    // Typed bounds: Swift 6.3's type checker times out on the untyped literal range.
+    let smallest: UInt64 = 64 << 20
+    let largest: UInt64 = 64 << 30
+    guard !overflow, (smallest...largest).contains(bytes), bytes % 4096 == 0 else {
         throw invalid("ext4 volume size must be 64 MiB–64 GiB and aligned to 4096 bytes")
     }
     return bytes
