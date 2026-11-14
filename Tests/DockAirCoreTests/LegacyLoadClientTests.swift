@@ -59,26 +59,34 @@ func legacyLoadDockerClient() async throws {
             ], timeout: .seconds(90))
         #expect(result.code == 0, "\(String(decoding: result.stderr, as: UTF8.self))")
         #expect(String(decoding: result.stdout, as: UTF8.self).contains("legacy-load-client-ok"))
-        // Plain, quiet, stdin and untagged loads reach the loader; both rejections stop before it.
+        // Plain, quiet and stdin loads of the two-image archive make two native loads each, the untagged
+        // archive one; both rejections stop before the loader.
         let loaded = await runtime.loadedImageArchives
-        try #require(loaded.count == 4)
-
-        let unpacked = directory + "/layout"
-        try FileManager.default.createDirectory(atPath: unpacked, withIntermediateDirectories: true)
-        try loaded[0].write(to: URL(fileURLWithPath: unpacked + ".tar"))
-        _ = try await ProcessRunner(binary: "/usr/bin/tar").checked(
-            ["-xf", unpacked + ".tar", "-C", unpacked], timeout: .seconds(10))
-        func blob(_ digest: String) throws -> Data {
-            try Data(contentsOf: URL(fileURLWithPath: unpacked + "/blobs/sha256/" + digest.dropFirst(7)))
+        try #require(loaded.count == 7)
+        func layout(_ position: Int) async throws -> (index: JSON, blob: (String) throws -> Data) {
+            let unpacked = directory + "/layout-\(position)"
+            try FileManager.default.createDirectory(atPath: unpacked, withIntermediateDirectories: true)
+            try loaded[position].write(to: URL(fileURLWithPath: unpacked + ".tar"))
+            _ = try await ProcessRunner(binary: "/usr/bin/tar").checked(
+                ["-xf", unpacked + ".tar", "-C", unpacked], timeout: .seconds(10))
+            return (
+                try JSON.decode(Data(contentsOf: URL(fileURLWithPath: unpacked + "/index.json"))),
+                { try Data(contentsOf: URL(fileURLWithPath: unpacked + "/blobs/sha256/" + $0.dropFirst(7))) }
+            )
         }
-        let index = try JSON.decode(Data(contentsOf: URL(fileURLWithPath: unpacked + "/index.json")))
+        func names(_ index: JSON) -> [String] {
+            index["manifests"].array.map { $0["annotations"]["io.containerd.image.name"].string }
+        }
+        let first = try await layout(0)
+        let second = try await layout(1)
+        #expect(names(first.index) == ["example.com/legacy:v1"])
+        #expect(names(second.index) == ["example.com/legacy-b:v1"])
+        let manifest = try JSON.decode(second.blob(second.index["manifests"].array[0]["digest"].string))
+        #expect(manifest["layers"].array.map { $0["digest"].string } == [legacySha256(shared), legacySha256(own)])
+        #expect(try second.blob(legacySha256(shared)) == shared)
+        // The second tag of the first image is applied by tag, once per load.
         #expect(
-            index["manifests"].array.map { $0["annotations"]["io.containerd.image.name"].string } == [
-                "example.com/legacy:v1", "example.com/legacy:stable", "example.com/legacy-b:v1",
-            ])
-        let second = try JSON.decode(blob(index["manifests"].array[2]["digest"].string))
-        #expect(second["layers"].array.map { $0["digest"].string } == [legacySha256(shared), legacySha256(own)])
-        #expect(try blob(legacySha256(shared)) == shared)
+            await runtime.tagCalls.map(\.target) == Array(repeating: "example.com/legacy:stable", count: 3))
         await gateway.closeStreams()
         await server.stop()
         #expect(

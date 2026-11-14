@@ -81,11 +81,25 @@ actor FixtureRuntime: ContainerRuntime {
         imageLoadContinuation = nil
     }
     func setImageLoadFailure() { failImageLoad = true }
+    /// Each `loadImages` and `tag` call in order, for tests of multi-step loads.
+    var imageCalls: [String] = []
+    /// References returned by successive loads; once empty, `imageLoadReferences` answers.
+    var imageLoadQueue: [[String]] = []
+    /// The 1-based `loadImages` call that fails, as `setImageLoadFailure` fails every call.
+    var failImageLoadNumber: Int?
+    var failTagTargets: Set<String> = []
+    var tagCalls: [(source: String, target: String)] = []
+    func queueImageLoads(_ references: [[String]]) { imageLoadQueue = references }
+    func failImageLoadCall(_ number: Int) { failImageLoadNumber = number }
+    func failTags(_ targets: Set<String>) { failTagTargets = targets }
     func loadImages(from archive: String) async throws -> [String] {
         if holdImageLoad { await withCheckedContinuation { imageLoadContinuation = $0 } }
         loadedImageArchives.append(try Data(contentsOf: URL(fileURLWithPath: archive)))
-        if failImageLoad { throw APIError(502, "fixture image load failure") }
-        return imageLoadReferences
+        imageCalls.append("load")
+        if failImageLoad || failImageLoadNumber == loadedImageArchives.count {
+            throw APIError(502, "fixture image load failure")
+        }
+        return imageLoadQueue.isEmpty ? imageLoadReferences : imageLoadQueue.removeFirst()
     }
     var savedImageReferences: [[String]] = []
     var imageSaveArchive = Data("fixture-image-save".utf8)
@@ -334,7 +348,11 @@ actor FixtureRuntime: ContainerRuntime {
         if holdPull { await withCheckedContinuation { pullContinuation = $0 } }
         await progress(.init(bytes: 1000, totalBytes: 1000, blobs: 3, totalBlobs: 3))
     }
-    func tag(_ reference: String, target: String) {}
+    func tag(_ reference: String, target: String) throws {
+        tagCalls.append((reference, target))
+        imageCalls.append("tag \(target)")
+        if failTagTargets.contains(target) { throw APIError(502, "fixture image tag failure") }
+    }
     func push(_ reference: String) { pushed.append(reference) }
     var deletedImages: [String] = []
     func deleteImage(_ reference: String) { deletedImages.append(reference) }

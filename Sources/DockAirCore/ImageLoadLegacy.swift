@@ -178,8 +178,62 @@ private func legacyTagReference(_ tag: String) throws -> String {
     return reference
 }
 
-/// Converts an extracted classic archive into an OCI layout and packs it for the
-/// native loader. Every layer is decoded to a plain tar (gzip, bzip2 and xz as
+/// One image for one native load. Apple's `ImageStore.load` runs every
+/// descriptor of an index into a single ingest directory and copies a blob that
+/// is already in the content store into it, so a second descriptor that names
+/// the same stored blob fails with "item with the same name already exists"
+/// (containerization 0.54.0, `ImageStore+OCILayout.swift` lines 80-89 and
+/// `ImageStore+Import.swift` lines 185-196). Each image therefore gets its own
+/// layout with exactly one descriptor, and its other names are applied by tag.
+struct LegacyNativeLoad: Sendable {
+    /// A layout directory whose blobs are hard links to the shared ones.
+    let layout: String
+    /// Normalized names; the first is the index descriptor's name.
+    let names: [String]
+}
+
+/// What a classic archive converts to: the lines `docker load` reports, and one
+/// native load per distinct image.
+struct LegacyLoadPlan: Sendable {
+    let images: [LegacyLoadedImage]
+    let loads: [LegacyNativeLoad]
+
+    /// Loads the images one at a time, then applies the remaining names with the
+    /// runtime's tag operation, and returns the native reference of each image.
+    /// On any failure it removes the names this request created; a tag it
+    /// replaced in the store cannot be restored.
+    func load(workspace: ArchiveWorkspace, runtime: any ContainerRuntime) async throws -> [String] {
+        var created: [String] = []
+        var loaded: [String] = []
+        do {
+            for (number, item) in loads.enumerated() {
+                try Task.checkCancellation()
+                let staging = ImageLayoutStaging(layout: item.layout, blobs: item.layout + "/blobs/sha256")
+                let archive = try await packImageLayout(
+                    staging, in: workspace, name: "image-\(number).tar", timeout: .seconds(300))
+                try checkPackedSize(archive)
+                let references = try await runtime.loadImages(from: archive)
+                created += references
+                try? FileManager.default.removeItem(atPath: archive)
+                guard references.count == 1 else {
+                    throw APIError(502, "native image loader returned \(references.count) images")
+                }
+                loaded.append(references[0])
+                for name in item.names.dropFirst() {
+                    try await runtime.tag(references[0], target: name)
+                    created.append(name)
+                }
+            }
+        } catch {
+            for name in created.reversed() { try? await runtime.deleteImage(name) }
+            throw error
+        }
+        return loaded
+    }
+}
+
+/// Converts an extracted classic archive into one OCI layout per distinct image
+/// for the native loader. Every layer is decoded to a plain tar (gzip, bzip2 and xz as
 /// `docker load` accepts; zstd is `501`), walked like an import, and hashed:
 /// its sha256 must be the `rootfs.diff_ids` entry the config gives it. The
 /// config bytes become the config blob unchanged. Nothing here touches the
@@ -187,7 +241,7 @@ private func legacyTagReference(_ tag: String) throws -> String {
 /// adds no second copy of a plain layer, and a compressed one briefly keeps both.
 func convertLegacyImageArchive(
     contents: String, symlinks: [String: String], workspace: ArchiveWorkspace, normalize: (String) throws -> String
-) async throws -> (archive: String, images: [LegacyLoadedImage]) {
+) async throws -> LegacyLoadPlan {
     let files = LegacyArchiveFiles(directory: contents, symlinks: symlinks)
     let staging = try stageImageLayout(in: workspace)
     let blobs = staging.blobs
@@ -199,6 +253,8 @@ func convertLegacyImageArchive(
         let platform: JSON
         let names: [String]
         let image: LegacyLoadedImage
+        /// Config, manifest and layer blobs of this image.
+        let blobs: [String]
     }
     var configs: [String: LegacyConfig] = [:]
     var layers: [String: (digest: String, size: Int64)] = [:]
@@ -277,37 +333,57 @@ func convertLegacyImageArchive(
         converted.append(
             Converted(
                 manifest: manifest, platform: platform, names: names,
-                image: LegacyLoadedImage(id: manifest.digest, tags: familiar)))
+                image: LegacyLoadedImage(id: manifest.digest, tags: familiar),
+                blobs: [config.blob.digest, manifest.digest] + descriptors.map { $0["digest"].string }))
     }
 
     // A name moves to the last image that lists it, as `AddTag` replaces a tag;
-    // an image that loses all its names stays loaded under its digest.
+    // an image that loses all its names stays loaded under its digest. Entries
+    // that converted to the same manifest are one image.
     var owners: [String: Int] = [:]
     for (position, image) in converted.enumerated() { for name in image.names { owners[name] = position } }
-    var index: [JSON] = []
-    var named: Set<String> = []
+    var order: [String] = []
+    var groups: [String: (image: Converted, names: [String])] = [:]
     for (position, image) in converted.enumerated() {
-        var names = image.names.filter { owners[$0] == position }
-        if names.isEmpty { names = [untaggedCommitRepository + "@" + image.manifest.digest] }
-        for name in names where named.insert(name).inserted {
-            index.append([
-                "mediaType": "application/vnd.oci.image.manifest.v1+json", "digest": .string(image.manifest.digest),
-                "size": .integer(image.manifest.size),
-                "annotations": [
-                    "org.opencontainers.image.ref.name": .string(name), "io.containerd.image.name": .string(name),
-                    "com.apple.containerization.image.name": .string(name),
-                ],
-                "platform": image.platform,
-            ])
+        let digest = image.manifest.digest
+        if groups[digest] == nil {
+            groups[digest] = (image, [])
+            order.append(digest)
+        }
+        for name in image.names where owners[name] == position && !groups[digest]!.names.contains(name) {
+            groups[digest]!.names.append(name)
         }
     }
-    guard index.count <= maxLegacyReferences else {
-        throw invalid("manifest.json names more than \(maxLegacyReferences) references")
+    var loads: [LegacyNativeLoad] = []
+    var references = 0
+    for (number, digest) in order.enumerated() {
+        let group = groups[digest]!
+        let names = group.names.isEmpty ? [untaggedCommitRepository + "@" + digest] : group.names
+        references += names.count
+        guard references <= maxLegacyReferences else {
+            throw invalid("manifest.json names more than \(maxLegacyReferences) references")
+        }
+        let layout = workspace.directory + "/image-\(number)"
+        try FileManager.default.createDirectory(atPath: layout + "/blobs/sha256", withIntermediateDirectories: true)
+        for blob in Set(group.image.blobs) {
+            let name = String(blob.dropFirst(7))
+            try FileManager.default.linkItem(atPath: blobs + "/" + name, toPath: layout + "/blobs/sha256/" + name)
+        }
+        let descriptor: JSON = [
+            "mediaType": "application/vnd.oci.image.manifest.v1+json", "digest": .string(digest),
+            "size": .integer(group.image.manifest.size),
+            "annotations": [
+                "org.opencontainers.image.ref.name": .string(names[0]),
+                "io.containerd.image.name": .string(names[0]),
+                "com.apple.containerization.image.name": .string(names[0]),
+            ],
+            "platform": group.image.platform,
+        ]
+        try JSON.object(["imageLayoutVersion": "1.0.0"]).data()
+            .write(to: URL(fileURLWithPath: layout + "/oci-layout"))
+        try canonicalJSON(["schemaVersion": 2, "manifests": [descriptor]])
+            .write(to: URL(fileURLWithPath: layout + "/index.json"))
+        loads.append(LegacyNativeLoad(layout: layout, names: names))
     }
-    try JSON.object(["imageLayoutVersion": "1.0.0"]).data()
-        .write(to: URL(fileURLWithPath: staging.layout + "/oci-layout"))
-    try canonicalJSON(["schemaVersion": 2, "manifests": .array(index)])
-        .write(to: URL(fileURLWithPath: staging.layout + "/index.json"))
-    let archive = try await packImageLayout(staging, in: workspace, timeout: .seconds(300))
-    return (archive, converted.map(\.image))
+    return LegacyLoadPlan(images: converted.map(\.image), loads: loads)
 }

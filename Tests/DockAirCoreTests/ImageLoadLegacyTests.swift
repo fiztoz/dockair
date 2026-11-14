@@ -206,6 +206,7 @@ private let loading = "Loading image archive with Apple Container\n"
     try await withLegacyFixture { f in
         let base = legacyLayer("base")
         let top = legacyLayer("top")
+        await f.runtime.queueImageLoads([["docker.io/library/alpine:3.22"], ["docker.io/library/busybox:1"]])
         let response = try await f.upload(
             try legacyClassicArchive([
                 LegacyImage(
@@ -217,22 +218,89 @@ private let loading = "Loading image archive with Apple Container\n"
             response.stream
                 == loading + "Loaded image: alpine:3.22\nLoaded image: example.com/team/app:v2\n"
                 + "Loaded image: localhost:5000/app:dev\nLoaded image: busybox:1\n")
-        let loaded = try await f.layout()
+        // Apple's loader gets one image per call, whose index names only the first tag.
+        #expect(await f.runtime.loadedImageArchives.count == 2)
+        let first = try await f.layout(0)
+        let second = try await f.layout(1)
+        #expect(first.names == ["docker.io/library/alpine:3.22"])
+        #expect(second.names == ["docker.io/library/busybox:1"])
+        // The other names are applied by tag from the name that loaded, in order, between the loads.
         #expect(
-            loaded.names == [
-                "docker.io/library/alpine:3.22", "example.com/team/app:v2", "localhost:5000/app:dev",
-                "docker.io/library/busybox:1",
+            await f.runtime.imageCalls == [
+                "load", "tag example.com/team/app:v2", "tag localhost:5000/app:dev", "load",
             ])
-        // One image per entry: three names share a manifest, the second image has its own.
-        let digests = loaded.index["manifests"].array.map { $0["digest"].string }
-        #expect(Set(digests[0..<3]).count == 1)
-        #expect(digests[3] != digests[0])
+        #expect(await f.runtime.tagCalls.map(\.source) == Array(repeating: "docker.io/library/alpine:3.22", count: 2))
         #expect(
-            try loaded.manifest(3)["layers"].array.map { $0["digest"].string } == [
+            try second.manifest(0)["layers"].array.map { $0["digest"].string } == [
                 legacySha256(base), legacySha256(top),
             ])
-        // The layer both images share is stored once, beside both configs and manifests.
-        #expect(loaded.blobNames.count == 6)
+        // Each layout holds only its own blobs: config, manifest and layers.
+        #expect(first.blobNames.count == 3)
+        #expect(second.blobNames.count == 4)
+        #expect(try first.blob(legacySha256(base)) == base)
+    }
+}
+
+@Test func legacyLoadLoadsEntriesWithTheSameManifestAsOneImage() async throws {
+    try await withLegacyFixture { f in
+        let shared = legacyLayer("same")
+        await f.runtime.queueImageLoads([["docker.io/library/a:1"], ["docker.io/library/b:1"]])
+        let response = try await f.upload(
+            try legacyClassicArchive([
+                LegacyImage(tags: ["example.com/a:1", "example.com/a:2"], layers: [shared]),
+                LegacyImage(tags: ["example.com/b:1"], layers: [shared, legacyLayer("b")]),
+                LegacyImage(tags: ["example.com/a:3", "example.com/a:2"], layers: [shared]),
+            ]))
+        #expect(response.status == 200, "\(response.lines)")
+        // `a:2` moves to the third entry, which is the first image again.
+        #expect(await f.runtime.loadedImageArchives.count == 2)
+        #expect(try await f.layout(0).names == ["example.com/a:1"])
+        #expect(
+            await f.runtime.imageCalls == ["load", "tag example.com/a:3", "tag example.com/a:2", "load"])
+        // Moby still reports every entry's tags, in archive order.
+        #expect(
+            response.stream
+                == loading + "Loaded image: example.com/a:1\nLoaded image: example.com/a:2\n"
+                + "Loaded image: example.com/b:1\nLoaded image: example.com/a:3\nLoaded image: example.com/a:2\n")
+    }
+}
+
+@Test func legacyLoadRemovesWhatItCreatedWhenALaterNativeStepFails() async throws {
+    let archive = try legacyClassicArchive([
+        LegacyImage(tags: ["example.com/a:1", "example.com/a:2"], layers: [legacyLayer("a")]),
+        LegacyImage(tags: ["example.com/b:1"], layers: [legacyLayer("b")]),
+        LegacyImage(tags: ["example.com/c:1"], layers: [legacyLayer("c")]),
+    ])
+    let queue = [["docker.io/library/a:1"], ["docker.io/library/b:1"], ["docker.io/library/c:1"]]
+    try await withLegacyFixture { f in
+        // The second load fails: the first image and its extra tag are removed, newest first.
+        await f.runtime.queueImageLoads(queue)
+        await f.runtime.failImageLoadCall(2)
+        let loadFailure = try await f.upload(archive)
+        #expect(loadFailure.status == 200)
+        #expect(loadFailure.stream == loading)
+        #expect(loadFailure.lines.last?["error"].string.contains("fixture image load failure") == true)
+        #expect(await f.runtime.deletedImages == ["example.com/a:2", "docker.io/library/a:1"])
+        #expect(await f.runtime.imageCalls == ["load", "tag example.com/a:2", "load"])
+    }
+    try await withLegacyFixture { f in
+        // A failing tag removes the loaded name and the tags already applied, and stops the sequence.
+        await f.runtime.queueImageLoads(queue)
+        await f.runtime.failTags(["example.com/a:2"])
+        let tagFailure = try await f.upload(archive)
+        #expect(tagFailure.stream == loading)
+        #expect(tagFailure.lines.last?["error"].string.contains("fixture image tag failure") == true)
+        #expect(await f.runtime.deletedImages == ["docker.io/library/a:1"])
+        #expect(await f.runtime.loadedImageArchives.count == 1)
+    }
+    try await withLegacyFixture { f in
+        // A loader that answers with other than one image per call is a bad gateway.
+        await f.runtime.queueImageLoads([["docker.io/library/a:1", "docker.io/library/extra:1"]])
+        let wrong = try await f.upload(archive)
+        #expect(wrong.stream == loading)
+        #expect(wrong.lines.last?["error"].string.contains("returned 2 images") == true)
+        #expect(await f.runtime.deletedImages == ["docker.io/library/extra:1", "docker.io/library/a:1"])
+        #expect(await f.runtime.loadedImageArchives.count == 1)
     }
 }
 
@@ -247,10 +315,11 @@ private let loading = "Loading image archive with Apple Container\n"
         #expect(archive.range(of: Data("../image0layer0/layer.tar".utf8)) != nil)
         let response = try await f.upload(archive)
         #expect(response.status == 200, "\(response.lines)")
-        let loaded = try await f.layout()
-        #expect(try loaded.manifest(1)["layers"].array[0]["digest"] == .string(legacySha256(shared)))
+        // The second image is the second native load; its layer is the first image's file.
+        let loaded = try await f.layout(1)
+        #expect(try loaded.manifest(0)["layers"].array[0]["digest"] == .string(legacySha256(shared)))
         #expect(try loaded.blob(legacySha256(shared)) == shared)
-        #expect(loaded.blobNames.count == 6)
+        #expect(loaded.blobNames.count == 4)
         // Without symlinks the same bytes are two files and still one blob.
         let copied = try await f.upload(
             try legacyClassicArchive(
@@ -259,7 +328,10 @@ private let loading = "Loading image archive with Apple Container\n"
                     LegacyImage(tags: ["example.com/b:1"], layers: [shared]),
                 ], symlinkDuplicates: false))
         #expect(copied.status == 200, "\(copied.lines)")
-        #expect(try await f.layout(1).manifest(1)["layers"].array[0]["digest"] == .string(legacySha256(shared)))
+        // Two stored copies of one layer are one image here: a single load, the second name applied by tag.
+        #expect(await f.runtime.loadedImageArchives.count == 3)
+        #expect(try await f.layout(2).manifest(0)["layers"].array[0]["digest"] == .string(legacySha256(shared)))
+        #expect(await f.runtime.tagCalls.map(\.target) == ["example.com/b:1"])
     }
 }
 
@@ -284,9 +356,7 @@ private let loading = "Loading image archive with Apple Container\n"
         let tagged = LegacyImage(tags: ["example.com/t:1"], layers: [layer])
         let bare = LegacyImage(tags: [], layers: [other])
         let tailBare = try await f.upload(try legacyClassicArchive([tagged, bare]))
-        let second = try await f.layout(1)
-        let ids = second.index["manifests"].array.map { $0["digest"].string }
-        try #require(ids.count == 2)
+        let ids = [try await f.layout(1), try await f.layout(2)].map { $0.index["manifests"].array[0]["digest"].string }
         #expect(
             tailBare.stream
                 == loading + "Loaded image: example.com/t:1\nLoaded image ID: \(ids[0])\nLoaded image ID: \(ids[1])\n")
@@ -303,15 +373,18 @@ private let loading = "Loading image archive with Apple Container\n"
         let fourth = LegacyImage(tags: ["example.com/gone:1"], layers: [legacyLayer("fourth")])
         let response = try await f.upload(try legacyClassicArchive([first, second, third, fourth]))
         #expect(response.status == 200)
-        let loaded = try await f.layout()
-        let digests = loaded.index["manifests"].array.map { $0["digest"].string }
-        // `x:1` belongs to the second image, `gone:1` to the fourth, and the third
-        // stays loaded without a name, as `AddTag` leaves the replaced image.
-        #expect(loaded.names.count == 4)
-        #expect(loaded.names[0] == "example.com/keep:1")
-        #expect(loaded.names[1] == "example.com/x:1")
-        #expect(loaded.names[2] == untaggedCommitRepository + "@" + digests[2])
-        #expect(loaded.names[3] == "example.com/gone:1")
+        // One native load per image. `x:1` belongs to the second image, `gone:1` to the
+        // fourth, and the third stays loaded without a name, as `AddTag` leaves the replaced image.
+        #expect(await f.runtime.loadedImageArchives.count == 4)
+        let layouts = [
+            try await f.layout(0), try await f.layout(1), try await f.layout(2), try await f.layout(3),
+        ]
+        let digests = layouts.map { $0.index["manifests"].array[0]["digest"].string }
+        #expect(layouts[0].names == ["example.com/keep:1"])
+        #expect(layouts[1].names == ["example.com/x:1"])
+        #expect(layouts[2].names == [untaggedCommitRepository + "@" + digests[2]])
+        #expect(layouts[3].names == ["example.com/gone:1"])
+        #expect(await f.runtime.tagCalls.isEmpty)
         #expect(response.stream.contains("Loaded image: example.com/x:1\nLoaded image: example.com/keep:1\n"))
     }
 }
