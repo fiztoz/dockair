@@ -661,6 +661,57 @@ extension Gateway {
     }
 }
 
+@Test(arguments: [
+    ("busybox", "v1", "docker.io/library/busybox:v1", "busybox:v1"),
+    ("team/app:2", "", "docker.io/team/app:2", "team/app:2"),
+    ("example.com/team/app", "", "example.com/team/app:latest", "example.com/team/app:latest"),
+])
+func taggedImportEmitsMobysTagEventBeforeImport(repo: String, tag: String, native: String, familiar: String)
+    async throws
+{
+    try await withImportFixture { f in
+        let events = await f.gateway.importTestEvents()
+        let id = "sha256:" + String(repeating: "c", count: 64)
+        await f.runtime.setImportReferences([native])
+        await f.runtime.setImageLookupOverrides([native: ["configuration": ["descriptor": ["digest": .string(id)]]]])
+        let response = try await f.importImage(
+            try f.query([("fromSrc", "-"), ("repo", repo), ("tag", tag)]), body: sampleRootfs())
+        #expect(response.status == 200, "\(message(response))")
+        var iterator = events.makeAsyncIterator()
+        // `TagImage` logs the image ID with the familiar name, then `import` follows.
+        let tagged = try #require(await iterator.next())
+        #expect(tagged["Type"] == "image")
+        #expect(tagged["Action"] == "tag")
+        #expect(tagged["Actor"]["ID"] == .string(id))
+        #expect(tagged["Actor"]["Attributes"]["name"] == .string(familiar))
+        let imported = try #require(await iterator.next())
+        #expect(imported["Action"] == "import")
+        #expect(imported["Actor"]["ID"] == .string(id))
+        #expect(imported["Actor"]["Attributes"]["name"] == .string(id))
+    }
+}
+
+@Test func taggedImportEmitsNoTagEventWhenTheImportFails() async throws {
+    try await withImportFixture { f in
+        let events = await f.gateway.importTestEvents()
+        let native = "docker.io/library/busybox:v1"
+        await f.runtime.setImportReferences([native])
+        await f.runtime.setImageLookupOverrides([native: ["configuration": [:]]])
+        let query = try f.query([("fromSrc", "-"), ("repo", "busybox"), ("tag", "v1")])
+        #expect(try await f.importImage(query, body: sampleRootfs()).status == 502)
+        #expect(try await f.importImage(query, body: Data("not a tar".utf8)).status == 400)
+        // Only the later untagged import produces events: `import` alone.
+        let id = "sha256:" + String(repeating: "d", count: 64)
+        await f.runtime.setImportReferences(["example.com/events:latest"])
+        await f.runtime.setImageLookupOverrides([
+            "example.com/events:latest": ["configuration": ["descriptor": ["digest": .string(id)]]]
+        ])
+        #expect(try await f.importImage(body: sampleRootfs()).status == 200)
+        var iterator = events.makeAsyncIterator()
+        #expect(try #require(await iterator.next())["Action"] == "import")
+    }
+}
+
 @Test func imageCreateStillPullsAndImportNeedsFromSrcAndNoFromImage() async throws {
     let directory = try temporaryDirectory()
     defer { try? FileManager.default.removeItem(atPath: directory) }

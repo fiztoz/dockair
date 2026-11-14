@@ -1,5 +1,15 @@
 # Swift verification record
 
+## Tag event for tagged `docker import` (2026-11-15)
+
+**Change:** a tagged `docker import` now emits Moby's `image` `tag` event, then the existing `import` event. Both fire only after the native load and readback succeed. An untagged import emits `import` alone, as before.
+
+**Moby v26.1.0, read from source:** `daemon/images/image_import.go` lines 82-88 call `TagImage` when `newRef != nil` and log `import` afterwards. `daemon/images/image_tag.go` line 20 logs `tag` through `LogImageEvent(imageID.String(), reference.FamiliarString(newTag), events.ActionTag)`, so the actor ID is the image ID and the `name` attribute is the familiar reference. `daemon/images/image_events.go` lines 11-28 show the attributes: the image's labels plus `name`.
+
+**Validation:** `taggedImportEmitsMobysTagEventBeforeImport` (three references: `busybox`, `team/app:2`, `example.com/team/app`) and `taggedImportEmitsNoTagEventWhenTheImportFails` (a native readback failure and a malformed upload emit nothing). `swift test --filter ImageImportTests` passed 30 of 30 tests.
+
+**Not mirrored:** Moby's event attributes also carry the image's labels; neither the `tag` nor the existing `import` event does. The separate `POST /images/{name}/tag` event still uses the target reference as its actor, which this change does not touch.
+
 ## Docker image import (2026-11-14)
 
 **Implemented:** `POST /images/create?fromSrc=-` / `docker import` and `docker image import`. The body, a root filesystem tar, becomes a one-layer native image through the commit path's OCI-layout assembly (now `ImageLayout.swift`) and the commit `--change` parser over an empty configuration. URL sources return `501`; the gateway fetches nothing. The contract and its deviations are in [COMPATIBILITY.md](COMPATIBILITY.md#supported-surface).

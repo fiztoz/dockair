@@ -76,12 +76,25 @@ extension Gateway {
             for name in loaded { try? await runtime.deleteImage(name) }
             throw error
         }
+        // Moby's `ImportImage` tags first, through `TagImage`, which logs `tag`
+        // for the image ID with the familiar name; `import` follows.
+        if let normalized { emit("image", "tag", id, labels: ["name": .string(familiarImageName(normalized))]) }
         emit("image", "import", id, labels: ["name": .string(id)])
         withExtendedLifetime(workspace) {}
         // The CLI prints the status line, which is the full image ID.
         let status = try JSON.object(["status": .string(id)]).data() + Data([10])
         return Response(200, body: status, headers: ["Content-Type": "application/json"])
     }
+}
+
+/// distribution/reference `FamiliarString`: the default registry's `docker.io/`
+/// and, for a single-component repository, `library/` are left out.
+func familiarImageName(_ reference: String) -> String {
+    guard reference.hasPrefix("docker.io/") else { return reference }
+    let rest = String(reference.dropFirst("docker.io/".count))
+    guard rest.hasPrefix("library/") else { return rest }
+    let short = String(rest.dropFirst("library/".count))
+    return short.contains("/") ? rest : short
 }
 
 /// Moby's `httputils.RepoTagReference`, before native normalization. An empty
