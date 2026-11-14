@@ -120,6 +120,10 @@ On 2026-11-11 this host reported `apiserver is not running and not registered wi
 
 If `container system status` says running but direct `container list --all` still fails, retain the error and investigate Apple's service logs. Do not assume every XPC error has the same cause or use a destructive reset as the first repair.
 
+## Diagnose `service DNS helper did not become ready`
+
+If this error says `the host cannot send to <address>`, the Mac refused to send traffic to the container network. Check for a connected VPN first: `netstat -rn -f inet | grep ^default` lists a `utun` interface first while one is active. A corporate VPN that blocks local-network access refuses every host-to-container send with `Broken pipe`. Disconnect it, or ask its administrator to allow local network access, then retry. DockAir and Apple Container state do not need repair. See [service DNS](SERVICE_DNS.md#recovery-and-resolver-files).
+
 ## Upgrade and uninstall
 
 Rerun the installer with the **same prefix** to upgrade. Installation stages and hashes the payload before switching the active binary via an atomic symlink rename. A running gateway keeps its old executable until restarted:

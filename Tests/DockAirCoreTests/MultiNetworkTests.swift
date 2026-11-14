@@ -112,3 +112,26 @@ import Testing
     }
     await gateway.closeStreams()
 }
+
+@Test func serviceDNSReportsWhenTheHostCannotReachItsHelper() async throws {
+    let directory = try temporaryDirectory()
+    defer { try? FileManager.default.removeItem(atPath: directory) }
+    let runtime = FixtureRuntime()
+    let store = try Store(directory: directory)
+    let gateway = Gateway(store: store, runtime: runtime)
+    #expect(
+        await gateway.handle(
+            try Request(method: "POST", uri: "/networks/create", body: JSON.object(["Name": "blue"]).data())
+        ).status == 201)
+    await runtime.failDNSResolver(POSIXError(.EPIPE))
+    let response = await gateway.handle(
+        try Request(
+            method: "POST", uri: "/containers/create?name=client",
+            body: JSON.object(["Image": "alpine", "HostConfig": ["NetworkMode": "blue"]]).data()))
+    #expect(response.status == 502)
+    let message = try JSON.decode(response.body)["message"].string
+    #expect(message.contains("cannot send to 10.0.0.") && message.contains("Broken pipe"))
+    #expect(message.contains("VPN or firewall"))
+    #expect(store.snapshot().containers.isEmpty)
+    await gateway.closeStreams()
+}

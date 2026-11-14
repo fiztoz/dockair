@@ -76,7 +76,8 @@ public protocol ContainerRuntime: Sendable {
     func networks() async throws -> [JSON]
     func createNetwork(name: String, internalOnly: Bool, subnet: String, labels: [String: String]) async throws
     func deleteNetwork(_ name: String) async throws
-    func checkDNSResolver(_ address: String) async -> Bool
+    /// `false` while the resolver is not answering yet; throws when the host cannot send to it.
+    func checkDNSResolver(_ address: String) async throws -> Bool
     /// Isolated filesystem access for a stopped owned container. Closing the
     /// session stops its helper; commit publishes a successful upload afterward.
     func stoppedArchive(_ record: ContainerRecord, directory: String, writable: Bool) async throws

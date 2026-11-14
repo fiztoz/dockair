@@ -1,5 +1,24 @@
 # Swift verification record
 
+## Service DNS readiness no longer raises SIGPIPE (2026-11-15)
+
+**What failed:** Phase 2 case `nativeServiceDNSAndCompose` died twice with no assertion and an empty xunit report, leaving a `dockair-dns-*` helper and its network behind. The test process was killed by SIGPIPE (signal 13). With SIGPIPE ignored for diagnosis, the case instead failed with `service DNS helper did not become ready`.
+
+**Cause:** while a corporate VPN that blocks local-network access was connected, every host-to-guest `send()` on the test host returned `EPIPE`, for both UDP and ICMP, on `default` and on user networks. Guest-to-host traffic worked, and bridges and routes were correct. The readiness probe's UDP `send()` therefore raised SIGPIPE: XNU's `sendit` (`bsd/kern/uipc_syscalls.c`) signals on `EPIPE` unless the socket has `SO_NOSIGPIPE` or the call passes `MSG_NOSIGNAL`. The DockAir daemon ignores SIGPIPE (`DockAir.swift`), but test processes running the gateway do not, so they died before cleanup.
+
+**Fix:** the probe sets `SO_NOSIGPIPE`, following `Console.swift`'s `F_SETNOSIGPIPE`. `checkDNSResolver` now throws for socket, connect and send failures, and still returns `false` for receive timeouts and errors while the helper starts. If the last attempt could not send, the 502 names the helper address and `strerror`, with a VPN/firewall hint. Documented in SERVICE_DNS.md and INSTALLATION.md.
+
+**Tests:** `FixtureRuntime.failDNSResolver` makes the probe throw. `serviceDNSReportsWhenTheHostCannotReachItsHelper` creates a container on a managed network with an `EPIPE` probe and expects a 502 naming the address, `Broken pipe` and the hint, with no container record left behind.
+
+**Native runs, Apple Container 1.7.1, VPN disconnected:**
+
+- Before the fix, `make test-phase2` passed with **14 native cases and both profile checks**, inventory unchanged (1 container, 1 network, 0 volumes, 30 images). This confirms the VPN, not DockAir or the bridge-reuse fault, caused the earlier deaths.
+- After the fix, `make test-native FILTER=nativeServiceDNSAndCompose` passed (61.2 s).
+
+**Final `make check`:** exit 0 with **166 Node tests**, **15 Bun tests**, clean `swift format lint --strict`, and **530 Swift tests** passing.
+
+**Not verified:** the `SO_NOSIGPIPE` path was not rerun with the VPN connected. Its effect is read from XNU source, and the error message is covered only by the fixture.
+
 ## Classic archive images load one native call at a time (2026-11-15)
 
 **What failed:** the first native run of `nativeDockerLoadClassicArchive`, against the first version of classic-archive loading (one layout with a descriptor per name), failed: `docker load` returned 1 with `NSCocoaErrorDomain Code=516 "062964a6..." couldn't be copied to "<uuid>" because an item with the same name already exists`. The blob was the image config (627 bytes, byte-identical to the cached `alpine:3.22` config, so already in Apple's store). With one tag the same load succeeded.

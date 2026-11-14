@@ -5,7 +5,7 @@ let serviceDNSImage = "coredns/coredns:1.14.7"
 private let serviceDNSReadyName = "dockair-dns-ready.invalid"
 
 extension ContainerRuntime {
-    public func checkDNSResolver(_ address: String) async -> Bool { await serviceDNSReady(address) }
+    public func checkDNSResolver(_ address: String) async throws -> Bool { try await serviceDNSReady(address) }
 }
 
 extension Gateway {
@@ -84,12 +84,25 @@ extension Gateway {
         guard let attachment = native?["status"]["networks"].array.first(where: { $0["network"].string == name }),
             let address = discoveryIPv4(attachment["ipv4Address"].string)
         else { throw APIError(502, "service DNS helper has no usable network address") }
+        var unreachable: POSIXError?
         for _ in 0..<(starting ? 20 : 1) {
             try Task.checkCancellation()
-            if await runtime.checkDNSResolver(address) { return address }
+            do {
+                if try await runtime.checkDNSResolver(address) { return address }
+                unreachable = nil
+            } catch let error as POSIXError {
+                unreachable = error
+            }
             try await Task.sleep(for: .milliseconds(100))
         }
-        throw APIError(502, "service DNS helper did not become ready: \(helper.runtimeName)")
+        guard let unreachable else {
+            throw APIError(502, "service DNS helper did not become ready: \(helper.runtimeName)")
+        }
+        throw APIError(
+            502,
+            "service DNS helper did not become ready: \(helper.runtimeName): the host cannot send to \(address): "
+                + "\(String(cString: strerror(unreachable.code.rawValue))); "
+                + "a VPN or firewall may be blocking traffic to container networks")
     }
 
     func removeServiceDNS(_ network: JSON) async throws {
@@ -226,53 +239,50 @@ func writeResolverFile(_ path: String, contents: Data) throws {
     }
 }
 
-private func serviceDNSReady(_ address: String) async -> Bool {
-    await withCheckedContinuation { continuation in
+private func serviceDNSReady(_ address: String) async throws -> Bool {
+    try await withCheckedThrowingContinuation { continuation in
         DispatchQueue.global(qos: .utility).async {
-            let fd = socket(AF_INET, SOCK_DGRAM, 0)
-            guard fd >= 0 else {
-                continuation.resume(returning: false)
-                return
-            }
-            defer { close(fd) }
-            var timeout = timeval(tv_sec: 0, tv_usec: 250_000)
-            guard setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, socklen_t(MemoryLayout<timeval>.size)) == 0 else {
-                continuation.resume(returning: false)
-                return
-            }
-            var peer = sockaddr_in()
-            peer.sin_family = sa_family_t(AF_INET)
-            peer.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
-            peer.sin_port = UInt16(53).bigEndian
-            guard inet_pton(AF_INET, address, &peer.sin_addr) == 1 else {
-                continuation.resume(returning: false)
-                return
-            }
-            let connected = withUnsafePointer(to: &peer) {
-                $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
-                    connect(fd, $0, socklen_t(MemoryLayout<sockaddr_in>.size))
-                }
-            }
-            guard connected == 0 else {
-                continuation.resume(returning: false)
-                return
-            }
-            let id = UInt16.random(in: 0...UInt16.max)
-            var query: [UInt8] = [UInt8(id >> 8), UInt8(id & 255), 1, 0, 0, 1, 0, 0, 0, 0, 0, 0]
-            for label in serviceDNSReadyName.split(separator: ".") {
-                query.append(UInt8(label.utf8.count))
-                query += label.utf8
-            }
-            query += [0, 0, 1, 0, 1]
-            guard query.withUnsafeBytes({ send(fd, $0.baseAddress, $0.count, 0) }) == query.count else {
-                continuation.resume(returning: false)
-                return
-            }
-            var reply = [UInt8](repeating: 0, count: 512)
-            let count = reply.withUnsafeMutableBytes { recv(fd, $0.baseAddress, $0.count, 0) }
-            continuation.resume(
-                returning: count >= 12 && reply[0] == query[0] && reply[1] == query[1]
-                    && reply[2] & 0x80 != 0 && reply[3] & 0x0f == 0 && (reply[6] != 0 || reply[7] != 0))
+            continuation.resume(with: Result { try probeServiceDNS(address) })
         }
     }
+}
+
+private func probeServiceDNS(_ address: String) throws -> Bool {
+    func failure() -> POSIXError { POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
+    let fd = socket(AF_INET, SOCK_DGRAM, 0)
+    guard fd >= 0 else { throw failure() }
+    defer { close(fd) }
+    // A send the host refuses (EPIPE when a VPN blocks local networks) raises
+    // SIGPIPE by default, which kills any process without the daemon's SIG_IGN.
+    var noSignal: Int32 = 1
+    var timeout = timeval(tv_sec: 0, tv_usec: 250_000)
+    guard setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &noSignal, socklen_t(MemoryLayout<Int32>.size)) == 0,
+        setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, socklen_t(MemoryLayout<timeval>.size)) == 0
+    else { throw failure() }
+    var peer = sockaddr_in()
+    peer.sin_family = sa_family_t(AF_INET)
+    peer.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
+    peer.sin_port = UInt16(53).bigEndian
+    guard inet_pton(AF_INET, address, &peer.sin_addr) == 1 else { return false }
+    let connected = withUnsafePointer(to: &peer) {
+        $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+            connect(fd, $0, socklen_t(MemoryLayout<sockaddr_in>.size))
+        }
+    }
+    guard connected == 0 else { throw failure() }
+    let id = UInt16.random(in: 0...UInt16.max)
+    var query: [UInt8] = [UInt8(id >> 8), UInt8(id & 255), 1, 0, 0, 1, 0, 0, 0, 0, 0, 0]
+    for label in serviceDNSReadyName.split(separator: ".") {
+        query.append(UInt8(label.utf8.count))
+        query += label.utf8
+    }
+    query += [0, 0, 1, 0, 1]
+    let sent = query.withUnsafeBytes { send(fd, $0.baseAddress, $0.count, 0) }
+    guard sent >= 0 else { throw failure() }
+    guard sent == query.count else { return false }
+    // Receive errors (timeout, ICMP port unreachable) mean the helper is not answering yet.
+    var reply = [UInt8](repeating: 0, count: 512)
+    let count = reply.withUnsafeMutableBytes { recv(fd, $0.baseAddress, $0.count, 0) }
+    return count >= 12 && reply[0] == query[0] && reply[1] == query[1]
+        && reply[2] & 0x80 != 0 && reply[3] & 0x0f == 0 && (reply[6] != 0 || reply[7] != 0)
 }

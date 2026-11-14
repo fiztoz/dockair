@@ -445,7 +445,12 @@ actor FixtureRuntime: ContainerRuntime {
         if failingDeletes.contains(name) { throw APIError(502, "fixture network delete failure") }
         networkRecords.removeValue(forKey: name)
     }
-    func checkDNSResolver(_ address: String) -> Bool { true }
+    var dnsResolverFailure: POSIXError?
+    func failDNSResolver(_ error: POSIXError) { dnsResolverFailure = error }
+    func checkDNSResolver(_ address: String) throws -> Bool {
+        if let dnsResolverFailure { throw dnsResolverFailure }
+        return true
+    }
 }
 struct FixtureProcess: RuntimeProcess {
     func wait() async throws -> Int32 { 0 }
