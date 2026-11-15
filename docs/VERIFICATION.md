@@ -1,5 +1,45 @@
 # Swift verification record
 
+## Several descriptors in an OCI `docker load` load one manifest per native call (2026-11-15)
+
+**What failed:** reproduced first with Apple's own CLI on 1.7.1, with no DockAir in the path. After `container image tag alpine:3.22` to two names and `container image save` of both, the archive's `index.json` held two descriptors with the same digest (`sha256:bfe7ceb9...`, one per name). `container image load` of it failed with `NSCocoaErrorDomain Code=516 ... couldn't be copied ... because an item with the same name already exists` (`NSPOSIXErrorDomain 17`). That is the same defect the classic path works around, and it held for every OCI archive whose descriptors reach stored blobs. Moby v26.1.0 `image/tarexport/save.go` (lines 199-284) writes one descriptor per tag in the same way, so a Docker 25+ `docker save` of several tags hits it too.
+
+**Fix:** `splitImageLayout` (ImageLoad.swift) runs for `docker load` when `index.json` has more than one descriptor:
+- Descriptors are grouped by manifest digest.
+- Each group gets a layout holding its first descriptor unchanged, plus hard links to the blobs it reaches through image indexes and manifests.
+- The other names in each group are applied by tag.
+- Names follow Apple's `getImageReferencefromDescriptor` order (containerization 0.54.0 `LocalOCILayoutClient.swift` lines 196-221).
+
+The sequential load, tag and rollback loop moved out of `LegacyLoadPlan` into the shared `loadOneImagePerCall` (ImageLayout.swift), unchanged. A single-descriptor index and BuildKit's export go through the old single load.
+
+**Unit tests:** in `ImageLoadSplitTests`:
+- `imageLoadSplitsAnOCIIndexIntoOneNativeLoadPerManifest` runs through the Docker CLI with five descriptors:
+  - two images sharing a layer;
+  - the first image under two names, once unnamed, and once repeated;
+  - a blob no descriptor reaches, and a missing layer.
+
+  It expects `load, tag split:2, load`, the original first descriptors alone in each index, exactly the reachable blobs in each layout, three `Loaded image` lines, and staging removed afterwards.
+- `imageLoadSplitRemovesWhatItCreatedWhenALaterLoadFails` checks rollback newest first, with no `Loaded image` line.
+- `imageLoadSplitRejectsAnIndexWithAnInvalidDigestBeforeNativeImport` covers traversal, `sha512` and uppercase hex, all `400` with no native call.
+- `nativeLayoutNameFollowsApplesAnnotationOrder` checks the name precedence.
+
+**Native, Apple Container 1.7.1, cached `alpine:3.22`, nothing pulled, containers `--network none`:**
+- `make test-native FILTER=nativeDockerLoadOCIArchiveWithSeveralTagsOfStoredImages` passed (3.8 s). The test:
+  - tags alpine twice;
+  - loads a second image that differs from alpine only in `Env` and shares its layers;
+  - `docker save`s all three (it asserts 3 descriptors with 2 distinct digests);
+  - `docker load`s the archive while every name is still stored;
+  - runs a container from the second tag and from the variant (`3.22`, `b`).
+- The same test with the source changes stashed failed with the `516` error, so it catches the defect.
+- Both classic native tests (`nativeDockerLoadClassic*`) still pass after the refactor. No test images or containers were left behind, and the two tags made for the CLI reproduction were deleted.
+
+**Final `make check`:** exit 0 with **166 Node tests**, **15 Bun tests**, clean `swift format lint --strict`, and **535 Swift tests** passing.
+
+**Not verified:**
+- A real Docker Engine 25+ archive (none on this host); the descriptor layout was read from Moby's source instead.
+- Multi-platform indexes (only the reachability walk is fixture-tested).
+- Whether `docker build -t a -t b` through BuildKit's export hits the same defect.
+
 ## Service DNS readiness no longer raises SIGPIPE (2026-11-15)
 
 **What failed:** Phase 2 case `nativeServiceDNSAndCompose` died twice with no assertion and an empty xunit report, leaving a `dockair-dns-*` helper and its network behind. The test process was killed by SIGPIPE (signal 13). With SIGPIPE ignored for diagnosis, the case instead failed with `service DNS helper did not become ready`.

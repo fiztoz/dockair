@@ -189,3 +189,68 @@ func nativeDockerLoadClassicImagesSharingAStoredLayer() async throws {
         throw error
     }
 }
+
+/// `docker save` of two tags of one stored image and of a second image sharing
+/// its layer writes three index descriptors, two naming the same manifest, as
+/// Docker 25 and later do. One native load of that index fails on the stored
+/// blobs, so DockAir loads each distinct manifest on its own and tags the rest.
+@Test(.enabled(if: ProcessInfo.processInfo.environment["DOCKAIR_TEST_RUNTIME"] != nil))
+func nativeDockerLoadOCIArchiveWithSeveralTagsOfStoredImages() async throws {
+    var n = try await NativeLegacyEnvironment.start()
+    let suffix = String(newID().prefix(10))
+    let first = ["dockair-test/split-" + suffix + ":v1", "dockair-test/split-" + suffix + ":v2"]
+    let variantTag = "dockair-test/split-b-" + suffix + ":v1"
+    n.tags = first + [variantTag]
+    n.containers = ["dockair-split-" + suffix, "dockair-split-b-" + suffix]
+    do {
+        for tag in first {
+            let tagged = try await n.docker.run(["tag", "alpine:3.22", tag], timeout: .seconds(30))
+            #expect(tagged.code == 0, "\(n.errors(tagged))")
+        }
+        // The second image: alpine's layers under a config that differs only in `Env`.
+        let alpine = try await n.alpine()
+        var variant = try JSON.decode(alpine.config)
+        variant["config"]["Env"] = .array(variant["config"]["Env"].array + [.string("SPLIT_VARIANT=b")])
+        var entries = [rootfsTarEntry("config.json", content: try variant.data())]
+        var layerNames: [String] = []
+        for (position, layer) in alpine.layers.enumerated() {
+            layerNames.append("layer\(position)/layer.tar")
+            entries.append(rootfsTarEntry(layerNames[position], content: layer))
+        }
+        let classic: JSON = [
+            ["Config": "config.json", "RepoTags": [.string(variantTag)], "Layers": .strings(layerNames)]
+        ]
+        entries.append(rootfsTarEntry("manifest.json", content: try classic.data()))
+        let classicArchive = n.directory + "/variant.tar"
+        try rootfsTar(entries).write(to: URL(fileURLWithPath: classicArchive))
+        let variantLoad = try await n.docker.run(["load", "--input", classicArchive], timeout: .seconds(180))
+        #expect(variantLoad.code == 0, "\(n.errors(variantLoad))")
+
+        let saved = n.directory + "/split.tar"
+        let save = try await n.docker.run(["save", "--output", saved] + n.tags, timeout: .seconds(180))
+        #expect(save.code == 0, "\(n.errors(save))")
+        let index = try JSON.decode(
+            try await ProcessRunner(binary: "/usr/bin/tar").checked(
+                ["-xOf", saved, "index.json"], timeout: .seconds(60)))
+        let digests = index["manifests"].array.map { $0["digest"].string }
+        #expect(digests.count == 3 && Set(digests).count == 2, "\(digests)")
+
+        // Every name is still in the store, so every blob the archive names is too.
+        let load = try await n.docker.run(["load", "--input", saved], timeout: .seconds(180))
+        #expect(load.code == 0, "\(n.output(load)) \(n.errors(load))")
+        for tag in n.tags { #expect(n.output(load).contains("/" + tag + "\n"), "\(n.output(load))") }
+
+        let run = try await n.docker.run(
+            ["run", "--name", n.containers[0], "--network", "none", first[1], "cat", "/etc/alpine-release"],
+            timeout: .seconds(60))
+        #expect(n.output(run).hasPrefix("3.22"), "\(n.output(run)) \(n.errors(run))")
+        let second = try await n.docker.run(
+            ["run", "--name", n.containers[1], "--network", "none", variantTag, "sh", "-c", "echo \"$SPLIT_VARIANT\""],
+            timeout: .seconds(60))
+        #expect(n.output(second) == "b\n", "\(n.output(second)) \(n.errors(second))")
+        await n.cleanup()
+    } catch {
+        await n.cleanup()
+        throw error
+    }
+}

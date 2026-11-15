@@ -178,57 +178,15 @@ private func legacyTagReference(_ tag: String) throws -> String {
     return reference
 }
 
-/// One image for one native load. Apple's `ImageStore.load` runs every
-/// descriptor of an index into a single ingest directory and copies a blob that
-/// is already in the content store into it, so a second descriptor that names
-/// the same stored blob fails with "item with the same name already exists"
-/// (containerization 0.54.0, `ImageStore+OCILayout.swift` lines 80-89 and
-/// `ImageStore+Import.swift` lines 185-196). Each image therefore gets its own
-/// layout with exactly one descriptor, and its other names are applied by tag.
-struct LegacyNativeLoad: Sendable {
-    /// A layout directory whose blobs are hard links to the shared ones.
-    let layout: String
-    /// Normalized names; the first is the index descriptor's name.
-    let names: [String]
-}
-
 /// What a classic archive converts to: the lines `docker load` reports, and one
 /// native load per distinct image.
 struct LegacyLoadPlan: Sendable {
     let images: [LegacyLoadedImage]
-    let loads: [LegacyNativeLoad]
+    let loads: [NativeImageLoad]
 
-    /// Loads the images one at a time, then applies the remaining names with the
-    /// runtime's tag operation, and returns the native reference of each image.
-    /// On any failure it removes the names this request created; a tag it
-    /// replaced in the store cannot be restored.
+    /// Returns the native reference of each image; see `loadOneImagePerCall`.
     func load(workspace: ArchiveWorkspace, runtime: any ContainerRuntime) async throws -> [String] {
-        var created: [String] = []
-        var loaded: [String] = []
-        do {
-            for (number, item) in loads.enumerated() {
-                try Task.checkCancellation()
-                let staging = ImageLayoutStaging(layout: item.layout, blobs: item.layout + "/blobs/sha256")
-                let archive = try await packImageLayout(
-                    staging, in: workspace, name: "image-\(number).tar", timeout: .seconds(300))
-                try checkPackedSize(archive)
-                let references = try await runtime.loadImages(from: archive)
-                created += references
-                try? FileManager.default.removeItem(atPath: archive)
-                guard references.count == 1 else {
-                    throw APIError(502, "native image loader returned \(references.count) images")
-                }
-                loaded.append(references[0])
-                for name in item.names.dropFirst() {
-                    try await runtime.tag(references[0], target: name)
-                    created.append(name)
-                }
-            }
-        } catch {
-            for name in created.reversed() { try? await runtime.deleteImage(name) }
-            throw error
-        }
-        return loaded
+        try await loadOneImagePerCall(loads, workspace: workspace, runtime: runtime).map { $0[0] }
     }
 }
 
@@ -354,7 +312,7 @@ func convertLegacyImageArchive(
             groups[digest]!.names.append(name)
         }
     }
-    var loads: [LegacyNativeLoad] = []
+    var loads: [NativeImageLoad] = []
     var references = 0
     for (number, digest) in order.enumerated() {
         let group = groups[digest]!
@@ -383,7 +341,7 @@ func convertLegacyImageArchive(
             .write(to: URL(fileURLWithPath: layout + "/oci-layout"))
         try canonicalJSON(["schemaVersion": 2, "manifests": [descriptor]])
             .write(to: URL(fileURLWithPath: layout + "/index.json"))
-        loads.append(LegacyNativeLoad(layout: layout, names: names))
+        loads.append(NativeImageLoad(layout: layout, names: names))
     }
     return LegacyLoadPlan(images: converted.map(\.image), loads: loads)
 }

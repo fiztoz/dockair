@@ -70,6 +70,57 @@ func packImageLayout(
     return archive
 }
 
+/// One image for one native load. Apple's `ImageStore.load` runs every
+/// descriptor of an index into a single ingest directory and copies a blob that
+/// is already in the content store into it, so a second descriptor that names
+/// the same stored blob fails with "item with the same name already exists"
+/// (containerization 0.54.0, `ImageStore+OCILayout.swift` lines 80-89 and
+/// `ImageStore+Import.swift` lines 185-196). Each image therefore gets its own
+/// layout with exactly one descriptor, and its other names are applied by tag.
+struct NativeImageLoad: Sendable {
+    /// A layout directory whose blobs are hard links to the shared ones.
+    let layout: String
+    /// The first is the index descriptor's name; the rest are applied by tag.
+    let names: [String]
+}
+
+/// Loads the images one at a time, then applies each one's remaining names with
+/// the runtime's tag operation. Returns, per image, its native reference
+/// followed by the names tagged onto it. On any failure it removes the names
+/// this request created; a tag it replaced in the store cannot be restored.
+func loadOneImagePerCall(
+    _ loads: [NativeImageLoad], workspace: ArchiveWorkspace, runtime: any ContainerRuntime
+) async throws -> [[String]] {
+    var created: [String] = []
+    var loaded: [[String]] = []
+    do {
+        for (number, item) in loads.enumerated() {
+            try Task.checkCancellation()
+            let staging = ImageLayoutStaging(layout: item.layout, blobs: item.layout + "/blobs/sha256")
+            let archive = try await packImageLayout(
+                staging, in: workspace, name: "image-\(number).tar", timeout: .seconds(300))
+            try checkPackedSize(archive)
+            let references = try await runtime.loadImages(from: archive)
+            created += references
+            try? FileManager.default.removeItem(atPath: archive)
+            guard references.count == 1 else {
+                throw APIError(502, "native image loader returned \(references.count) images")
+            }
+            var names = references
+            for name in item.names.dropFirst() {
+                try await runtime.tag(references[0], target: name)
+                created.append(name)
+                names.append(name)
+            }
+            loaded.append(names)
+        }
+    } catch {
+        for name in created.reversed() { try? await runtime.deleteImage(name) }
+        throw error
+    }
+    return loaded
+}
+
 /// Hashes a staged file in bounded chunks and renames it to its blob path. A
 /// blob that already exists has the same content, so the staged copy is dropped.
 func moveIntoBlobs(_ path: String, blobs: String) throws -> (digest: String, size: Int64) {

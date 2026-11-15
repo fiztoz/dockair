@@ -11,6 +11,7 @@ extension Gateway {
         let workspace = prepared.workspace
         let archive = prepared.archive
         let legacy = prepared.legacy
+        let split = prepared.split
         return Response(contentType: "application/json") { output in
             // Also releases staging when the response is abandoned before streaming.
             defer { withExtendedLifetime(workspace) {} }
@@ -36,6 +37,17 @@ extension Gateway {
                     }
                     return
                 }
+                if let split {
+                    let loaded = try await withTimeout(.seconds(300)) {
+                        try await loadOneImagePerCall(split, workspace: workspace, runtime: runtime)
+                    }
+                    // The names one native load of the whole index would have reported.
+                    for reference in loaded.joined() {
+                        await self.emit("image", "load", reference)
+                        try await output.json(["stream": .string("Loaded image: \(reference)\n")])
+                    }
+                    return
+                }
                 guard let archive else { throw APIError(500, "image archive was not staged") }
                 let references = try await withTimeout(.seconds(300)) { try await runtime.loadImages(from: archive) }
                 guard !references.isEmpty else { throw APIError(502, "native image loader returned no images") }
@@ -55,11 +67,14 @@ extension Gateway {
 
 struct PreparedImageLoad: Sendable {
     let workspace: ArchiveWorkspace
-    /// The OCI-layout tar for the native loader; nil for a classic archive.
+    /// The OCI-layout tar for one native load; nil when `legacy` or `split` is set.
     let archive: String?
     /// Set for a classic Docker archive: one native load per image, and what
     /// Moby's `Load` reports for each.
     let legacy: LegacyLoadPlan?
+    /// Set for an OCI layout whose index has several descriptors: one native
+    /// load per distinct manifest (`splitImageLayout`).
+    let split: [NativeImageLoad]?
 }
 
 func prepareImageArchive(_ body: Data, parent: String) async throws -> (ArchiveWorkspace, String) {
@@ -98,7 +113,10 @@ func prepareImageLoad(
         let plan = try await convertLegacyImageArchive(
             contents: contents, symlinks: symlinks, workspace: workspace, normalize: normalize)
         try Task.checkCancellation()
-        return PreparedImageLoad(workspace: workspace, archive: nil, legacy: plan)
+        return PreparedImageLoad(workspace: workspace, archive: nil, legacy: plan, split: nil)
+    }
+    if normalize != nil, let loads = try splitImageLayout(contents, workspace: workspace) {
+        return PreparedImageLoad(workspace: workspace, archive: nil, legacy: nil, split: loads)
     }
     let archive = workspace.directory + "/image.tar"
     // Only validated ordinary files reach Apple's archive reader. Drop unknown
@@ -109,7 +127,7 @@ func prepareImageLoad(
             "-cf", archive, "-C", contents, ".",
         ], timeout: .seconds(300))
     try checkPackedSize(archive)
-    return PreparedImageLoad(workspace: workspace, archive: archive, legacy: nil)
+    return PreparedImageLoad(workspace: workspace, archive: archive, legacy: nil, split: nil)
 }
 
 func checkPackedSize(_ archive: String) throws {
@@ -141,4 +159,98 @@ func validateImageLayout(_ directory: String) throws {
     guard index["schemaVersion"].int == 2, case .array(let manifests) = index["manifests"],
         !manifests.isEmpty
     else { throw invalid("image layout index must contain schemaVersion 2 and at least one manifest") }
+}
+
+/// Splits an OCI layout for `loadOneImagePerCall`; nil when its index has a single
+/// descriptor. Docker 25 and later write one descriptor per tag, all naming the
+/// same manifest (Moby v26.1.0 `image/tarexport/save.go`), and images saved
+/// together usually share a stored base layer, so one native load of such an
+/// index fails (see `NativeImageLoad`). Each distinct manifest keeps its first
+/// descriptor unchanged in a layout of its own, with hard links to the blobs it
+/// reaches; the names of its other descriptors are applied by tag.
+func splitImageLayout(_ contents: String, workspace: ArchiveWorkspace) throws -> [NativeImageLoad]? {
+    let index = try JSON.decode(Data(contentsOf: URL(fileURLWithPath: contents + "/index.json")))
+    let descriptors = index["manifests"].array
+    guard descriptors.count > 1 else { return nil }
+    guard descriptors.count <= maxLegacyReferences else {
+        throw invalid("image layout index names more than \(maxLegacyReferences) images")
+    }
+    var order: [String] = []
+    var groups: [String: (descriptor: JSON, names: [String])] = [:]
+    for descriptor in descriptors {
+        let digest = try layoutBlobName(descriptor)
+        let name = nativeLayoutName(descriptor)
+        guard groups[digest] != nil else {
+            groups[digest] = (descriptor, [name])
+            order.append(digest)
+            continue
+        }
+        // A descriptor without a name only repeats the image under its digest.
+        if !name.hasPrefix("untagged@"), !groups[digest]!.names.contains(name) { groups[digest]!.names.append(name) }
+    }
+    let blobs = contents + "/blobs/sha256"
+    var loads: [NativeImageLoad] = []
+    for (number, digest) in order.enumerated() {
+        let group = groups[digest]!
+        let layout = workspace.directory + "/image-\(number)"
+        try FileManager.default.createDirectory(atPath: layout + "/blobs/sha256", withIntermediateDirectories: true)
+        for blob in try reachableLayoutBlobs(group.descriptor, blobs: blobs) {
+            try FileManager.default.linkItem(atPath: blobs + "/" + blob, toPath: layout + "/blobs/sha256/" + blob)
+        }
+        try JSON.object(["imageLayoutVersion": "1.0.0"]).data()
+            .write(to: URL(fileURLWithPath: layout + "/oci-layout"))
+        try JSON.object(["schemaVersion": 2, "manifests": [group.descriptor]]).data()
+            .write(to: URL(fileURLWithPath: layout + "/index.json"))
+        loads.append(NativeImageLoad(layout: layout, names: group.names))
+    }
+    return loads
+}
+
+/// The reference Apple's loader gives a descriptor
+/// (`LocalOCILayoutClient.getImageReferencefromDescriptor`, containerization 0.54.0).
+func nativeLayoutName(_ descriptor: JSON) -> String {
+    let annotations = descriptor["annotations"]
+    for key in [
+        "com.apple.containerization.image.name", "io.containerd.image.name", "org.opencontainers.image.ref.name",
+    ] {
+        if case .string(let name) = annotations[key] { return name }
+    }
+    return "untagged@" + descriptor["digest"].string
+}
+
+/// The hex file name of a descriptor's sha256 blob.
+private func layoutBlobName(_ descriptor: JSON) throws -> String {
+    let digest = descriptor["digest"].string
+    let hex = digest.dropFirst(7)
+    guard digest.hasPrefix("sha256:"), hex.utf8.count == 64,
+        hex.utf8.allSatisfy({ (48...57).contains($0) || (97...102).contains($0) })
+    else { throw invalid("image layout descriptor has an invalid digest \"\(digest.prefix(80))\"") }
+    return String(hex)
+}
+
+/// Blobs a descriptor reaches through image indexes and manifests. Absent blobs
+/// are skipped: a saved layout may omit platforms, which Apple's loader skips
+/// too, and it reports any blob it does need.
+private func reachableLayoutBlobs(_ root: JSON, blobs: String) throws -> Set<String> {
+    let parents: Set<String> = [
+        "application/vnd.oci.image.index.v1+json", "application/vnd.oci.image.manifest.v1+json",
+        "application/vnd.docker.distribution.manifest.list.v2+json",
+        "application/vnd.docker.distribution.manifest.v2+json",
+    ]
+    var found: Set<String> = []
+    var pending = [root]
+    while let descriptor = pending.popLast() {
+        let blob = try layoutBlobName(descriptor)
+        var info = stat()
+        guard !found.contains(blob), lstat(blobs + "/" + blob, &info) == 0 else { continue }
+        found.insert(blob)
+        guard parents.contains(descriptor["mediaType"].string) else { continue }
+        guard info.st_size <= 4 << 20 else { throw invalid("image manifest \(blob.prefix(12)) exceeds 4 MiB") }
+        guard let content = try? JSON.decode(Data(contentsOf: URL(fileURLWithPath: blobs + "/" + blob))) else {
+            continue
+        }
+        pending += content["manifests"].array + content["layers"].array
+        if content["config"] != .null { pending.append(content["config"]) }
+    }
+    return found
 }
