@@ -1,5 +1,17 @@
 # Swift verification record
 
+## json-file log configuration (2026-11-15)
+
+**What failed:** the flag sweep found `--log-driver json-file` and `--log-opt max-size=10m` rejected (`does not support option Type` / `Config`), although json-file is Docker's default. Compose `logging:` blocks send both.
+
+**Moby v26.1.0:** json-file accepts `max-file`, `max-size`, `compress`, `labels`, `labels-regex`, `env`, `env-regex` and `tag`, and anything else is `unknown log opt '<key>' for json-file log driver` (`daemon/logger/jsonfilelog/jsonfilelog.go` lines 155-171). Without options it never rotates, like Apple's `stdio.log`.
+
+**Fix:** `LogConfig.swift` accepts an empty type or `json-file` with those keys. Options add a create warning (`DockAir keeps container output in one unrotated log; log options … are not applied.`), which the Docker CLI prints as `WARNING:`. Unknown keys return Moby's `400`, and other drivers return `501 logging driver X`. Inspect reports `{"Type":"json-file","Config":{}}` when no type was given, as Moby fills in its default.
+
+**Test:** `logConfigDockerClient` (Docker CLI) covers a plain create and `--log-driver json-file`, both reporting `{"Type":"json-file","Config":{}}` with no warning; `max-size`/`max-file`, with the warning and the options kept in inspect; and `local`, `none` and `--log-opt mode=…` rejected with the expected messages. It fails 9 expectations with the source changes stashed.
+
+**Real runtime, Apple Container 1.7.1:** `docker run --log-driver json-file --log-opt max-size=1m --log-opt max-file=2 alpine:3.22 echo hello-logs` through a scratch gateway printed the warning and `hello-logs`; `docker logs` returned `hello-logs`, and inspect showed the options.
+
 ## `--mount type=tmpfs` (2026-11-15)
 
 **What failed:** the flag sweep found `--mount type=tmpfs,target=/x` rejected (`does not support mount type tmpfs`, or `mount option TmpfsOptions` with a size), although `--tmpfs /x` worked. Compose's long volume syntax for tmpfs sends the former.

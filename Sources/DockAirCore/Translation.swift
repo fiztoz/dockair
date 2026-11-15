@@ -33,7 +33,7 @@ func validateCreate(_ q: JSON) throws {
         ints: ["Memory", "MemorySwappiness", "NanoCpus", "ShmSize"], arrays: ["Mounts", "ConsoleSize"],
         maps: ["PortBindings", "RestartPolicy", "LogConfig"],
         stringArrays: ["Binds", "CapAdd", "CapDrop", "Dns", "DnsSearch", "DnsOptions"], stringMaps: ["Tmpfs"])
-    try checkFields(h["LogConfig"], allowed: [])
+    try validateLogConfig(h["LogConfig"])
     for console in [q["ConsoleSize"], h["ConsoleSize"]] where console != .null {
         // Docker includes its host terminal dimensions even for non-TTY detached runs.
         try validateConsoleSize(console)
@@ -411,6 +411,12 @@ func containerInspect(_ record: ContainerRecord, _ native: JSON?, networks: [Str
     }
     var host = config["HostConfig"]
     if host["NetworkMode"].string.isEmpty { host["NetworkMode"] = "bridge" }
+    // Moby fills in its default driver; log viewers read the type to decide whether logs are readable.
+    if host["LogConfig"]["Type"].string.isEmpty {
+        host["LogConfig"] = [
+            "Type": "json-file", "Config": host["LogConfig"]["Config"].isEmpty ? [:] : host["LogConfig"]["Config"],
+        ]
+    }
     config["HostConfig"] = host
     let observed = native == nil || record.observedStart == native?["status"]["startedDate"].optionalString
     let exit = observed ? record.exitCode : nil

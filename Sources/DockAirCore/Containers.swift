@@ -140,6 +140,7 @@ extension Gateway {
         if mounts.contains(where: { $0.type == "volume" }) {
             warnings.append("Image content is not copied into new DockAir volumes.")
         }
+        if let warning = logConfigWarning(config["HostConfig"]["LogConfig"]) { warnings.append(warning) }
         var eventLabels = config["Labels"]
         eventLabels["name"] = .string(record.name)
         eventLabels["image"] = config["Image"]
