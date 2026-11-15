@@ -26,13 +26,15 @@ func validateCreate(_ q: JSON) throws {
             "Binds", "Mounts", "PortBindings", "PublishAllPorts", "NetworkMode", "Memory", "MemorySwappiness",
             "NanoCpus",
             "ReadonlyRootfs", "AutoRemove", "Privileged", "CapAdd", "CapDrop", "Dns", "DnsSearch", "DnsOptions",
-            "Tmpfs", "ShmSize", "Init", "RestartPolicy", "LogConfig", "ConsoleSize",
+            "Tmpfs", "ShmSize", "Init", "RestartPolicy", "LogConfig", "ConsoleSize", "ExtraHosts",
         ])
     try validateTypes(
         h, strings: ["NetworkMode"], bools: ["ReadonlyRootfs", "AutoRemove", "Privileged", "Init", "PublishAllPorts"],
         ints: ["Memory", "MemorySwappiness", "NanoCpus", "ShmSize"], arrays: ["Mounts", "ConsoleSize"],
         maps: ["PortBindings", "RestartPolicy", "LogConfig"],
-        stringArrays: ["Binds", "CapAdd", "CapDrop", "Dns", "DnsSearch", "DnsOptions"], stringMaps: ["Tmpfs"])
+        stringArrays: ["Binds", "CapAdd", "CapDrop", "Dns", "DnsSearch", "DnsOptions", "ExtraHosts"],
+        stringMaps: ["Tmpfs"])
+    try validateExtraHosts(h["ExtraHosts"].strings, networkMode: h["NetworkMode"].string)
     try validateLogConfig(h["LogConfig"])
     for console in [q["ConsoleSize"], h["ConsoleSize"]] where console != .null {
         // Docker includes its host terminal dimensions even for non-TTY detached runs.

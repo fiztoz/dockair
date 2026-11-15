@@ -227,6 +227,7 @@ public struct NativeRuntime: ContainerRuntime {
                 "\($0.source):\($0.destination)" + ($0.rw ? "" : ":ro")
             }
                 + (record.serviceDNSPath.map { ["\($0):/etc/resolv.conf:ro"] } ?? [])
+                + (record.hostsPath.map { ["\($0):/etc/hosts:ro"] } ?? [])
         )
         // The full initializer did not assign useInit before 1.6.0; keep it explicit.
         management.useInit = h["Init"].bool

@@ -1,5 +1,50 @@
 # Swift verification record
 
+## `--add-host` and `host-gateway` (2026-11-15)
+
+**What failed:** the flag sweep found `--add-host` rejected (`does not support option ExtraHosts`), including Compose's common `extra_hosts: ["host.docker.internal:host-gateway"]`.
+
+**Moby v26.1.0:**
+- `ValidateExtraHost` cuts at the first colon and accepts an IP address or `host-gateway` (`opts/hosts.go` lines 180-193).
+- The hosts file has the IPv4 and IPv6 defaults (`libnetwork/etchosts/etchosts.go` lines 28-37), then the extra hosts (`buildHostsFile`), then the self record `<IP> <FQDN> <first label>` added when the endpoint joins (`updateHostsFile`, `libnetwork/sandbox_dns_unix.go` lines 136-160). Each record is `IP<TAB>names`.
+
+**Apple 1.7.1:**
+- `RuntimeService` writes its own `/etc/hosts` (localhost and the self record) into the guest root filesystem during bootstrap, with a comment that user entries are not supported yet (lines 278-289).
+- The attachment, and with it the address, is allocated in bootstrap (line 193). It is reported only once the container is running: the sandbox's `state` lists attachments only in `.running` (lines 493-501), and `ContainersService.startProcess` copies them into the snapshot after the init process starts (lines 529-531).
+- Attachment options are only `mac`, `mtu` and `alias`, with no static address.
+- Apple's network DNS does not resolve the container's own hostname (`nslookup $(hostname)` returned `NXDOMAIN`), so the self record cannot be left out.
+
+**Design, and what was tried first:** a `beforeProcess` hook between bootstrap and process start, reading the attachment from the service snapshot and then from the sandbox's `RuntimeClient.state()`, received no attachments in either case. It was removed.
+
+The shipped design:
+- `HostsFile.swift` validates `ExtraHosts` at create and writes a gateway-owned file mounted read-only at `/etc/hosts`. Names with whitespace or `#` are also refused, because they would change the file's structure.
+- Before native creation and before every start, the file is written without the self record, with `host-gateway` set to the primary network's gateway.
+- Right after the process starts, `startContainer` reads the attachment and rewrites the file with the self record. A failure there is logged rather than failing a start whose process is already running.
+- Writes reuse `writeResolverFile`: in place, at one length that depends only on the extra hosts (rounded to 512 bytes, padded with comment lines shorter than 64 bytes).
+- Containers without extra hosts keep Apple's file. Mounts or tmpfs over `/etc` or `/etc/hosts` cannot be combined with extra hosts. The file is removed with the container.
+
+**Tests:**
+- `hostsContentsFollowMobysLayoutAndKeepOneLength` checks the record order and format, IPv6 entries, `host-gateway`, the FQDN and first-label self record, an equal length before and after start, and line widths.
+- `extraHostsValidationFollowsMoby` checks the accepted forms (IPv4, IPv6, `host-gateway`), Moby's two messages, the structural refusals, and `host-gateway` with `--network none`.
+- `extraHostsDockerClient` (Docker CLI) checks:
+  - the file path, mode `0644` and create-time content without a self record;
+  - inspect's `ExtraHosts`;
+  - after start, the gateway and self records at an unchanged size;
+  - removal with the container, and no file without extra hosts;
+  - the three create errors.
+
+**Native, Apple Container 1.7.1, cached `alpine:3.22`, default network:**
+- `nativeExtraHosts` passed (2.7 s, then three more runs). As `nobody` in the guest, `getent` resolves `db.internal` to `10.1.2.3`, `host.docker.internal` to the default route's gateway, and the container's hostname to its `eth0` address. Writing `/etc/hosts` fails. After `docker restart`, the self record matches the new `eth0` address.
+- With the source changes stashed, it fails with `does not support option ExtraHosts`.
+- By hand, through a scratch gateway: five `docker run --rm` shells resolving their own hostname as their very first command all found it (`immediate:hit`), and six immediate `exec` lookups of an extra host and the self record all succeeded.
+- **Unexplained:** under the removed hook design, the first native run found `getent hosts db.internal` empty although the create-time file held it. It did not recur under the shipped design, and the cause was not established.
+
+**Regression, `make test-phase2` (VPN off):**
+- The first run passed all 14 native cases, but the postflight reported `containers +0 -0 ~1`. A container left running by the manual check (`sleep 300`) under the stopped scratch gateway had exited during the run.
+- After deleting it, the rerun passed 14 native cases and both profile checks, with the inventory unchanged (1 container, 1 network, 0 volumes, 30 images).
+
+**Final `make check`:** exit 0 with **166 Node tests**, **15 Bun tests**, clean `swift format lint --strict`, and **549 Swift tests** passing.
+
 ## json-file log configuration (2026-11-15)
 
 **What failed:** the flag sweep found `--log-driver json-file` and `--log-opt max-size=10m` rejected (`does not support option Type` / `Config`), although json-file is Docker's default. Compose `logging:` blocks send both.

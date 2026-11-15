@@ -18,6 +18,8 @@ public struct ContainerRecord: Codable, Sendable {
     public var terminalID: String?
     /// Internal runtime settings; never read from Docker request fields.
     public var serviceDNSPath: String?
+    /// The `--add-host` file mounted at /etc/hosts; internal like `serviceDNSPath`.
+    public var hostsPath: String?
     public var restartCount: Int = 0
     public var manuallyStopped: Bool = false
     public var restartPending: Bool = false
@@ -35,6 +37,7 @@ public struct ContainerRecord: Codable, Sendable {
         case observedStart = "ObservedStart"
         case terminalID = "TerminalID"
         case serviceDNSPath = "ServiceDNSPath"
+        case hostsPath = "HostsPath"
         case restartCount = "RestartCount"
         case manuallyStopped = "ManuallyStopped"
         case restartPending = "RestartPending"
@@ -82,6 +85,7 @@ extension ContainerRecord {
         observedStart = try c.decodeIfPresent(String.self, forKey: .observedStart)
         terminalID = try c.decodeIfPresent(String.self, forKey: .terminalID)
         serviceDNSPath = try c.decodeIfPresent(String.self, forKey: .serviceDNSPath)
+        hostsPath = try c.decodeIfPresent(String.self, forKey: .hostsPath)
         restartCount = try c.decodeIfPresent(Int.self, forKey: .restartCount) ?? 0
         manuallyStopped = try c.decodeIfPresent(Bool.self, forKey: .manuallyStopped) ?? false
         restartPending = try c.decodeIfPresent(Bool.self, forKey: .restartPending) ?? false

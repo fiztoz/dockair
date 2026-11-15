@@ -68,6 +68,10 @@ DockAir targets macOS and Apple's container stack. Swift lets it use public nati
 | Attach.swift, Console.swift, ConsoleInput.swift | Pre-start attachment, persistent TTY input, duplex sockets, detach keys and terminal resizing |
 | Reconciliation.swift | Startup and periodic native-run discovery, process reconnection and stale-observer protection |
 | Supervision.swift, Health.swift | Persisted restart intent, bounded retry scheduling, cancellable guest health probes and bounded health history |
+| StopSettings.swift | `StopSignal` validation with Apple's signal parser, `StopTimeout` bounds and the stop/restart timeout fallback (`t`, then `StopTimeout`, then 10 s) |
+| TmpfsMounts.swift | `--tmpfs` and `--mount type=tmpfs` collected into Apple tmpfs flags, Moby's `ConvertTmpfsOptions` and tmpfs mount checks |
+| LogConfig.swift | json-file driver and option validation, and the create warning for options that are not applied |
+| HostsFile.swift | `--add-host` validation, Moby's hosts file layout padded to a fixed length, the pre-start write and the post-start self record |
 | ServiceDiscovery.swift, ServiceDNS.swift | Network-scoped alias snapshots, CoreDNS helper ownership/recovery and resolver file updates |
 | Images.swift, ImageLoad.swift, Networks.swift | Digest-grouped image listing, Docker image, bounded OCI-layout import for `docker load` and BuildKit exports (`loadImageExport`; an index with several descriptors split into one native load per manifest digest), network and volume routes |
 | ImageImport.swift | `POST /images/create` dispatch (`fromImage` pulls, `fromSrc=-` imports), Moby's `RepoTagReference` and containerd platform parsing, magic-number compression detection, `gzip -dc` decoding of gzip/bzip2/xz uploads into a bounded plain tar, and the bounded header walk over ustar, pax and GNU dialects (links, devices and FIFOs kept; traversal, non-UTF-8 names, sparse/global PAX, unknown types and out-of-range owners rejected), then the commit `--change` subset over an empty configuration and native load with reference rollback under the mutation gate. The upload never reaches bsdtar |

@@ -1,4 +1,5 @@
 import Foundation
+import SystemPackage
 
 extension Gateway {
     func listContainers(_ request: Request) async throws -> Response {
@@ -121,6 +122,16 @@ extension Gateway {
                 }
                 record.serviceDNSPath = try await prepareServiceDNS(record, network: owned)
             }
+            if !config["HostConfig"]["ExtraHosts"].strings.isEmpty {
+                let covered =
+                    mounts.map(\.destination) + tmpfsTargets(config).map { FilePath($0).lexicallyNormalized().string }
+                if covered.contains(where: { ["/etc", "/etc/hosts"].contains($0) }) {
+                    throw unsupported("mounts over /etc or /etc/hosts together with extra hosts")
+                }
+                let path = try hostsFilePath(record)
+                record.hostsPath = path
+                if let path { try await writeHostsFile(path, record: record) }
+            }
             try await runtime.create(record, network: network)
             nativeCreated = true
             try store.update { $0.containers[id] = record }
@@ -134,6 +145,7 @@ extension Gateway {
             }
             for name in created { try? store.removeVolume(name) }
             if let path = record.serviceDNSPath { try? FileManager.default.removeItem(atPath: path) }
+            if let path = record.hostsPath { try? FileManager.default.removeItem(atPath: path) }
             throw error
         }
         var warnings: [String] = []
@@ -371,6 +383,9 @@ extension Gateway {
             let network = primaryServiceDNSNetwork(record, networks: store.snapshot().networks),
             path == (try? serviceDNSDirectory(network["ID"].string)).map({ $0 + "/" + record.id + ".resolv" })
         {
+            try? FileManager.default.removeItem(atPath: path)
+        }
+        if let path = record.hostsPath, path == store.directory + "/hosts/" + record.id {
             try? FileManager.default.removeItem(atPath: path)
         }
         if let console = consoles.removeValue(forKey: record.id) { await console.finish() }

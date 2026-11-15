@@ -198,6 +198,8 @@ actor FixtureRuntime: ContainerRuntime {
                             [
                                 "network": .string($0.element),
                                 "ipv4Address": .string("10.0.\($0.offset).\(createCount + 1)/24"),
+                                "ipv4Gateway": .string("10.0.\($0.offset).1"),
+                                "hostname": .string(record.runtimeName),
                             ]
                         }),
             ],

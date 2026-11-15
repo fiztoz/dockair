@@ -123,7 +123,23 @@ extension Gateway {
                 }
                 _ = try await prepareServiceDNS(record, network: network)
             }
+            if let hosts = record.hostsPath {
+                guard hosts == store.directory + "/hosts/" + record.id else {
+                    throw invalid("unexpected hosts file path")
+                }
+                try await writeHostsFile(hosts, record: record)
+            }
             process = try await runtime.start(record.runtimeName, stdin: console.stdin)
+            if let hosts = record.hostsPath {
+                // The process is already running; a failed update must not fail the start.
+                do {
+                    try writeStartedHostsFile(
+                        hosts, record: record, native: try await runtime.container(record.runtimeName))
+                } catch {
+                    FileHandle.standardError.write(
+                        Data("DockAir: hosts file self record for \(record.name): \(error)\n".utf8))
+                }
+            }
             await console.connected(process)
         } catch {
             await console.finish(error: error)
