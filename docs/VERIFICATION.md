@@ -1,5 +1,22 @@
 # Swift verification record
 
+## Stop signal and stop timeout (2026-11-15)
+
+**What failed:** the `docker create` flag sweep found `--stop-signal` and `--stop-timeout` rejected (`does not support option StopSignal/StopTimeout`). Compose sends both for `stop_signal:` and `stop_grace_period:`, so such services could not be created.
+
+**Moby v26.1.0:** `validateContainerConfig` parses `StopSignal` with `signal.ParseSignal` at create (`daemon/container.go` line 252; `invalid signal: X`). Commit's `merge` copies the image's `StopSignal` when the user set none (`daemon/commit.go` lines 116-117). `containerStop` uses the request's signal and timeout, else the container's, else SIGTERM and 10 seconds; a negative timeout waits forever (`daemon/stop.go` lines 57-106, `container.StopSignal`/`StopTimeout`).
+
+**Apple 1.7.1:** `Utility.containerConfigFromFlags` already copies the image's `STOPSIGNAL` into `ContainerConfiguration.stopSignal` (line 265), and `ContainersService.stop` sends it when a request names no signal (lines 607-608). Its `Signal` parser accepts any case, an optional `SIG` prefix or a known number (containerization `Signal.swift` lines 36-50).
+
+**Fix:** create accepts `StopSignal` (validated with Apple's parser, `400 invalid signal: X`) and `StopTimeout` (0–3600, the `t` query's bounds; other values `501`). A non-empty `StopSignal` replaces Apple's copied image signal. Stop and restart without `t` use `StopTimeout`, else 10 seconds (`stopTimeout` in StopSettings.swift). Inspect reports the native stop signal as `Config.StopSignal` when the user set none, as Moby's merge does. Commit already merged `StopSignal` from the container config.
+
+**Tests:**
+- `stopSignalAndTimeoutDockerClient` (Docker CLI): inspect shows `SIGINT 5`; stop without `-t` waits 5 s, `-t 2` overrides it, and restart uses 5; a container without the flags reports the image's `SIGQUIT` and stops with 10 s; `--stop-signal SIGFOO` and `--stop-timeout -1` fail with the expected messages.
+- `stopSettingsFollowMobyAndApplesSignalSpellings`: `SIGTERM`, `term`, `sigusr1`, `15` and `RTMIN+1` are accepted; `0`, `SIGFOO` and `999` return `400`; timeouts 0 and 3600 are accepted, -1 and 3601 return `501`, and a string returns `400`.
+- Both fail with the source changes stashed.
+
+**Native, Apple Container 1.7.1, cached `alpine:3.22`, `--network none`:** `nativeStopSignalAndTimeout` passed (2.8 s). A PID 1 shell trapping INT and TERM received SIGINT on `docker stop` (`got-INT`, exit code 0). A shell ignoring SIGTERM with `--stop-timeout 1` stopped well within 7 s, rather than after the 10 s default.
+
 ## Responses carry the `OSType` header (2026-11-15)
 
 **What failed:** a `docker create` sweep of common `docker run` flags against a scratch gateway on Apple Container 1.7.1 found that `docker create --device /dev/fuse alpine:3.22 true` failed inside the Docker CLI with `docker: unknown server OS:`, before any request reached DockAir. The `/_ping` response had `API-Version`, `Builder-Version`, `Docker-Experimental` and `Server`, but no `OSType`.

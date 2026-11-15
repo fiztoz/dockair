@@ -8,14 +8,16 @@ func validateCreate(_ q: JSON) throws {
         allowed: [
             "Image", "Cmd", "Entrypoint", "Env", "Labels", "WorkingDir", "User", "Hostname", "Domainname", "Tty",
             "OpenStdin", "StdinOnce", "AttachStdin", "AttachStdout", "AttachStderr", "ExposedPorts", "Volumes",
-            "HostConfig", "NetworkingConfig", "ConsoleSize", "Healthcheck",
+            "HostConfig", "NetworkingConfig", "ConsoleSize", "Healthcheck", "StopSignal", "StopTimeout",
         ])
     try validateTypes(
-        q, strings: ["Image", "WorkingDir", "User", "Hostname", "Domainname"],
+        q, strings: ["Image", "WorkingDir", "User", "Hostname", "Domainname", "StopSignal"],
         bools: ["Tty", "OpenStdin", "StdinOnce", "AttachStdin", "AttachStdout", "AttachStderr"],
-        arrays: ["ConsoleSize"], maps: ["ExposedPorts", "Volumes", "HostConfig", "NetworkingConfig", "Healthcheck"],
+        ints: ["StopTimeout"], arrays: ["ConsoleSize"],
+        maps: ["ExposedPorts", "Volumes", "HostConfig", "NetworkingConfig", "Healthcheck"],
         stringArrays: ["Cmd", "Entrypoint", "Env"], stringMaps: ["Labels"])
     try checkReference(q["Image"].string)
+    try validateStopSettings(q)
     if !q["Hostname"].isEmpty || !q["Domainname"].isEmpty { throw unsupported("custom container hostnames") }
     let h = q["HostConfig"]
     try checkFields(
@@ -401,6 +403,12 @@ func containerInspect(_ record: ContainerRecord, _ native: JSON?, networks: [Str
     let process = processFields(record, native)
     var config = record.config
     config["Env"] = process.environment
+    // Moby merges the image's STOPSIGNAL into the container config at create; Apple stored it.
+    if config["StopSignal"].string.isEmpty, let signal = native?["configuration"]["stopSignal"].optionalString,
+        !signal.isEmpty
+    {
+        config["StopSignal"] = .string(signal)
+    }
     var host = config["HostConfig"]
     if host["NetworkMode"].string.isEmpty { host["NetworkMode"] = "bridge" }
     config["HostConfig"] = host

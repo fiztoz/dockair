@@ -24,6 +24,13 @@ actor FixtureRuntime: ContainerRuntime {
     var imagesCallCount = 0
     var pushed: [String] = []
     var lastRecord: ContainerRecord?
+    struct StopCall: Equatable {
+        let name: String
+        let seconds: Int32
+        let signal: String?
+    }
+    var stopCalls: [StopCall] = []
+    var imageStopSignal: String?
     var logPath: String?
     var heldProcess: ControlledProcess?
     var reconnectCount = 0
@@ -200,7 +207,12 @@ actor FixtureRuntime: ContainerRuntime {
                 "image": ["descriptor": ["digest": "sha256:fixture"]],
             ],
         ]
+        // Apple copies the image's STOPSIGNAL; Docker's StopSignal overrides it.
+        let requested = record.config["StopSignal"].string
+        let stopSignal = requested.isEmpty ? imageStopSignal : requested
+        if let stopSignal { records[record.runtimeName]?["configuration"]["stopSignal"] = .string(stopSignal) }
     }
+    func setImageStopSignal(_ signal: String?) { imageStopSignal = signal }
     func start(_ name: String, stdin: FileHandle? = nil) throws -> any RuntimeProcess {
         if failStarts { throw APIError(502, "fixture start failure") }
         startCount += 1
@@ -219,6 +231,7 @@ actor FixtureRuntime: ContainerRuntime {
         return heldProcess ?? FixtureProcess() as any RuntimeProcess
     }
     func stop(_ name: String, seconds: Int32, signal: String?) {
+        stopCalls.append(StopCall(name: name, seconds: seconds, signal: signal))
         if var record = records[name] {
             var status = record["status"]
             status["state"] = "stopped"

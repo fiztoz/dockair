@@ -247,6 +247,8 @@ public struct NativeRuntime: ContainerRuntime {
                 log: logger
             )
             var native = base
+            // Apple copied the image's STOPSIGNAL; Docker's StopSignal overrides it, as in Moby's merge.
+            if !q["StopSignal"].string.isEmpty { native.stopSignal = q["StopSignal"].string }
             for mount in record.mounts where mount.filesystem != nil {
                 guard mount.filesystem == "ext4" else { throw unsupported("volume filesystem") }
                 native.mounts.append(

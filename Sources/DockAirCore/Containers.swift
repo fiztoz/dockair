@@ -151,8 +151,7 @@ extension Gateway {
         let (record, native) = try await lookup(ref)
         let running = containerState(native) == "running"
         if action == "start" && running { return Response(304) }
-        let timeout = request.value("t").isEmpty ? 10 : Int32(request.value("t"))
-        guard let timeout, (0...3600).contains(timeout) else { throw invalid("stop timeout must be 0–3600 seconds") }
+        let timeout = try stopTimeout(request, config: record.config)
         if action == "kill" && !running && !record.restartPending {
             throw conflict("container is not running: \(record.name)")
         }
