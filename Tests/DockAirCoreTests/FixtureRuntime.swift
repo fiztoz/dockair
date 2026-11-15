@@ -268,6 +268,7 @@ actor FixtureRuntime: ContainerRuntime {
         async throws -> Int32
     {
         let command = request["Cmd"].strings
+        executedCommands.append(command)
         if command == ["fixture-start-failure"] { throw APIError(500, "fixture startup failed") }
         if command == ["fixture-no-start-notification"] { return 0 }
         if command == ["fixture-burst"] {
@@ -357,6 +358,7 @@ actor FixtureRuntime: ContainerRuntime {
     }
     var remotePlatforms = ["linux/arm64"]
     var rootFilesystemPath: String?
+    var executedCommands: [[String]] = []
     func setRootFilesystem(_ path: String?) { rootFilesystemPath = path }
     func rootFilesystem(_ record: ContainerRecord) -> String? { rootFilesystemPath }
     var pullPlatforms: [String] = []

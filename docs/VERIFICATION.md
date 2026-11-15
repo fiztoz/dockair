@@ -1,5 +1,26 @@
 # Swift verification record
 
+## Build-cache prunes return builder disk space to macOS (2026-11-16)
+
+**What was observed:** after each cleanup pruned the builder back to the user's 321 cache records, its sparse `rootfs.ext4` still grew (4.6, 6.0, 7.4, 6.3 GB). BuildKit's own accounting was consistent: `buildctl du` reported 4.04 GB = 2.8 GB snapshots + 1.0 GB content. In one measurement the VM used 2.47 GB while the host file held 6.35 GB. A later manual `fstrim` brought it to 3.13 GB.
+
+**Experiments:**
+1. Trimming inside the REST prune handler right after `buildctl prune` (with and without `sync`) returned nothing on the host. A manual trim 0.3-10 s later did.
+2. With delayed background trims, `docker builder prune` still returned nothing, and no trim ran. Docker CLI 29 makes `docker builder` an alias of `docker buildx`, which prunes through BuildKit's `Control/Prune` over `/grpc`, not `POST /build/prune`.
+3. A temporary probe through DockAir's native exec showed the builder process with full capabilities (`CapEff 000001ffffffffff`) and `fstrim -v` trimming 803 MB, so the exec path itself works.
+
+**Fix:**
+- `scheduleBuilderTrim` runs `sync && /sbin/fstrim /` as root in the builder in the background, at 0, 2 and 10 seconds. It is called after a REST prune that deleted records, and after every `Control/Prune` the `/grpc` bridge forwards.
+- Failures are logged, and the prune response does not change.
+
+**Tests:**
+- `buildCacheUsesTheRunningNativeBuilder`: a prune that deletes records runs the trim, and a failed trim still returns BuildKit's result. With `BuildCache.swift` stashed, it fails.
+- `buildCachePruneThatDeletesNothingDoesNotTrim` (fresh fixture).
+
+**Native, Apple Container 1.7.1:** a 734 MB cache-only build record pruned with `docker builder prune -f --filter id=…` returned 716,892 KiB and 716,872 KiB to the host within 3 seconds (two runs, no manual trims). A raw `POST /v1.45/build/prune` returned 716,892 KiB within 3 seconds.
+
+**Final `make check`:** exit 0 with **166 Node tests**, **15 Bun tests**, clean `swift format lint --strict`, and **579 Swift tests** passing.
+
 ## `--hostname`, shared between containers (2026-11-16)
 
 **What failed:** `--hostname` and Compose `hostname:` returned `501 custom container hostnames` (the nginx-nodejs-redis sample, in both sweeps).

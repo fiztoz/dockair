@@ -29,6 +29,7 @@ extension Gateway {
             deleted.append(record["id"])
             reclaimed += record["size"].int
         }
+        if !deleted.isEmpty { scheduleBuilderTrim(runtime) }
         return try Response(json: ["CachesDeleted": .array(deleted), "SpaceReclaimed": .integer(reclaimed)])
     }
 
@@ -143,4 +144,35 @@ func buildCachePruneArguments(_ request: Request, now: Date = Date()) throws -> 
     }
     if !conditions.isEmpty { arguments += ["--filter", conditions.joined(separator: ",")] }
     return arguments
+}
+
+/// BuildKit frees blocks inside the builder VM, but the builder's disk is a sparse file on the Mac,
+/// and only a trim gives those blocks back to macOS. Called after `POST /build/prune` and after
+/// Buildx's `Control/Prune` (`docker builder prune` is `docker buildx prune`). BuildKit may finish
+/// deleting after the prune returns, so trims run in the background right away, then 2 and 10
+/// seconds later, without delaying the response. A failed trim does not fail the prune.
+func scheduleBuilderTrim(_ runtime: any ContainerRuntime) {
+    Task.detached {
+        for delay in [0, 2, 8] {
+            try? await Task.sleep(for: .seconds(delay))
+            await trimBuilderDisk(runtime)
+        }
+    }
+}
+
+/// `sync` first: ext4 discards blocks only once the journal transaction that freed them has committed.
+private func trimBuilderDisk(_ runtime: any ContainerRuntime) async {
+    let request: JSON = [
+        "Cmd": ["/bin/sh", "-c", "sync && /sbin/fstrim /"], "User": "0:0", "WorkingDir": "/",
+        "Env": ["PATH=/usr/bin:/bin:/sbin"], "AttachStdout": true, "AttachStderr": true, "OpenStdin": false,
+        "Tty": false,
+    ]
+    do {
+        let code = try await withTimeout(.seconds(300)) {
+            try await runtime.execute("buildkit", request: request, stdin: nil, started: { _ in }, output: { _, _ in })
+        }
+        if code != 0 { FileHandle.standardError.write(Data("DockAir: builder fstrim exited \(code)\n".utf8)) }
+    } catch {
+        FileHandle.standardError.write(Data("DockAir: builder fstrim: \(error)\n".utf8))
+    }
 }

@@ -7,6 +7,7 @@ import Synchronization
 private let fileSendMethod = "/moby.filesync.v1.FileSend/DiffCopy"
 private let solveMethod = "/moby.buildkit.v1.Control/Solve"
 private let statusMethod = "/moby.buildkit.v1.Control/Status"
+private let pruneMethod = "/moby.buildkit.v1.Control/Prune"
 
 /// buildx opens a build's Status stream beside its Solve, and BuildKit waits
 /// only six seconds for that solve before answering `no such job`. DockAir
@@ -404,6 +405,7 @@ func forwardBuildKitRPC(
         if !solveRef.isEmpty, let solves { await solves.completed(solveRef) }
         await exports?.finish(exportSession)
         await images?.finish(imageSession)
+        if path == pruneMethod, let runtime { scheduleBuilderTrim(runtime) }
         // AsyncChannel.write acknowledges enqueueing, not HTTP/2 delivery.
         // Wait for END_STREAM to drain under the peer's flow-control window;
         // executeThenClose otherwise sends CANCEL for buffered DATA frames.

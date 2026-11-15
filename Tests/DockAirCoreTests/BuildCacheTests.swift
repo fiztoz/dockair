@@ -145,6 +145,16 @@ private let cacheRecords: JSON = [
         try JSON.decode(pruned.body) == ["CachesDeleted": ["first-record", "second-record"], "SpaceReclaimed": 5096])
     let command = try #require(await runtime.archiveRequests.last)["Cmd"].strings
     #expect(Array(command.dropFirst(3)) == ["prune", "--format", "{{json .}}", "--all", "--filter", "type==regular"])
+    // Freed blocks are returned to macOS by trimming the builder's sparse disk.
+    // Trims run in the background; the first starts right away.
+    try await eventually { await runtime.executedCommands.contains(["/bin/sh", "-c", "sync && /sbin/fstrim /"]) }
+    // A failed trim leaves the response alone.
+    await runtime.buildCtlResult("prune", data: deleted)
+    await runtime.probe(code: 1)
+    let untrimmed = try await prune("all=1")
+    let untrimmedBody = try JSON.decode(untrimmed.body)
+    #expect(untrimmed.status == 200 && untrimmedBody["SpaceReclaimed"] == 5096)
+    await runtime.probe(code: 0)
 
     let requests = await runtime.archiveRequests.count
     let rejected = try await prune("filters=" + (try encoded(["type": ["a", "b"]])))
@@ -186,4 +196,17 @@ func buildCacheDockerClient() async throws {
         await server.stop()
         throw error
     }
+}
+
+@Test func buildCachePruneThatDeletesNothingDoesNotTrim() async throws {
+    let directory = try temporaryDirectory()
+    defer { try? FileManager.default.removeItem(atPath: directory) }
+    let runtime = FixtureRuntime()
+    let gateway = Gateway(store: try Store(directory: directory), runtime: runtime)
+    await runtime.replaceSnapshot("buildkit", with: ["id": "buildkit", "status": ["state": "running"]])
+    await runtime.buildCtlResult("prune", data: Data())
+    let response = await gateway.handle(try Request(method: "POST", uri: "/v1.45/build/prune"))
+    #expect(try JSON.decode(response.body) == ["CachesDeleted": [], "SpaceReclaimed": 0])
+    try await Task.sleep(for: .milliseconds(200))
+    #expect(!(await runtime.executedCommands.contains { $0.last?.hasSuffix("fstrim /") == true }))
 }
