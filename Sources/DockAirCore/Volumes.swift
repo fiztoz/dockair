@@ -83,10 +83,14 @@ extension Store {
             let parts = bind.split(separator: ":", omittingEmptySubsequences: false).map(String.init)
             guard (2...3).contains(parts.count) else { throw invalid("mount must be SOURCE:/absolute/target[:ro|rw]") }
             if parts.count == 3 && !["ro", "rw"].contains(parts[2]) { throw unsupported("mount option \(parts[2])") }
-            requests.append([
-                "Type": .string(parts[0].hasPrefix("/") ? "bind" : "volume"), "Source": .string(parts[0]),
+            let bind = parts[0].hasPrefix("/")
+            var request: JSON = [
+                "Type": .string(bind ? "bind" : "volume"), "Source": .string(parts[0]),
                 "Target": .string(parts[1]), "ReadOnly": .bool(parts.count == 3 && parts[2] == "ro"),
-            ])
+            ]
+            // Moby creates a missing `-v` source (`ParseMountRaw` skips the existence check).
+            if bind { request["BindOptions"] = ["CreateMountpoint": true] }
+            requests.append(request)
         }
         // Guest destinations must not follow the host's filesystem symlinks.
         let explicit = Set(
@@ -99,6 +103,7 @@ extension Store {
         }
         var resolved: [ResolvedMount] = []
         var created: [String] = []
+        var missingSources: [Int] = []
         // Moby refuses a bind or mount over a `--tmpfs` destination ("duplicate mount point").
         var targets = Set(config["HostConfig"]["Tmpfs"].object.keys.map { FilePath($0).lexicallyNormalized().string })
         do {
@@ -118,6 +123,14 @@ extension Store {
                     continue
                 }
                 for key in ["BindOptions", "VolumeOptions", "TmpfsOptions"] where !mount[key].isEmpty {
+                    if key == "BindOptions", type == "bind",
+                        mount[key].object.allSatisfy({ entry in
+                            guard case .bool = entry.value else { return false }
+                            return entry.key == "CreateMountpoint"
+                        })
+                    {
+                        continue
+                    }
                     throw unsupported("mount option \(key)")
                 }
                 var source = mount["Source"].string
@@ -126,10 +139,17 @@ extension Store {
                 let anonymous = type == "volume" && source.isEmpty
                 switch type {
                 case "bind":
-                    guard source.hasPrefix("/"), FileManager.default.fileExists(atPath: source) else {
-                        throw invalid("bind source must be an existing absolute host path")
+                    guard source.hasPrefix("/") else { throw invalid("bind source must be an absolute host path") }
+                    if FileManager.default.fileExists(atPath: source) {
+                        source = URL(fileURLWithPath: source).resolvingSymlinksInPath().path
+                    } else {
+                        guard mount["BindOptions"]["CreateMountpoint"].bool else {
+                            throw invalid(
+                                "invalid mount config for type \"bind\": bind source path does not exist: \(source)")
+                        }
+                        // Created only once every mount is valid.
+                        missingSources.append(resolved.count)
                     }
-                    source = URL(fileURLWithPath: source).resolvingSymlinksInPath().path
                 case "volume":
                     let (volume, isNew) = try createVolume(
                         name: source, options: anonymous ? ["type": "ext4"] : [:])
@@ -161,6 +181,17 @@ extension Store {
                     ResolvedMount(
                         type: type, name: name, source: source, destination: target, rw: !mount["ReadOnly"].bool,
                         anonymous: anonymous, filesystem: filesystem))
+            }
+            // Moby's `MountPoint.Setup` creates the source with mode 0755.
+            for index in missingSources {
+                let source = resolved[index].source
+                do {
+                    try FileManager.default.createDirectory(
+                        atPath: source, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o755])
+                } catch {
+                    throw APIError(500, "error while creating mount source path '\(source)': \(error)")
+                }
+                resolved[index].source = URL(fileURLWithPath: source).resolvingSymlinksInPath().path
             }
             return (resolved, created)
         } catch {

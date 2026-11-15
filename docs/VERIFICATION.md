@@ -1,5 +1,30 @@
 # Swift verification record
 
+## Missing `-v` bind sources are created (2026-11-15)
+
+**What failed in the Compose sweep:** the minecraft sample binds `~/minecraft_data:/data` and failed with `bind source must be an existing absolute host path`.
+
+**Moby v26.1.0:**
+- `ParseMountRaw` (the `-v`/`Binds` form) parses without the existence check (`volume/mounts/linux_parser.go` line 281). `MountPoint.Setup` then creates the source with `MkdirAllAndChownNew(…, 0o755, …)` and ignores `ENOTDIR` for an existing file (`volume/mounts/mounts.go` lines 205-227).
+- `ParseMountSpec` (the `Mounts` form) requires an existing source unless `BindOptions.CreateMountpoint` is set (`linux_parser.go` lines 83-93). The error is `invalid mount config for type "bind": bind source path does not exist: <path>` (`validate.go` and `errors.go`), and `Setup` is skipped unless `CreateMountpoint` is set (`daemon/volumes.go` lines 224-227).
+
+**Fix:**
+- `resolveMounts` marks absolute `Binds` sources as creatable and accepts `BindOptions` holding only `CreateMountpoint`.
+- Missing creatable sources are created with mode 0755 only after every mount in the request has been validated, so a rejected create leaves nothing on the host. Moby creates them at start, which a failed create never reaches.
+- Other `Mounts` binds keep Moby's error text, and other bind options still return `501`.
+
+**Tests:**
+- `bindSourcesAreCreatedOnlyWhenMobyWould`: `CreateMountpoint` creates a 0755 directory and resolves its path; a plain `Mounts` bind fails without creating anything; `Propagation` is refused.
+- `bindSourceCreationDockerClient` (Docker CLI) checks:
+  - `create -v <missing>:/data` creates the directory and stores the resolved source;
+  - `--mount type=bind,src=<missing>` returns Moby's message;
+  - a create with duplicate destinations creates neither source.
+- With `Volumes.swift` stashed, both fail (`does not support mount option BindOptions`, `made.code == 0`, Moby's message missing).
+
+**Native, Apple Container 1.7.1:** `docker run --rm -v <missing>/app:/data alpine:3.22 sh -c 'echo from-guest > /data/f'` through a scratch gateway created the host directory (`drwxr-xr-x`), and the host read `from-guest` from the file.
+
+**Final `make check`:** exit 0 with **166 Node tests**, **15 Bun tests**, clean `swift format lint --strict`, and **559 Swift tests** passing.
+
 ## Pull and create default to the Mac's platform (2026-11-15)
 
 **What failed in the Compose sweep:**
