@@ -246,6 +246,14 @@ func ensureNativeImage(_ runtime: NativeRuntime, _ reference: String, platform: 
             #expect(
                 String(decoding: result.stdout, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
                     == dockerAPIVersion)
+            // The CLI parses `--device` only once the ping's OSType header names the daemon OS.
+            let device = try await ProcessRunner(binary: docker).run([
+                "--host", "unix://" + server.socket, "create", "--device", "/dev/fuse", "alpine:3.22", "true",
+            ])
+            let stderr = String(decoding: device.stderr, as: UTF8.self)
+            #expect(device.code != 0)
+            #expect(!stderr.contains("unknown server OS"), "\(stderr)")
+            #expect(stderr.contains("Error response from daemon"), "\(stderr)")
         }
         await server.stop()
     } catch {

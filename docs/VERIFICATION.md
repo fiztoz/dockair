@@ -1,5 +1,15 @@
 # Swift verification record
 
+## Responses carry the `OSType` header (2026-11-15)
+
+**What failed:** a `docker create` sweep of common `docker run` flags against a scratch gateway on Apple Container 1.7.1 found that `docker create --device /dev/fuse alpine:3.22 true` failed inside the Docker CLI with `docker: unknown server OS:`, before any request reached DockAir. The `/_ping` response had `API-Version`, `Builder-Version`, `Docker-Experimental` and `Server`, but no `OSType`.
+
+**Cause:** Moby v26.1.0's version middleware sets `OSType` to the daemon OS on every response (`api/server/middleware/version.go` line 71), and the CLI reads it from the ping to parse device options.
+
+**Fix:** `HTTP.swift` adds `OSType: linux` next to `API-Version`. `--device` now reaches the gateway, which rejects it explicitly as before.
+
+**Test:** `unixHTTPNegotiatesWithDocker` now runs `docker create --device /dev/fuse` and expects a daemon error and no `unknown server OS`. It fails without the header (both expectations) and passes with it.
+
 ## `docker build` with several tags loads one manifest per native call (2026-11-15)
 
 **What failed:** `docker build -t dockair-mt:a -t dockair-mt:b` (BuildKit, Docker driver) `FROM alpine:3.22` on a cached base failed at `exporting to docker image format` with `NSCocoaErrorDomain Code=516 ... couldn't be copied ... because an item with the same name already exists`, naming the stored alpine layer. The same build with one tag succeeded. Apple's own `container build -t a -t b` succeeded, and the classic `POST /build` path runs that CLI, so only the BuildKit session import was affected.

@@ -6,7 +6,7 @@ Target: Apple Container **1.7.x** only (signed release 1.7.1), Docker Engine API
 
 | Area | Implemented behavior |
 | --- | --- |
-| Engine | `GET/HEAD /_ping`, `/version`, `/info`; API version negotiation; `/info` image and container counts |
+| Engine | `GET/HEAD /_ping`, `/version`, `/info`; API version negotiation; `/info` image and container counts; every response carries Moby's `API-Version` and `OSType: linux` headers (the Docker CLI needs `OSType` to parse `--device`) |
 | Containers | Create, newest-first list (`--last` / `--latest`), inspect, rename, start, stop, restart, kill, remove; label/age-filtered quiescent container prune; gateway-managed `AutoRemove` / `--rm`; names and unique ID prefixes; missing native VMs are listed as `dead`; opt-in bundle sizes for `docker ps --size` and `docker inspect --size` |
 | Run | Detached and foreground runs; `-i` stdin, `-t` PTYs and `-it` shells; explicit and automatic IPv4 TCP/UDP host ports (`-p`/`-P`), whole vCPUs up to the host core count, memory limits of at least 200 MiB, env, command, entrypoint, user, working directory, labels, capabilities, read-only rootfs, DNS options, tmpfs, shared memory and init |
 | Logs | Replay/follow and tail (`all`, `-1`, or a nonnegative count); upstream combines stdout and stderr, so stored logs are framed as stdout |

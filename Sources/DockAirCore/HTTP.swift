@@ -194,6 +194,9 @@ private final class HTTPHandler: ChannelInboundHandler, RemovableChannelHandler,
                         try Task.checkCancellation()
                         var headers = HTTPHeaders(response.headers.map { ($0.key, $0.value) })
                         headers.add(name: "API-Version", value: dockerAPIVersion)
+                        // Moby's version middleware sends the daemon OS on every response;
+                        // the Docker CLI needs it to parse options such as `--device`.
+                        headers.add(name: "OSType", value: "linux")
                         headers.add(name: "Builder-Version", value: "1")
                         headers.add(name: "Docker-Experimental", value: "false")
                         headers.add(name: "Server", value: "DockAir/\(dockAirVersion)")
