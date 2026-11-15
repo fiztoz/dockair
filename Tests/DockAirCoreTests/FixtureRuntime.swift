@@ -356,6 +356,9 @@ actor FixtureRuntime: ContainerRuntime {
         pullContinuation = nil
     }
     var remotePlatforms = ["linux/arm64"]
+    var rootFilesystemPath: String?
+    func setRootFilesystem(_ path: String?) { rootFilesystemPath = path }
+    func rootFilesystem(_ record: ContainerRecord) -> String? { rootFilesystemPath }
     var pullPlatforms: [String] = []
     func setRemotePlatforms(_ platforms: [String]) { remotePlatforms = platforms }
     func imagePlatforms(_ reference: String) -> [String] { remotePlatforms }

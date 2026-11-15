@@ -156,3 +156,47 @@ func nativeAutomaticDatabaseVolume() async throws {
         throw error
     }
 }
+
+/// Moby copies the image's content and the directory's owner into a new volume. Read from
+/// the created container's root filesystem on the host, before its first start.
+@Test(.enabled(if: ProcessInfo.processInfo.environment["DOCKAIR_TEST_RUNTIME"] != nil))
+func nativeVolumeCopyUp() async throws {
+    let directory = try temporaryDirectory()
+    defer { try? FileManager.default.removeItem(atPath: directory) }
+    let runtime = try await NativeRuntime()
+    try await ensureNativeImage(runtime, "postgres:17.6-alpine")
+    let store = try Store(directory: directory + "/state")
+    let server = try await GatewayServer.start(
+        gateway: Gateway(store: store, runtime: runtime), socket: directory + "/docker.sock")
+    var environment = ProcessInfo.processInfo.environment.filter { !$0.key.hasPrefix("DOCKER_") }
+    environment["DOCKER_HOST"] = "unix://" + server.socket
+    environment["DOCKER_CONFIG"] = directory + "/docker-config"
+    try privateDirectory(environment["DOCKER_CONFIG"]!)
+    let docker = ProcessRunner(binary: try executablePath("docker"), environment: environment)
+    let volume = "dockair-copy-up-" + newID().prefix(10)
+    func command(_ args: [String]) async throws -> String {
+        let result = try await docker.run(args, timeout: .seconds(120))
+        try #require(result.code == 0, "\(args): \(String(decoding: result.stdout + result.stderr, as: UTF8.self))")
+        return String(decoding: result.stdout, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+    do {
+        // An anonymous volume over a populated image directory shows its files.
+        #expect(
+            try await command([
+                "run", "--rm", "--network", "none", "-v", "/etc/apk", "alpine:3.22", "test", "-s",
+                "/etc/apk/repositories",
+            ]).isEmpty)
+        // A named volume at PostgreSQL's data path keeps the image directory's owner and mode.
+        #expect(
+            try await command([
+                "run", "--rm", "--network", "none", "-v", String(volume) + ":/var/lib/postgresql/data", "--entrypoint",
+                "stat", "postgres:17.6-alpine", "-c", "%U %a", "/var/lib/postgresql/data",
+            ]) == "postgres 1777")
+        _ = try await command(["volume", "rm", String(volume)])
+        await server.stop()
+    } catch {
+        _ = try? await docker.run(["volume", "rm", String(volume)])
+        await server.stop()
+        throw error
+    }
+}

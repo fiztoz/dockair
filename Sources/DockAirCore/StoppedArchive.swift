@@ -339,3 +339,33 @@ private final class NativeArchiveSession: RuntimeArchiveSession {
         if let initial, let staged { try initial.publish(staged) } else { try disk.publish() }
     }
 }
+
+extension NativeRuntime {
+    /// A created container's root filesystem image: its bundle's after the first start, and the
+    /// initial bundle's (the image's snapshot) before it. Only read, while the container is not running.
+    public func rootFilesystem(_ record: ContainerRecord) async throws -> String? {
+        let health = try await ClientHealthCheck.ping(timeout: .seconds(10))
+        let bundleURL = health.appRoot.appendingPathComponent("containers").appendingPathComponent(record.runtimeName)
+        guard bundleURL.resolvingSymlinksInPath().path == bundleURL.standardizedFileURL.path else {
+            throw conflict("native container bundle contains a symlink")
+        }
+        let bundle = ContainerResource.Bundle(path: bundleURL)
+        let configuration: ContainerConfiguration
+        let filesystem: Filesystem
+        if FileManager.default.fileExists(atPath: bundle.filePath(for: "config.json").path) {
+            configuration = try bundle.configuration
+            filesystem = try bundle.containerRootfs
+        } else {
+            let created = try ArchiveInitialBundle(path: bundleURL)
+            guard let config = created.configuration.containerConfiguration,
+                let rootfs = created.configuration.containerRootFilesystem
+            else { throw conflict("initial container configuration is incomplete") }
+            configuration = config
+            filesystem = rootfs
+        }
+        guard configuration.labels["io.dockair.id"] == record.id else {
+            throw conflict("native container bundle ownership changed")
+        }
+        return filesystem.isBlock ? filesystem.source : nil
+    }
+}

@@ -326,7 +326,7 @@ docker run -d --name postgres --memory 512m --cpus 1 \
   postgres:17.6-alpine
 ```
 
-Several containers may reference an ext4 volume, but only one may run at a time; starting another returns `409` until the first stops. Volume removal is refused while any managed container references it. New volumes are empty; image-to-volume copy-up is not implemented. See [Linux volume sizing, persistence and limits](docs/LINUX_VOLUMES.md).
+Several containers may reference an ext4 volume, but only one may run at a time; starting another returns `409` until the first stops. Volume removal is refused while any managed container references it. The first container created with a new volume copies the image's content at the destination into it, as Docker does, so a `/app/node_modules` volume gets the image's modules. See [Linux volume sizing, persistence and limits](docs/LINUX_VOLUMES.md).
 
 ## Copying files
 

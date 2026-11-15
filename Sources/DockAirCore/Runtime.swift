@@ -46,6 +46,8 @@ public protocol ContainerRuntime: Sendable {
     func pull(
         _ reference: String, platform: String,
         progress: @escaping @Sendable (ImagePullProgress) async -> Void) async throws
+    /// The ext4 image holding a created container's root filesystem, read for volume copy-up.
+    func rootFilesystem(_ record: ContainerRecord) async throws -> String?
     /// Runnable platforms (`os/arch[/variant]`) of a stored or remote image, without pulling layers.
     func imagePlatforms(_ reference: String) async throws -> [String]
     func tag(_ reference: String, target: String) async throws
@@ -110,6 +112,7 @@ extension ContainerRuntime {
     }
     public func normalizeImageReference(_ reference: String) throws -> String { reference }
     public func imagePlatforms(_ reference: String) async throws -> [String] { [] }
+    public func rootFilesystem(_ record: ContainerRecord) async throws -> String? { nil }
     public func imageDiskUsage(activeReferences: Set<String>) async throws -> (total: Int64, reclaimable: Int64) {
         throw unsupported("image disk usage in this runtime")
     }

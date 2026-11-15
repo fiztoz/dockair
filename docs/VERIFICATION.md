@@ -1,5 +1,38 @@
 # Swift verification record
 
+## Image content is copied into new volumes (2026-11-15)
+
+**What failed in the Compose sweep:** angular and react-express-mongodb mount `./src:/app` plus an anonymous `/app/node_modules` volume. Both started with an empty `node_modules` (`Could not find '@angular-devkit/build-angular'`, `nodemon: not found`), and create warned `Image content is not copied into new DockAir volumes.` nginx-golang-postgres (`user: postgres`) could not create `/var/lib/postgresql/18` in the image-declared volume's root-owned disk.
+
+**Moby v26.1.0:** `populateVolumes` (`daemon/create_unix.go` lines 80-129) runs at create for volume mounts with `CopyData`, when the destination exists in the container's root filesystem. `copyExistingContents` (`container/container_unix.go` lines 389-404) copies only into an empty volume, with continuity's `fs.CopyDir`, which also applies the source directory's owner and mode to the volume root.
+
+**Apple 1.7.1:** a created container's bundle points at its root filesystem image (the image snapshot until the first start). `EXT4.EXT4Reader` publicly offers `stat`, `listDirectory` and `readFile`. Its extended-attribute types keep their fields internal, so xattrs cannot be read through the public API.
+
+**Fix:**
+- `VolumeCopyUp.swift`: `ImageTree` walks a subtree with the reader. It collects owners, modes, atime and mtime (nanoseconds and the epoch extension), symlink targets (inline below 60 bytes, otherwise the first extent or direct block read from the device), and hardlinks by inode number. It rejects invalid entry names and skips sockets, FIFOs and devices.
+- `populateLinuxVolume` formats a new disk with the tree, setting the root's owner and mode, and renames it over the empty one.
+- `populateHostVolume` writes files, directories, symlinks and hardlinks with modes (setuid, setgid and sticky dropped) and modification times.
+- `pristineVolumes` (a new snapshot field) marks volumes no container has mounted. After native creation, `createContainer` copies into those whose destination the image has as a directory, then clears them. A failure fails the create.
+- Anonymous volumes now get 64 GiB sparse disks instead of 1 GiB. The create warning is gone.
+
+**Tests:**
+- `copyUpReadsAnImageSubtreeWithOwnersLinksAndHardlinks` and `copyUpPopulatesExt4VolumesWithOwnersAndHostVolumesWithModes`, on an image built with Apple's formatter: uid 999 / gid 998 / 0700 root, a 300,000-byte file, short and 82-byte symlinks, a hardlink pair, timestamps, no `lost+found`.
+- `copyUpDockerClient` (Docker CLI) checks:
+  - an anonymous ext4 volume (root uid 999, 64G options);
+  - a named host volume filled once and not refilled after a file is removed;
+  - a missing destination leaving a new volume empty.
+
+  With the create integration stashed, it fails (the warning is printed, uid 0, no files).
+
+**Native, Apple Container 1.7.1:**
+- `postgres:17.6-alpine`'s `/var/lib/postgresql/data` reads `postgres 1777` both without a volume and on an anonymous one.
+- A locally built image with `/app/node_modules` owned by `app`: with `-v src:/app -v /app/node_modules`, the container read its source, the module and a symlinked module, owned by `app`. A named volume received the files and symlink.
+- `postgres:18-alpine --user postgres -v pg18data:/var/lib/postgresql` was ready after 2 s on an automatically chosen ext4 volume owned by `postgres`.
+- `nativeVolumeCopyUp` (new: anonymous `/etc/apk` on alpine; named postgres data path keeps `postgres 1777`) passed. With the create integration stashed, it fails.
+- Sweep rerun: angular and react-express-mongodb came up with every service running.
+
+**Final `make check`:** exit 0 with **166 Node tests**, **15 Bun tests**, clean `swift format lint --strict`, and **575 Swift tests** passing.
+
 ## Container listing waits for pending creates (2026-11-15)
 
 **What failed in the Compose sweep rerun:** nginx-nodejs-redis's `up` failed on `web2` (custom hostname). The immediate `down` removed no container and then failed with `network sw-nginx-nodejs-redis_default is in use`, leaving `redis-1` created. A second `down` removed everything.

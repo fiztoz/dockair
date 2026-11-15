@@ -41,6 +41,7 @@ extension Store {
             ]
             try update {
                 $0.volumes[name] = volume
+                $0.pristineVolumes.insert(name)
                 if options.isEmpty { $0.undecidedVolumes.insert(name) }
             }
             return (volume, true)
@@ -66,6 +67,7 @@ extension Store {
             try update {
                 $0.volumes.removeValue(forKey: name)
                 $0.undecidedVolumes.remove(name)
+                $0.pristineVolumes.remove(name)
             }
         } catch {
             if renamed { rename(trash, directory) }
@@ -160,7 +162,7 @@ extension Store {
                     }
                 case "volume":
                     var (volume, isNew) = try createVolume(
-                        name: source, options: anonymous ? ["type": "ext4"] : [:])
+                        name: source, options: anonymous ? ["type": "ext4", "size": "64G"] : [:])
                     name = volume["Name"].string
                     if isNew { created.append(name) }
                     if snapshot().undecidedVolumes.contains(name) {

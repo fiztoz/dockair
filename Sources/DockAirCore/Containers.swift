@@ -150,7 +150,11 @@ extension Gateway {
             }
             try await runtime.create(record, network: network)
             nativeCreated = true
-            try store.update { $0.containers[id] = record }
+            try await copyImageContent(record)
+            try store.update {
+                $0.containers[id] = record
+                $0.pristineVolumes.subtract(record.mounts.map(\.name))
+            }
         } catch {
             if nativeCreated {
                 do { try await runtime.delete(record.runtimeName, force: true) } catch {
@@ -163,9 +167,6 @@ extension Gateway {
             if let path = record.serviceDNSPath { try? FileManager.default.removeItem(atPath: path) }
             if let path = record.hostsPath { try? FileManager.default.removeItem(atPath: path) }
             throw error
-        }
-        if mounts.contains(where: { $0.type == "volume" }) {
-            warnings.append("Image content is not copied into new DockAir volumes.")
         }
         if let warning = logConfigWarning(config["HostConfig"]["LogConfig"]) { warnings.append(warning) }
         var eventLabels = config["Labels"]

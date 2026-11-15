@@ -27,9 +27,17 @@ docker rm postgres
 # Reuse postgres-data in a new PostgreSQL container to retain the database.
 ```
 
-The `local` driver's supported options are `type=ext4` and optional `size`. Sizes are integer bytes or integers with K, M or G suffixes, interpreted in binary units, with either letter case. The request must be 64 MiB–64 GiB and aligned to 4096 bytes. The default is 1 GiB. This is the formatter's minimum content-capacity request: the 4 MiB ordered journal and 128 MiB block-group rounding can increase the logical disk size. Sparse disks consume host space as data is written; capacity does not reserve physical storage. Resizing existing volumes is unsupported.
+The `local` driver's supported options are `type=ext4` and optional `size`. Sizes are integer bytes or integers with K, M or G suffixes, interpreted in binary units, with either letter case. The request must be 64 MiB–64 GiB and aligned to 4096 bytes. The default is 1 GiB for `--opt type=ext4`; anonymous and automatically chosen ext4 volumes get 64 GiB, used only as data is written. This is the formatter's minimum content-capacity request: the 4 MiB ordered journal and 128 MiB block-group rounding can increase the logical disk size. Sparse disks consume host space as data is written; capacity does not reserve physical storage. Resizing existing volumes is unsupported.
 
 `docker volume inspect` reports the requested options and the backing image at `~/.dockair/volumes/NAME/data.ext4` as `Mountpoint`. macOS cannot browse that path as a directory. Access files through the owning container. Native filesystem settings use cached block I/O and fsync synchronization. Backing files are private mode 0600 and are synced before volume metadata is published.
+
+## Image content in new volumes
+
+Like Moby (`populateVolumes`, then `copyExistingContents` with continuity's `fs.CopyDir`), the first container created with a volume copies the image's content at the mount destination into it, including the destination directory's own owner and mode. That gives Compose's `./app:/app` plus `/app/node_modules` its image-built modules, and a non-root database (`user: postgres`) a data directory it owns.
+
+DockAir reads the content on the host from the created container's root filesystem image (the image snapshot, before the first start) through Apple's ext4 reader, so no helper VM runs. An ext4 volume's disk is rebuilt with the content and owners and atomically replaces the empty one; a host-directory volume receives files, directories, symlinks, hardlinks, modes and modification times, but no owners (VirtioFS cannot keep them) and no setuid, setgid or sticky bits.
+
+Copy-up applies to volumes no container has mounted yet (tracked from DockAir 0.21 on, so earlier volumes are left alone) and to destinations the image has as a directory. Unlike Moby, a volume that stays empty after its first mount is not filled by a later container. Extended attributes are not copied, because Apple's reader does not expose them; sockets, FIFOs and devices are skipped. `nocopy` is not supported. A copy-up failure fails the create, as in Moby.
 
 ## References and lifecycle
 
@@ -37,7 +45,7 @@ Several managed containers may reference an ext4 disk, but only one may run at a
 
 Named disks survive container removal, including `docker rm -v`. Anonymous disks are removed by `docker rm -v` or automatic removal when unused. Gateway restart retains the backing and reference through schema-1 metadata; earlier mounts without a filesystem field decode as host shares. Native containers keep their disks attached while the gateway is offline. Creation failure rolls back newly allocated volume data after native container cleanup succeeds. A crash between native creation and metadata publication can still require manual cleanup.
 
-New filesystems are empty, including removal of the formatter's `lost+found` directory before first mount so database initializers accept the directory. Image-to-volume copy-up, migrations of existing host-backed data, simultaneously running containers on one disk, online resizing and arbitrary driver options are unsupported. Bind mounts retain host permissions. Created/stopped archive requests still exclude mounted volumes; running guest exec or running-container copies can access their data. Avoid directly attaching, replacing or editing a backing disk outside DockAir.
+New filesystems have no `lost+found` directory, so database initializers accept an empty one. Migrations of existing host-backed data, simultaneously running containers on one disk, online resizing and arbitrary driver options are unsupported. Bind mounts retain host permissions. Created/stopped archive requests still exclude mounted volumes; running guest exec or running-container copies can access their data. Avoid directly attaching, replacing or editing a backing disk outside DockAir.
 
 ## Verification
 
