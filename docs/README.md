@@ -1,6 +1,6 @@
 # Apple Container & Containerization Framework: Comprehensive Research Report
 
-> **Implementation status:** This research is the original proposal and upstream platform reference, not a certification of delivered DockAir features. The runnable **DockAir 0.20.0** project is documented in the [project README](../README.md). Read the [compatibility contract](COMPATIBILITY.md) for the verified Apple Container **1.6.x** runtime target (the current upstream release is **1.6.0**) and current limits, including [Linux volume ownership](LINUX_VOLUMES.md). Claims of full Docker/Compose parity, fixed performance and proposed host/guest subsystems below are aspirational.
+> **Implementation status:** This research is the original proposal and upstream platform reference, not a certification of delivered DockAir features. The runnable **DockAir 0.21.0** project is documented in the [project README](../README.md). Read the [compatibility contract](COMPATIBILITY.md) for the verified Apple Container **1.7.x** runtime target (the current upstream release is **1.7.1**) and current limits, including [Linux volume ownership](LINUX_VOLUMES.md). The upstream reference below was researched against **1.6.0**; [upstream tracking](UPSTREAM.md) lists what changed in 1.7.1. Claims of full Docker/Compose parity, fixed performance and proposed host/guest subsystems below are aspirational.
 
 Welcome to the definitive research and documentation repository on **Apple Container** (`apple/container`) and the underlying **Apple Containerization Framework** (`apple/containerization`).
 
@@ -8,7 +8,7 @@ Welcome to the definitive research and documentation repository on **Apple Conta
 
 ## 📖 Executive Summary
 
-Apple Container is a native, open-source containerization ecosystem developed by Apple and written in **Swift**, specifically engineered for Apple Silicon and macOS. Maturing from its **v1.0.0 stable release (June 2026)** through **v1.6.0 (October 2026)**—powered by **Containerization 0.52.1** and **container-builder-shim 0.13.2**—and optimized for **macOS 26 (Tahoe)**, it fundamentally reimagines how containerized Linux workloads execute on developer Macs.
+Apple Container is a native, open-source containerization ecosystem developed by Apple and written in **Swift**, specifically engineered for Apple Silicon and macOS. Maturing from its **v1.0.0 stable release (June 2026)** through **v1.7.1 (November 2026)**—powered by **Containerization 0.54.0** and **container-builder-shim 0.13.3**—and optimized for **macOS 26 (Tahoe)**, it fundamentally reimagines how containerized Linux workloads execute on developer Macs.
 
 Unlike legacy container platforms on macOS (such as standard Docker Desktop, Colima, or Podman) that multiplex all containers onto a single monolithic Linux virtual machine, Apple Container implements a **"One MicroVM Per Container"** architecture powered directly by Apple's low-level `Virtualization.framework`, `vmnet.framework`, and an ultra-minimalist Swift-based init process called `vminitd`.
 

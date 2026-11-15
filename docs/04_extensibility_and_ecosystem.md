@@ -93,7 +93,7 @@ Since **v1.6.0**, Apple itself uses the same extension model for the CLI: `conta
 
 ## 3. Docker Compatibility Shims (`docker.sock` Emulation)
 
-Because vast portions of the software ecosystem depend on the standard Docker CLI and Docker Engine REST API, projects such as **DockAir** (shipped in this repository at v0.20.0, targeting Apple Container 1.6.x) build **gateways** on top of Apple Container:
+Because vast portions of the software ecosystem depend on the standard Docker CLI and Docker Engine REST API, projects such as **DockAir** (shipped in this repository at v0.21.0, targeting Apple Container 1.7.x) build **gateways** on top of Apple Container:
 
 ```
 ┌────────────────────────────────────────────────────────┐

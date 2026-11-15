@@ -27,7 +27,7 @@ container logs --boot-logs <container-id-or-name>
      container run --rm --platform linux/amd64 <image>
      ```
 2. **Empty Image `ENTRYPOINT` (Fixed in v1.5.0)**:
-   * Prior to **v1.5.0**, commands could fail to run when an image had an empty `ENTRYPOINT`. Upgrade to Apple Container **1.5.0+** (`#2296`; current release is **1.6.0**) or pass `--entrypoint` explicitly on older versions.
+   * Prior to **v1.5.0**, commands could fail to run when an image had an empty `ENTRYPOINT`. Upgrade to Apple Container **1.5.0+** (`#2296`; current release is **1.7.1**) or pass `--entrypoint` explicitly on older versions.
 3. **Damaged Guest Kernel or Stale Resources**:
    * Clean unused resources (`container clean` added in v1.4.1+) or prune and restart the service:
      ```bash
@@ -36,7 +36,7 @@ container logs --boot-logs <container-id-or-name>
      container system start
      ```
    * **Known 1.6.0 caveat**: `container image prune` can treat an in-use infrastructure image as unused when it is stored under a different (aliased) reference than the one the running container uses, for example a short builder-image reference combined with `[registry] domain` (open upstream issue `#2030`). Avoid `container image prune --all` while the builder is running if you use such aliased references.
-4. **`container build -q` Hangs (Open in 1.6.0)**:
+4. **`container build -q` Hangs (Open in 1.6.0 and 1.7.1)**:
    * Upstream `container build -q` / `--quiet` can hang indefinitely (`#2387`). Omit the flag and silence the output in your shell (`container build ... >/dev/null`) instead.
 
 ---

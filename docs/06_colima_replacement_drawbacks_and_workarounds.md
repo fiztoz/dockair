@@ -1,12 +1,12 @@
 # 06. Replacing Colima with Apple Container: Drawbacks & Workarounds
 
-This document provides an in-depth engineering assessment of the drawbacks, friction points, and architectural incompatibilities encountered when attempting to use raw **Apple Container** (`apple/container` v1.6.0) as a drop-in replacement for **Colima** in Docker-centric development workflows, along with how **DockAir 0.20.0** (in this repository) and concrete workarounds address each issue.
+This document provides an in-depth engineering assessment of the drawbacks, friction points, and architectural incompatibilities encountered when attempting to use raw **Apple Container** (`apple/container` v1.6.0) as a drop-in replacement for **Colima** in Docker-centric development workflows, along with how **DockAir 0.21.0** (in this repository, targeting Apple Container 1.7.x) and concrete workarounds address each issue.
 
 ---
 
 ## 1. Executive Comparison: Colima vs. Raw Apple Container vs. DockAir + Apple Container
 
-| Dimension | Colima | Raw Apple Container (v1.6.0) | DockAir 0.20.0 + Apple Container |
+| Dimension | Colima | Raw Apple Container (v1.6.0) | DockAir 0.21.0 + Apple Container |
 | :--- | :--- | :--- | :--- |
 | **Core Architecture** | Single shared Linux VM (Lima + Alpine/Ubuntu) running `dockerd` | MicroVM-per-container (`Virtualization.framework` + `vminitd`) | MicroVM-per-container + SwiftNIO Docker API Gateway |
 | **Control Plane** | Standard Docker REST API over UNIX socket (`~/.colima/default/docker.sock`) | Mach IPC / XPC protocols via `container-apiserver` | **Docker REST API v1.41–1.45** over `~/.dockair/docker.sock` -> XPC |
@@ -50,7 +50,7 @@ Start `dockair` to expose a Docker Engine v1.41–1.45 Unix socket (`~/.dockair/
 eval "$(./bin/dockair env)"
 docker version
 ```
-DockAir 0.20.0 targets Apple Container 1.6.x only and covers a Docker-compatible subset, including `docker stats`, `docker export`, `docker commit` and label/age-filtered container, network, volume and image prune. Some Docker operations remain unsupported because Apple Container 1.6.0 still lacks the underlying capability: network connect/disconnect after creation, pause/unpause and live CPU/memory updates. See the [compatibility contract](COMPATIBILITY.md) for the exact supported surface and limits.
+DockAir 0.21.0 targets Apple Container 1.7.x only and covers a Docker-compatible subset, including `docker stats`, `docker export`, `docker commit` and label/age-filtered container, network, volume and image prune. Some Docker operations remain unsupported because Apple Container 1.7.1 still lacks the underlying capability: network connect/disconnect after creation, pause/unpause and live CPU/memory updates. See the [compatibility contract](COMPATIBILITY.md) for the exact supported surface and limits.
 
 ##### Workaround 1.1: Use `container machine` with Socket Forwarding (Alternative for Full Unshimmed `dockerd`)
 Spawning a persistent **Container Machine** running a native Linux Docker daemon provides a 100% compliant Linux `dockerd` while maintaining Apple Silicon virtualization efficiency:
