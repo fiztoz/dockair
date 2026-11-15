@@ -175,6 +175,31 @@ private func loadedLayout(_ archive: Data, in directory: String) throws -> (inde
     #expect(try FileManager.default.contentsOfDirectory(atPath: directory).allSatisfy { !$0.hasPrefix("archive-") })
 }
 
+@Test func buildImageExportWithSeveralTagsLoadsOneNativeImagePerManifest() async throws {
+    let directory = try temporaryDirectory()
+    defer { try? FileManager.default.removeItem(atPath: directory) }
+    let runtime = FixtureRuntime()
+    await runtime.queueImageLoads([["docker.io/library/split:1"], ["docker.io/library/other:1"]])
+    let references = try await loadImageExport(SplitLayout().archive(), parent: directory, runtime: runtime)
+    #expect(references == ["docker.io/library/split:1", "docker.io/library/split:2", "docker.io/library/other:1"])
+    #expect(await runtime.imageCalls == ["load", "tag docker.io/library/split:2", "load"])
+    #expect(await runtime.loadedImageArchives.count == 2)
+    #expect(try FileManager.default.contentsOfDirectory(atPath: directory).allSatisfy { !$0.hasPrefix("archive-") })
+}
+
+@Test func buildImageExportRemovesWhatItCreatedWhenALaterLoadFails() async throws {
+    let directory = try temporaryDirectory()
+    defer { try? FileManager.default.removeItem(atPath: directory) }
+    let runtime = FixtureRuntime()
+    await runtime.queueImageLoads([["docker.io/library/split:1"], ["docker.io/library/other:1"]])
+    await runtime.failImageLoadCall(2)
+    await #expect(throws: (any Error).self) {
+        _ = try await loadImageExport(SplitLayout().archive(), parent: directory, runtime: runtime)
+    }
+    #expect(await runtime.deletedImages == ["docker.io/library/split:2", "docker.io/library/split:1"])
+    #expect(try FileManager.default.contentsOfDirectory(atPath: directory).allSatisfy { !$0.hasPrefix("archive-") })
+}
+
 @Test func nativeLayoutNameFollowsApplesAnnotationOrder() {
     let digest = "sha256:" + String(repeating: "a", count: 64)
     #expect(nativeLayoutName(["digest": .string(digest)]) == "untagged@" + digest)

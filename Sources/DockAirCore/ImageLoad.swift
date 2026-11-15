@@ -77,10 +77,24 @@ struct PreparedImageLoad: Sendable {
     let split: [NativeImageLoad]?
 }
 
-func prepareImageArchive(_ body: Data, parent: String) async throws -> (ArchiveWorkspace, String) {
+/// Loads BuildKit's Docker-exporter tar and returns every name it stored. The
+/// exporter writes one index descriptor per `--tag`, all naming the same
+/// manifest (BuildKit v0.34.1 `exporter/oci/export.go` line 214, containerd
+/// v2.4.1 `core/images/archive/exporter.go` lines 115-128), so a build with
+/// several tags is split like a Docker 25 save.
+func loadImageExport(_ body: Data, parent: String, runtime: any ContainerRuntime) async throws -> [String] {
     let prepared = try await prepareImageLoad(body, parent: parent, normalize: nil)
-    guard let archive = prepared.archive else { throw APIError(500, "image archive was not staged") }
-    return (prepared.workspace, archive)
+    defer { withExtendedLifetime(prepared.workspace) {} }
+    let references = try await withTimeout(.seconds(300)) {
+        if let split = prepared.split {
+            return try await loadOneImagePerCall(split, workspace: prepared.workspace, runtime: runtime)
+                .flatMap { $0 }
+        }
+        guard let archive = prepared.archive else { throw APIError(500, "image archive was not staged") }
+        return try await runtime.loadImages(from: archive)
+    }
+    guard !references.isEmpty else { throw APIError(502, "native image loader returned no images") }
+    return references
 }
 
 /// Stages an upload for the native loader. An OCI layout is validated and
@@ -115,7 +129,7 @@ func prepareImageLoad(
         try Task.checkCancellation()
         return PreparedImageLoad(workspace: workspace, archive: nil, legacy: plan, split: nil)
     }
-    if normalize != nil, let loads = try splitImageLayout(contents, workspace: workspace) {
+    if let loads = try splitImageLayout(contents, workspace: workspace) {
         return PreparedImageLoad(workspace: workspace, archive: nil, legacy: nil, split: loads)
     }
     let archive = workspace.directory + "/image.tar"

@@ -1,5 +1,25 @@
 # Swift verification record
 
+## `docker build` with several tags loads one manifest per native call (2026-11-15)
+
+**What failed:** `docker build -t dockair-mt:a -t dockair-mt:b` (BuildKit, Docker driver) `FROM alpine:3.22` on a cached base failed at `exporting to docker image format` with `NSCocoaErrorDomain Code=516 ... couldn't be copied ... because an item with the same name already exists`, naming the stored alpine layer. The same build with one tag succeeded. Apple's own `container build -t a -t b` succeeded, and the classic `POST /build` path runs that CLI, so only the BuildKit session import was affected.
+
+**Cause:** the builder runs BuildKit v0.34.1 (`buildkitd --version`). Its OCI/Docker exporter calls `archiveexporter.WithManifest(*desc, names...)` (`exporter/oci/export.go` line 214), and containerd v2.4.1's `WithManifest` (`core/images/archive/exporter.go` lines 115-128) appends one index descriptor per name, each with `io.containerd.image.name` and `org.opencontainers.image.ref.name`. That is the same shape as a Docker 25 multi-tag save, so one native load hit the Apple ingest defect recorded below.
+
+**Fix:** `prepareImageLoad` now splits any multi-descriptor index, not only for `docker load`. The BuildKit session's import calls the new `loadImageExport` (ImageLoad.swift), which loads either the single archive or each split layout through `loadOneImagePerCall` under one five-minute deadline, and returns every stored name. The build emits one `image` `build` event per name and returns the first name's descriptor to BuildKit.
+
+**Unit tests:**
+- `buildImageExportWithSeveralTagsLoadsOneNativeImagePerManifest` expects `load, tag split:2, load`, three names and no staging left.
+- `buildImageExportRemovesWhatItCreatedWhenALaterLoadFails` expects rollback newest first.
+- `dockerBuildKitImportAcknowledgesCompletionAndErrors` now drives the import through `loadImageExport`.
+
+**Native, Apple Container 1.7.1, builder 0.13.3, cached `alpine:3.22`:**
+- `nativeDockerBuildWithSeveralTags` builds with two tags through the Docker CLI and Buildx, checks that both tags have the same image ID, and runs `cat /proof` from the second tag. It passed (4.2 s).
+- With the source changes stashed, it failed with the `516` error, so it catches the defect.
+- `nativeBuildKitSessions` and the three `nativeDockerLoad*` tests still pass. The reproduction images were deleted.
+
+**Final `make check`:** exit 0 with **166 Node tests**, **15 Bun tests**, clean `swift format lint --strict`, and **538 Swift tests** passing.
+
 ## Several descriptors in an OCI `docker load` load one manifest per native call (2026-11-15)
 
 **What failed:** reproduced first with Apple's own CLI on 1.7.1, with no DockAir in the path. After `container image tag alpine:3.22` to two names and `container image save` of both, the archive's `index.json` held two descriptors with the same digest (`sha256:bfe7ceb9...`, one per name). `container image load` of it failed with `NSCocoaErrorDomain Code=516 ... couldn't be copied ... because an item with the same name already exists` (`NSPOSIXErrorDomain 17`). That is the same defect the classic path works around, and it held for every OCI archive whose descriptors reach stored blobs. Moby v26.1.0 `image/tarexport/save.go` (lines 199-284) writes one descriptor per tag in the same way, so a Docker 25+ `docker save` of several tags hits it too.

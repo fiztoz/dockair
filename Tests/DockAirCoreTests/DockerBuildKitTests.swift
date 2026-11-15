@@ -167,9 +167,7 @@ func dockerBuildKitImportAcknowledgesCompletionAndErrors(mode: Int) async throws
     let client = try await BuildKitLink.make(on: group.next(), mode: .client, streams: streams)
     let server = try await BuildKitLink.make(on: group.next(), mode: .server, streams: streams) { rpc in
         try await forwardBuildKitRPC(rpc, to: client, exports: exports, session: "fixture") { data in
-            let (workspace, archive) = try await prepareImageArchive(data, parent: directory)
-            defer { withExtendedLifetime(workspace) {} }
-            _ = try await runtime.loadImages(from: archive)
+            _ = try await loadImageExport(data, parent: directory, runtime: runtime)
             if mode == 1 { throw APIError(502, "fixture-import-failed") }
             return ["digest": "sha256:fixture-index"]
         }

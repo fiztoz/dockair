@@ -80,12 +80,7 @@ extension Gateway {
                 try await dockerBuildKitSession(
                     connection, runtime: runtime, exports: exports, images: images, request: request,
                     importImage: { data in
-                        let (workspace, archive) = try await prepareImageArchive(data, parent: parent)
-                        defer { withExtendedLifetime(workspace) {} }
-                        let references = try await withTimeout(.seconds(300)) {
-                            try await runtime.loadImages(from: archive)
-                        }
-                        guard !references.isEmpty else { throw APIError(502, "native image loader returned no images") }
+                        let references = try await loadImageExport(data, parent: parent, runtime: runtime)
                         for reference in references { await self.emit("image", "build", reference) }
                         return try await runtime.image(references[0])["configuration"]["descriptor"]
                     })
