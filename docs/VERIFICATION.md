@@ -1,5 +1,21 @@
 # Swift verification record
 
+## Container listing waits for pending creates (2026-11-15)
+
+**What failed in the Compose sweep rerun:** nginx-nodejs-redis's `up` failed on `web2` (custom hostname). The immediate `down` removed no container and then failed with `network sw-nginx-nodejs-redis_default is in use`, leaving `redis-1` created. A second `down` removed everything.
+
+**Mechanism:** a create holds the mutation gate for its whole native create, which takes seconds, while `GET /containers/json` is not a mutation. A record is stored only after the native create, so a listing during a create, or one queued behind it, misses that container. Docker's create is near-instant, so the window rarely shows there.
+
+**Reproduction:** `docker create --name race-N --network racenet alpine:3.22 true &`, then `docker ps -a --filter name=race-N` 50 ms later, listed 0 containers in 4 of 4 runs. A 300 ms delay on `--network none` hid the window (1 of 1, three times).
+
+**Fix:** `Gateway.handle` counts `POST /containers/create` in `pendingCreates` before waiting for the gate, so queued creates count too. `listContainers` waits, up to 30 seconds, until none are pending. Pulls and other mutations do not delay listings.
+
+**Test:** `containerListingWaitsForPendingCreates` holds one fixture create, queues a second, and checks that a listing does not answer within 200 ms. After release, both creates return `201` and the listing names both. With the wait removed, it fails both checks.
+
+**Native, Apple Container 1.7.1:** the 50 ms reproduction listed the container in 4 of 4 runs. A nginx-nodejs-redis rerun failed `up` as before, and its single `down` exited cleanly with no containers, extra networks or volumes left.
+
+**Final `make check`:** exit 0 with **166 Node tests**, **15 Bun tests**, clean `swift format lint --strict`, and **571 Swift tests** passing.
+
 ## Labels whose values contain `=` (2026-11-15)
 
 **What failed in the Compose sweep rerun:** Portainer's create failed with `invalidArgument: "invalid label format com.docker.desktop.extension.api.version=>= 0.2.2"`, a label inherited from its image. Moby merges image labels into a container's labels.

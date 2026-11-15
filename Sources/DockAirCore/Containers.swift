@@ -3,6 +3,11 @@ import SystemPackage
 
 extension Gateway {
     func listContainers(_ request: Request) async throws -> Response {
+        // A native create takes seconds, where Docker's is near-instant. `compose down` right
+        // after a failed `up` would otherwise miss a container still being created and leave
+        // it, and its network, behind. Wait for pending creates, bounded.
+        let deadline = ContinuousClock.now.advanced(by: .seconds(30))
+        while pendingCreates > 0 && ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(20)) }
         let includeSize = try containerSizeRequested(request)
         let limit = try containerListLimit(request)
         if let values = request.query["filters"], values.count != 1 { throw invalid("filters accepts one query value") }

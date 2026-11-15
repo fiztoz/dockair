@@ -33,7 +33,7 @@ DockAir targets macOS and Apple's container stack. Swift lets it use public nati
 | --- | --- |
 | Sources/DockAirCLI/DockAir.swift | Background/foreground daemon, diagnostics, environment, builds and sandbox commands |
 | Sources/DockAirCore/HTTP.swift, HTTPConnections.swift | Private Unix sockets, bounded HTTP requests, response streams, connection/task drainage and local client |
-| Gateway.swift, Containers.swift | Routing, lifecycle, ownership and exit observation |
+| Gateway.swift, Containers.swift | Routing, lifecycle, ownership and exit observation; container listing waits for pending creates (`pendingCreates`) |
 | ContainerList.swift | Validated list limits, snapshot-resolved exclusive before/since ranges and exact newest-first timestamp ordering; bounds precede other filters, which precede truncation and size scans; stopped records participate with a positive limit and new creates persist fractional timestamps without a schema change |
 | ContainerMountFilter.swift | Exact container-list volume/name, bind-source and guest-destination selection from persisted exposed mount identities; no host path resolution, filesystem scans or new native operations |
 | ContainerNetworkFilter.swift | Container-list network selection by exact exposed name or NetworkID prefix over persisted creation membership (`bridge`/`dockair-default`, DockAir network IDs, Apple names for unmanaged networks, name-only `none`); no live attachment reads or new native operations |

@@ -35,6 +35,8 @@ public actor Gateway {
     var shutdown: (@Sendable () async -> Void)?
     /// The socket this gateway serves, which containers reach for `/var/run/docker.sock`.
     var engineSocket: String?
+    /// Container creates received, including those still waiting for the mutation gate.
+    var pendingCreates = 0
 
     public init(
         store: Store, runtime: any ContainerRuntime, containerBinary: String = "container",
@@ -75,6 +77,10 @@ public actor Gateway {
         let mutation =
             request.method == "POST" || request.method == "DELETE" || request.method == "PUT"
             || request.path.hasSuffix("/archive")
+        // Counted before the gate, so a listing also waits for creates queued behind another.
+        let create = request.method == "POST" && request.path.hasSuffix("/containers/create")
+        if create { pendingCreates += 1 }
+        defer { if create { pendingCreates -= 1 } }
         if mutation { await mutations.acquire() }
         defer { if mutation { mutations.release() } }
         if closing { return Response(503) }
