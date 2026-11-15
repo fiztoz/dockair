@@ -166,7 +166,8 @@ func dockerBuildKitImportAcknowledgesCompletionAndErrors(mode: Int) async throws
     let streams = HTTPConnections(maxConnections: 10)
     let client = try await BuildKitLink.make(on: group.next(), mode: .client, streams: streams)
     let server = try await BuildKitLink.make(on: group.next(), mode: .server, streams: streams) { rpc in
-        try await forwardBuildKitRPC(rpc, to: client, exports: exports, session: "fixture") { data in
+        try await forwardBuildKitRPC(rpc, to: client, exports: exports, session: "fixture", exportSpool: directory) {
+            data in
             _ = try await loadImageExport(data, parent: directory, runtime: runtime)
             if mode == 1 { throw APIError(502, "fixture-import-failed") }
             return ["digest": "sha256:fixture-index"]
@@ -202,6 +203,10 @@ func dockerBuildKitImportAcknowledgesCompletionAndErrors(mode: Int) async throws
         try await eventually { await runtime.imageLoadPending }
         #expect(!finished.withLock { $0 })
         #expect(try FileManager.default.contentsOfDirectory(atPath: directory).contains { $0.hasPrefix("archive-") })
+        // The export was spooled to disk rather than buffered.
+        let spooled = try FileManager.default.contentsOfDirectory(atPath: directory)
+            .map { directory + "/" + $0 + "/export.tar" }.filter { FileManager.default.fileExists(atPath: $0) }
+        #expect(try spooled.map { try Data(contentsOf: URL(fileURLWithPath: $0)) } == [imageLoadArchive()])
         if mode == 2 { operation.cancel() }
         if mode == 3 { try await client.channel.close() }
         if mode >= 2 {

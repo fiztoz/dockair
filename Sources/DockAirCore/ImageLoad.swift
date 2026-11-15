@@ -103,14 +103,15 @@ func loadImageExport(_ body: Data, parent: String, runtime: any ContainerRuntime
 func prepareImageLoad(
     _ body: Data, parent: String, normalize: (@Sendable (String) throws -> String)?
 ) async throws -> PreparedImageLoad {
-    guard body.count <= maxBuildBytes else { throw APIError(413, "image archive exceeds 512 MiB") }
+    guard body.count <= maxImageArchiveBytes else { throw APIError(413, "image archive exceeds 32 GiB") }
     let workspace = try ArchiveWorkspace(parent: parent)
     let contents = workspace.directory + "/contents"
     try privateDirectory(contents)
     let acceptLegacy = normalize != nil
     // The symlinks of a classic archive, or nil for an OCI layout.
     let preparation = Task.detached { () throws -> [String: String]? in
-        let extraction = try extractBuild(body, to: contents, recordSymlinks: acceptLegacy)
+        let extraction = try extractBuild(
+            body, to: contents, limit: maxImageArchiveBytes, recordSymlinks: acceptLegacy)
         if acceptLegacy, try isLegacyImageArchive(contents) { return extraction.symlinks }
         // Links stay unsupported in OCI layouts, as in every other extraction.
         guard extraction.symlinks.isEmpty else { throw unsupported("archive links and special files (entry type 50)") }
@@ -146,7 +147,7 @@ func prepareImageLoad(
 
 func checkPackedSize(_ archive: String) throws {
     let size = try FileManager.default.attributesOfItem(atPath: archive)[.size] as? NSNumber
-    guard let size, size.intValue <= maxBuildBytes else { throw APIError(413, "image archive exceeds 512 MiB") }
+    guard let size, size.intValue <= maxImageArchiveBytes else { throw APIError(413, "image archive exceeds 32 GiB") }
 }
 
 /// Native loading accepts OCI layouts, including BuildKit's Docker-export tar.

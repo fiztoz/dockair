@@ -1,5 +1,22 @@
 # Swift verification record
 
+## Buildx image exports are spooled to disk (2026-11-15)
+
+**What failed in the Compose sweep:** the react-express-mysql and react-java-mysql frontend builds failed with `ResourceExhausted … BuildKit image archive exceeds 512 MiB`. The Docker-driver export was appended to one in-memory `Data`. `extractBuild` then copied each tar entry with `subdata` before writing it, so a large layer was held twice.
+
+**Fix:**
+- The `FileSend` export is written to a private `export.tar` in an `ArchiveWorkspace` under the state directory, up to `maxImageArchiveBytes` (32 GiB), and mapped back with `Data(contentsOf:options: .alwaysMapped)`.
+- `extractBuild` writes regular entries from a range of its input instead of a copy.
+- Image-load preparation and packed-size checks use the 32 GiB limit. The HTTP upload bound for `docker load` (512 MiB) is unchanged.
+
+**Tests:** `dockerBuildKitImportAcknowledgesCompletionAndErrors` (four modes) now also checks that, while the native load is pending, exactly one spooled `export.tar` holds the transferred bytes, and that every workspace is removed afterwards. All 127 build, archive and image-load tests pass.
+
+**Native, Apple Container 1.7.1, Buildx 0.39.0:**
+- react-express-mysql's frontend now builds and loads (`sending tarball 9.4s done`). Its container then exits with `react-scripts: not found`, because its anonymous `/code/node_modules` volume does not receive the image's files: copy-up is not implemented.
+- A synthetic 738 MB image (`RUN head -c 734003200 /dev/urandom > /big`) built in 21 s. DockAir's peak RSS was 730 MiB of clean mapped file pages, and its peak `phys_footprint` over 41 samples was **14.0 MiB**.
+
+**Final `make check`:** exit 0 with **166 Node tests**, **15 Bun tests**, clean `swift format lint --strict`, and **565 Swift tests** passing.
+
 ## Automatic ext4 for database volumes; one running container per ext4 disk (2026-11-15)
 
 **What failed in the Compose sweep:** seven projects with `db_data:`-style named volumes crash-looped their database. MariaDB and mongo logged `chown: changing ownership of '/var/lib/mysql/': Operation not permitted`, and PostgreSQL failed the same way.

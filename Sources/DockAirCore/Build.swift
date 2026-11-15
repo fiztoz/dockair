@@ -4,6 +4,8 @@ import Synchronization
 import zlib
 
 let maxBuildBytes = 512 << 20
+/// Image archives are spooled to disk and memory-mapped, so they may exceed request buffers.
+let maxImageArchiveBytes = 32 << 30
 
 extension Gateway {
     func build(_ request: Request) async throws -> Response {
@@ -225,12 +227,13 @@ func extractBuild(
         }
         let blocks = (size + 511) / 512
         guard blocks * 512 <= data.count - offset else { throw invalid("truncated tar padding") }
-        let content = data.subdata(in: offset..<offset + size)
+        // A range, not a copy: image layers can be large and the input may be memory-mapped.
+        let content = offset..<offset + size
         offset += blocks * 512
         total += size
         if type == 120 {
             guard size <= 1 << 20 else { throw invalid("PAX metadata too large") }
-            pax = try parsePAX(content)
+            pax = try parsePAX(data.subdata(in: content))
             continue
         }
         if type == 103 { throw unsupported("global PAX archive metadata") }
@@ -291,7 +294,7 @@ func extractBuild(
             let fd = open(target, O_CREAT | O_EXCL | O_WRONLY | O_NOFOLLOW, mode_t(mode))
             guard fd >= 0 else { throw invalid("duplicate or invalid archive entry: \(path)") }
             let handle = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
-            try handle.write(contentsOf: content)
+            try handle.write(contentsOf: data[content])
             try handle.close()
             if preserveMetadata {
                 try FileManager.default.setAttributes(

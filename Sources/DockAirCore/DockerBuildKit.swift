@@ -86,6 +86,7 @@ extension Gateway {
             if session {
                 try await dockerBuildKitSession(
                     connection, runtime: runtime, exports: exports, images: images, request: request,
+                    exportSpool: parent,
                     importImage: { data in
                         let references = try await loadImageExport(data, parent: parent, runtime: runtime)
                         for reference in references { await self.emit("image", "build", reference) }
@@ -130,7 +131,8 @@ private func dockerBuildKitControl(
 
 func forwardBuildKitRPC(
     _ rpc: BuildKitRPC, to target: BuildKitLink, exports: BuildKitExports?,
-    session: String = "", importImage: (@Sendable (Data) async throws -> JSON)? = nil,
+    session: String = "", exportSpool: String = NSTemporaryDirectory(),
+    importImage: (@Sendable (Data) async throws -> JSON)? = nil,
     images: BuildKitImages? = nil, runtime: (any ContainerRuntime)? = nil, solves: BuildKitSolveOrder? = nil
 ) async throws {
     try await rpc.executeThenClose { input, output in
@@ -187,24 +189,40 @@ func forwardBuildKitRPC(
                 let ref = try await exports.claim(session, exporter: exporter)
                 guard let ref else { throw conflict("image build ended before transfer") }
                 var messages = BuildKitMessages(limit: 4 << 20)
-                var archive = Data()
+                // Spooled to disk and mapped back, so a large image never sits in memory.
+                let spool = try ArchiveWorkspace(parent: exportSpool)
+                let path = spool.directory + "/export.tar"
+                guard
+                    FileManager.default.createFile(atPath: path, contents: nil, attributes: [.posixPermissions: 0o600])
+                else { throw APIError(500, "cannot stage the BuildKit image archive") }
+                let file = try FileHandle(forWritingTo: URL(fileURLWithPath: path))
+                var written = 0
                 var ended = headers.endStream
-                while !ended, let frame = try await iterator.next() {
-                    if let data = try buildKitPayload(frame) {
-                        for message in try messages.append(data) {
-                            let bytes = try BuildKitMessages.unwrap(message)
-                            guard bytes.count <= maxBuildBytes - archive.count else {
-                                throw APIError(413, "BuildKit image archive exceeds 512 MiB")
+                do {
+                    while !ended, let frame = try await iterator.next() {
+                        if let data = try buildKitPayload(frame) {
+                            for message in try messages.append(data) {
+                                let bytes = try BuildKitMessages.unwrap(message)
+                                guard bytes.count <= maxImageArchiveBytes - written else {
+                                    throw APIError(413, "BuildKit image archive exceeds 32 GiB")
+                                }
+                                try file.write(contentsOf: bytes)
+                                written += bytes.count
                             }
-                            archive.append(bytes)
                         }
+                        ended = buildKitEnd(frame)
                     }
-                    ended = buildKitEnd(frame)
+                    try file.close()
+                } catch {
+                    try? file.close()
+                    throw error
                 }
                 guard ended else { throw invalid("BuildKit image transfer ended before EOF") }
                 try messages.finish()
                 try Task.checkCancellation()
+                let archive = try Data(contentsOf: URL(fileURLWithPath: path), options: .alwaysMapped)
                 let descriptor = try await importImage(archive)
+                withExtendedLifetime(spool) {}
                 try await exports.imported(session, ref: ref, descriptor: descriptor)
                 try await buildKitStatus(output)
             } catch { try await buildKitStatus(output, error: error) }
@@ -395,7 +413,7 @@ func forwardBuildKitRPC(
 
 private func dockerBuildKitSession(
     _ connection: DuplexConnection, runtime: any ContainerRuntime, exports: BuildKitExports, images: BuildKitImages,
-    request: Request,
+    request: Request, exportSpool: String,
     importImage: @escaping @Sendable (Data) async throws -> JSON
 ) async throws {
     let streams = HTTPConnections(maxConnections: 128)
@@ -410,8 +428,8 @@ private func dockerBuildKitSession(
         let session = request.headers["x-docker-expose-session-uuid"] ?? ""
         let reverse = try await BuildKitLink.make(on: loop, mode: .server, streams: streams) { rpc in
             try await forwardBuildKitRPC(
-                rpc, to: client, exports: exports, session: session, importImage: importImage,
-                images: images, runtime: runtime)
+                rpc, to: client, exports: exports, session: session, exportSpool: exportSpool,
+                importImage: importImage, images: images, runtime: runtime)
         }
         links.append(reverse)
         let sessionHeaders = request.headers.filter { $0.key.hasPrefix("x-docker-expose-session-") }
