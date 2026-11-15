@@ -443,3 +443,7 @@ Default tests use a fixture runtime and exercise the real Docker CLI when instal
 5. Optional host inference integration, filesystem notifications and measured VM resource management.
 
 No claim of complete Docker compatibility, zero memory use, fixed boot latency or unbreakable sandboxing is made by this implementation.
+
+## License
+
+DockAir is licensed under the [Apache License 2.0](LICENSE).

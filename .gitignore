@@ -10,3 +10,4 @@
 /examples/devcontainers/.started-proof
 *.log
 .DS_Store
+/.claude/
