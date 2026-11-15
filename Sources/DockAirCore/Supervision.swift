@@ -110,6 +110,7 @@ extension Gateway {
 
     func startContainer(_ record: ContainerRecord, automatic: Bool = false) async throws {
         try await verifyMultipleNetworkOwnership(containerNetworkNames(record))
+        try await checkExclusiveVolumes(record)
         let runID = newID()
         let console = try await consoleForStart(record)
         let process: any RuntimeProcess
@@ -163,5 +164,28 @@ extension Gateway {
         do { try store.update { $0.containers[record.id] = next } } catch { persistError = error }
         observe(next, process: process, console: console, runID: runID, started: started)
         if let persistError { throw APIError(500, "container started but state could not be saved: \(persistError)") }
+    }
+}
+
+extension Gateway {
+    /// Apple attaches an ext4 disk when a VM boots, and two Linux kernels must never mount
+    /// the same filesystem. Several containers may reference one, but only one may run.
+    /// Starts hold the mutation gate, so two cannot pass this check together.
+    func checkExclusiveVolumes(_ record: ContainerRecord) async throws {
+        let disks = Set(record.mounts.filter { $0.filesystem == "ext4" }.map(\.name))
+        let others = store.snapshot().containers.values.filter { other in
+            other.id != record.id && other.mounts.contains { $0.filesystem == "ext4" && disks.contains($0.name) }
+        }
+        guard !others.isEmpty else { return }
+        let states = Dictionary(
+            try await runtime.containers().map { ($0["id"].string, $0["status"]["state"].string) },
+            uniquingKeysWith: { first, _ in first })
+        for other in others.sorted(by: { $0.name < $1.name }) {
+            guard let state = states[other.runtimeName], state != "stopped" else { continue }
+            let volume = other.mounts.first { $0.filesystem == "ext4" && disks.contains($0.name) }?.name ?? ""
+            throw conflict(
+                "ext4 volume \(volume) is in use by running container \(other.name); stop it before starting \(record.name)"
+            )
+        }
     }
 }

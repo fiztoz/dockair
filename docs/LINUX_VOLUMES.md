@@ -1,6 +1,19 @@
 # Linux volume ownership
 
-DockAir 0.17 creates new anonymous volumes as sparse journaled ext4 disks. This includes image-declared `VOLUME` paths and anonymous structured mounts. Guest root can change numeric owners and permission bits; PostgreSQL and Redis can initialize their default data directories. Existing anonymous volumes and ordinary named volumes keep their host-directory backing.
+DockAir 0.17 creates new anonymous volumes as sparse journaled ext4 disks. This includes image-declared `VOLUME` paths and anonymous structured mounts. Guest root can change numeric owners and permission bits; PostgreSQL and Redis can initialize their default data directories. Existing anonymous volumes keep their host-directory backing.
+
+## Automatic backing for named volumes
+
+A named volume created without options (`docker volume create NAME`, Compose's `volumes:` entries, or `-v NAME:/path` creating it) starts undecided. Its first mount chooses the backing:
+
+- **ext4**, when the mount target is at or under a path the image declares as `VOLUME` (for example `postgres` at `/var/lib/postgresql/data`, `mariadb`/`mysql` at `/var/lib/mysql`, `mongo` at `/data/db`, `redis` at `/data`), and the volume is still empty and unreferenced. The disk is sparse with a 64 GiB capacity, and `docker volume inspect` then reports `Options` `{"type":"ext4","size":"64G"}`.
+- **A shared host directory** otherwise, for good.
+
+Why: Apple's shared directories (VirtioFS) cannot keep Linux owners. Inside a share, `chown` silently does nothing and every file shows as owned by root; on the share's root directory, `chown` and `chmod` fail with `Operation not permitted`. Database initializers `chown` their data directory and refuse one they do not own, so they fail on shared directories.
+
+`--opt type=directory` keeps a shared host directory and opts out; `--opt type=ext4` chooses ext4 up front. Volumes created by earlier DockAir versions keep their backing.
+
+Docker Desktop, OrbStack, Colima and similar engines run every container in one Linux VM, where a volume is a directory on that VM's disk: many containers can share it and keep owners. Apple Container gives each container its own VM. Its kernel has no NFS client and no 9p transport other than virtio, and its container API mounts only block devices, VirtioFS and tmpfs, so DockAir cannot serve one Linux filesystem to several VMs at once (see apple/container #1413 and #1911). Shared host directories remain the way to share live data between running containers.
 
 ## Persistent named storage
 
@@ -20,11 +33,11 @@ The `local` driver's supported options are `type=ext4` and optional `size`. Size
 
 ## References and lifecycle
 
-An ext4 disk may be referenced by exactly one managed container, even if stopped or mounted read-only. A second reference returns HTTP 409 at creation; this includes two destinations in the same container. Remove the first container before attaching the volume elsewhere. This deliberately prevents independent Linux kernels from mounting the same filesystem concurrently. Host-directory volumes remain available for simultaneous sharing.
+Several managed containers may reference an ext4 disk, but only one may run at a time. Apple attaches the disk when a container's VM boots, and two Linux kernels must never mount the same filesystem. Starting a second container while another one using the disk is running returns HTTP 409 (`ext4 volume NAME is in use by running container OTHER; stop it before starting THIS`); this applies to `docker start`, `restart` and restart policies alike, and starts are serialized so two cannot race. Compose's recreate (create the replacement, stop the old container, start the new one) therefore works. Mounting the same disk at two destinations of one container still returns 409 at creation. Host-directory volumes remain available for simultaneous sharing.
 
 Named disks survive container removal, including `docker rm -v`. Anonymous disks are removed by `docker rm -v` or automatic removal when unused. Gateway restart retains the backing and reference through schema-1 metadata; earlier mounts without a filesystem field decode as host shares. Native containers keep their disks attached while the gateway is offline. Creation failure rolls back newly allocated volume data after native container cleanup succeeds. A crash between native creation and metadata publication can still require manual cleanup.
 
-New filesystems are empty, including removal of the formatter's `lost+found` directory before first mount so database initializers accept the directory. Image-to-volume copy-up, migrations of existing host-backed data, multiple simultaneous container references, online resizing and arbitrary driver options are unsupported. Bind mounts retain host permissions. Created/stopped archive requests still exclude mounted volumes; running guest exec or running-container copies can access their data. Avoid directly attaching, replacing or editing a backing disk outside DockAir.
+New filesystems are empty, including removal of the formatter's `lost+found` directory before first mount so database initializers accept the directory. Image-to-volume copy-up, migrations of existing host-backed data, simultaneously running containers on one disk, online resizing and arbitrary driver options are unsupported. Bind mounts retain host permissions. Created/stopped archive requests still exclude mounted volumes; running guest exec or running-container copies can access their data. Avoid directly attaching, replacing or editing a backing disk outside DockAir.
 
 ## Verification
 
@@ -32,7 +45,7 @@ New filesystems are empty, including removal of the formatter's `lost+found` dir
 make check
 container system start
 DOCKAIR_TEST_RUNTIME="$(command -v container)" DOCKAIR_TEST_TESTCONTAINERS=1 \
-  make check FILTER='nativeDockerLinuxVolumes|nativeTestcontainersModules|nativeDockerAutomaticRemoval|nativeDockerCLI'
+  make check FILTER='nativeDockerLinuxVolumes|nativeAutomaticDatabaseVolume|nativeTestcontainersModules|nativeDockerAutomaticRemoval|nativeDockerCLI'
 ```
 
-The Linux-volume native test checks an empty mount, numeric owner/mode changes, reading as the new owner, gateway recovery with a live VM, rejection of a second reference while stopped, persistence after removal/recreation, read-only access and cleanup. The [database scenario](TESTCONTAINERS.md) exercises the unchanged default PostgreSQL/Redis data paths. General shared-database storage and power-loss recovery are not certified by these checks.
+The Linux-volume native test checks an empty mount, numeric owner/mode changes, reading as the new owner, gateway recovery with a live VM, a second container whose start is refused while the first runs and succeeds after it stops, persistence after removal/recreation, read-only access and cleanup. `nativeAutomaticDatabaseVolume` creates a volume without options and runs PostgreSQL on it, which must initialize on the automatically chosen ext4 disk. The [database scenario](TESTCONTAINERS.md) exercises the unchanged default PostgreSQL/Redis data paths. General shared-database storage and power-loss recovery are not certified by these checks.

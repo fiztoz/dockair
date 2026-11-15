@@ -96,11 +96,24 @@ public struct Snapshot: Codable, Sendable {
     public var containers: [String: ContainerRecord] = [:]
     public var volumes: [String: JSON] = [:]
     public var networks: [String: JSON] = [:]
+    /// Named volumes created without options. Each becomes ext4 when first mounted
+    /// at or under an image-declared `VOLUME`, and otherwise stays a host directory.
+    public var undecidedVolumes: Set<String> = []
     enum CodingKeys: String, CodingKey {
         case schema = "Schema"
         case containers = "Containers"
         case volumes = "Volumes"
         case networks = "Networks"
+        case undecidedVolumes = "UndecidedVolumes"
+    }
+    public init() {}
+    public init(from decoder: any Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        schema = try c.decode(Int.self, forKey: .schema)
+        containers = try c.decode([String: ContainerRecord].self, forKey: .containers)
+        volumes = try c.decode([String: JSON].self, forKey: .volumes)
+        networks = try c.decode([String: JSON].self, forKey: .networks)
+        undecidedVolumes = try c.decodeIfPresent(Set<String>.self, forKey: .undecidedVolumes) ?? []
     }
 
     /// Resolve against this immutable view so a list and its anchors share

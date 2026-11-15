@@ -315,9 +315,9 @@ docker rm -f writer reader
 docker volume rm shared
 ```
 
-Named volumes created without options live in `~/.dockair/volumes/NAME/_data` and can be attached to multiple VMs. They use host filesystem permissions and cannot provide arbitrary guest ownership changes. New anonymous volumes, including image-declared volumes, use sparse journaled ext4 disks with Linux `chown`/`chmod` semantics. Existing volumes retain their backing.
+New anonymous volumes, including image-declared volumes, use sparse journaled ext4 disks with Linux `chown`/`chmod` semantics. A named volume created without options (Compose's `db_data:` included) becomes one of those disks at its first mount when it is mounted at an image-declared data path, such as PostgreSQL's `/var/lib/postgresql/data`; otherwise it stays a host directory in `~/.dockair/volumes/NAME/_data` that several running VMs can share, with host filesystem permissions and no guest ownership changes. `--opt type=directory` keeps a host directory. Existing volumes retain their backing.
 
-For persistent database storage, opt in when creating a named volume:
+To size or choose ext4 up front:
 
 ```sh
 docker volume create --opt type=ext4 --opt size=4G postgres-data
@@ -326,7 +326,7 @@ docker run -d --name postgres --memory 512m --cpus 1 \
   postgres:17.6-alpine
 ```
 
-An ext4 volume permits one container reference, including a stopped container. Remove that container before reusing the disk in another VM. Volume removal is refused while any managed container references it. New volumes are empty; image-to-volume copy-up is not implemented. See [Linux volume sizing, persistence and limits](docs/LINUX_VOLUMES.md).
+Several containers may reference an ext4 volume, but only one may run at a time; starting another returns `409` until the first stops. Volume removal is refused while any managed container references it. New volumes are empty; image-to-volume copy-up is not implemented. See [Linux volume sizing, persistence and limits](docs/LINUX_VOLUMES.md).
 
 ## Copying files
 

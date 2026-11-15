@@ -1,5 +1,51 @@
 # Swift verification record
 
+## Automatic ext4 for database volumes; one running container per ext4 disk (2026-11-15)
+
+**What failed in the Compose sweep:** seven projects with `db_data:`-style named volumes crash-looped their database. MariaDB and mongo logged `chown: changing ownership of '/var/lib/mysql/': Operation not permitted`, and PostgreSQL failed the same way.
+
+**Why shared directories cannot serve databases.** Probing an Apple VirtioFS share from Apple Container 1.7.1's guest (kernel 6.18.56):
+- Inside the share, files show as `0:0`, `chown 999:999` returns 0 without effect, `chmod` works, and `nobody` can create files and directories.
+- On the share's root, `chown` and `chmod` fail with `Operation not permitted`.
+
+Database entrypoints `chown` their data root, and PostgreSQL refuses a data directory it does not own.
+
+**Why volumes cannot be shared like Docker Desktop, OrbStack, Colima or kiri.** Those engines run every container in one Linux VM; kiri, for example, keeps volumes as directories on one ext4 data disk. Apple Container runs one VM per container:
+- The guest kernel config has `CONFIG_9P_FS=y` with only `CONFIG_NET_9P_VIRTIO`, `CONFIG_FUSE_FS=y`, and no NFS client.
+- Containers lack `CAP_SYS_ADMIN` (`CapEff 00000000a80425fb`).
+- Apple's `Filesystem.FSType` offers only `block`, `volume`, `virtiofs` and `tmpfs`.
+
+No Linux filesystem can therefore be served to several VMs. Upstream requests: apple/container #1413, #1911, #889.
+
+**Fix:**
+- `createVolume` without options records the volume in `undecidedVolumes`, a new snapshot field that older state files decode as empty.
+- At the volume's first mount, `resolveMounts` checks the target against the image's `Config.Volumes`. At or under such a path, while still empty and unreferenced, the volume becomes a 64 GiB sparse ext4 disk, and `Options` records `{"type":"ext4","size":"64G"}`. Otherwise it stays a host directory.
+- Compose compares only a volume's config-hash label (`reconcile.go`, `observed.ConfigHash`), never `Options`.
+- `type=directory` opts out.
+- The one-reference rule became one running container: `resolveMounts` accepts other containers' references, and `startContainer` (API start, restart and restart policies, all under the mutation gate) refuses a start while another container using the disk is not stopped.
+- Formatting cost: 1 GiB, 16 GiB and 64 GiB disks took about 0.01 s and 10-15 MB.
+
+**Tests:**
+- `undecidedVolumesBecomeExt4UnderImageDeclaredPaths`: conversion under a declared parent (postgres 18's `/var/lib/postgresql`), persisted options and mountpoint, a directory kept for a first non-declared mount, the `type=directory` opt-out, a volume created implicitly by its first mount, and a non-empty directory left alone.
+- `stateWithoutUndecidedVolumesDecodes`.
+- `automaticVolumesDockerClient` (Docker CLI) checks:
+  - `Options` change from `{}` to ext4 at first create;
+  - a second container created for the same disk;
+  - its start refused while the first runs, then allowed after the first stops.
+- `linuxVolumeRejectsReplacedBackingAndConcurrentlyRunningContainers`: two concurrent creates both succeed, and of two concurrent starts exactly one runs.
+- With conversion and the start check disabled, these tests fail 11 expectations.
+
+**Native, Apple Container 1.7.1:**
+- `nativeAutomaticDatabaseVolume` (new) ran `postgres:17.6-alpine` on a volume created without options. Inspect reported ext4, `pg_isready` succeeded, and the data directory is `postgres:700`. With conversion disabled, it fails with `chown: /var/lib/postgresql/data: Operation not permitted`.
+- `nativeDockerLinuxVolumes` (updated): a second container's start is refused while the first runs; after the first stops, the second reads the data.
+- Sweep rerun:
+  - MariaDB is healthy in nginx-golang-mysql, nginx-flask-mysql and nginx-aspnet-mysql.
+  - gitea-postgres and spring-postgres now fail inside PostgreSQL 18's entrypoint (`in 18+ … there appears to be PostgreSQL data in /var/lib/postgresql/data (unused mount/volume)`). That is the image's own layout check for these samples' pre-18 mount path.
+  - nginx-golang-postgres runs as `user: postgres` and cannot create `/var/lib/postgresql/18` in the image-declared volume's root-owned disk. Docker copies the image directory's ownership into a new volume, which DockAir does not do yet.
+  - The remaining nginx failures are the service-DNS start race (`host not found in upstream`).
+
+**Final `make check`:** exit 0 with **166 Node tests**, **15 Bun tests**, clean `swift format lint --strict`, and **565 Swift tests** passing.
+
 ## `/var/run/docker.sock` binds reach the gateway (2026-11-15)
 
 **What failed in the Compose sweep:** portainer and traefik-golang bind `/var/run/docker.sock`, which does not exist on a Mac without Docker Desktop. Both failed with `bind source must be an existing absolute host path`. With the missing-source change, they would instead try to create a directory there.

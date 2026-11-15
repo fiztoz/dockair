@@ -29,18 +29,7 @@ extension Store {
             atPath: directory, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
         do {
             if let size {
-                let fd = open(mountpoint, O_CREAT | O_EXCL | O_WRONLY | O_NOFOLLOW | O_CLOEXEC, 0o600)
-                guard fd >= 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
-                close(fd)
-                let formatter = try EXT4.Formatter(
-                    FilePath(mountpoint), minDiskSize: size,
-                    journal: .init(size: 4 * 1024 * 1024, defaultMode: .ordered))
-                // Database initializers require an empty data directory.
-                try formatter.unlink(path: FilePath("/lost+found"))
-                try formatter.close()
-                let handle = try FileHandle(forWritingTo: URL(fileURLWithPath: mountpoint))
-                defer { try? handle.close() }
-                try handle.synchronize()
+                try formatLinuxVolume(mountpoint, size: size)
             } else {
                 try FileManager.default.createDirectory(
                     atPath: mountpoint, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o755])
@@ -50,7 +39,10 @@ extension Store {
                 "CreatedAt": .string(nowString()), "Scope": "local", "Labels": labels.isEmpty ? [:] : labels,
                 "Options": options.isEmpty ? [:] : options,
             ]
-            try update { $0.volumes[name] = volume }
+            try update {
+                $0.volumes[name] = volume
+                if options.isEmpty { $0.undecidedVolumes.insert(name) }
+            }
             return (volume, true)
         } catch {
             try? FileManager.default.removeItem(atPath: directory)
@@ -70,7 +62,12 @@ extension Store {
         let trash = self.directory + "/volumes/.removed-" + newID()
         let renamed = rename(directory, trash) == 0
         if !renamed && errno != ENOENT { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
-        do { try update { $0.volumes.removeValue(forKey: name) } } catch {
+        do {
+            try update {
+                $0.volumes.removeValue(forKey: name)
+                $0.undecidedVolumes.remove(name)
+            }
+        } catch {
             if renamed { rename(trash, directory) }
             throw error
         }
@@ -78,8 +75,10 @@ extension Store {
     }
 
     func resolveMounts(
-        _ config: JSON, engineSocket: String? = nil, hostDockerSocket: String = "/var/run/docker.sock"
+        _ config: JSON, imageVolumes: [String] = [], engineSocket: String? = nil,
+        hostDockerSocket: String = "/var/run/docker.sock"
     ) throws -> ([ResolvedMount], [String]) {
+        let declared = imageVolumes.map { FilePath($0).lexicallyNormalized().string }
         var requests = config["HostConfig"]["Mounts"].array
         for bind in config["HostConfig"]["Binds"].strings {
             let parts = bind.split(separator: ":", omittingEmptySubsequences: false).map(String.init)
@@ -160,11 +159,18 @@ extension Store {
                         missingSources.append(resolved.count)
                     }
                 case "volume":
-                    let (volume, isNew) = try createVolume(
+                    var (volume, isNew) = try createVolume(
                         name: source, options: anonymous ? ["type": "ext4"] : [:])
                     name = volume["Name"].string
-                    source = volume["Mountpoint"].string
                     if isNew { created.append(name) }
+                    if snapshot().undecidedVolumes.contains(name) {
+                        // Image-declared paths hold data whose owner the image sets, such as a
+                        // database directory; Apple's shared directories cannot keep owners.
+                        let data = declared.contains { target == $0 || target.hasPrefix($0 + "/") }
+                        volume = try settleVolumeBacking(
+                            name, ext4: data && !resolved.contains(where: { $0.name == name }))
+                    }
+                    source = volume["Mountpoint"].string
                     filesystem = volume["Options"]["type"].string == "ext4" ? "ext4" : nil
                     var info = stat()
                     guard lstat(source, &info) == 0,
@@ -172,13 +178,12 @@ extension Store {
                     else {
                         throw conflict("volume backing missing or replaced: \(name)")
                     }
+                    // Other containers may reference the disk; `startContainer` lets one run at a time.
                     if filesystem != nil {
                         guard info.st_uid == getuid(), info.st_nlink == 1,
-                            !resolved.contains(where: { $0.name == name }),
-                            !snapshot().containers.values.contains(where: { $0.mounts.contains { $0.name == name } })
+                            !resolved.contains(where: { $0.name == name })
                         else {
-                            throw conflict(
-                                "ext4 volume requires one container reference, including stopped containers: \(name)")
+                            throw conflict("ext4 volume can be mounted only once per container: \(name)")
                         }
                     }
                 default: throw unsupported("mount type \(type)")
@@ -210,9 +215,61 @@ extension Store {
     }
 }
 
+extension Store {
+    /// Chooses the backing of an undecided volume at its first mount. A volume still empty and
+    /// unreferenced becomes a sparse ext4 disk; otherwise it keeps its host directory.
+    func settleVolumeBacking(_ name: String, ext4: Bool) throws -> JSON {
+        let snapshot = snapshot()
+        guard var volume = snapshot.volumes[name], snapshot.undecidedVolumes.contains(name) else {
+            throw missing("volume", name)
+        }
+        let directory = volume["Mountpoint"].string
+        let unreferenced = !snapshot.containers.values.contains { $0.mounts.contains { $0.name == name } }
+        let empty = (try? FileManager.default.contentsOfDirectory(atPath: directory).isEmpty) ?? false
+        if ext4 && unreferenced && empty && directory == self.directory + "/volumes/" + name + "/_data" {
+            let disk = self.directory + "/volumes/" + name + "/data.ext4"
+            do {
+                try formatLinuxVolume(disk, size: automaticVolumeSize)
+                guard rmdir(directory) == 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
+            } catch {
+                unlink(disk)
+                throw error
+            }
+            volume["Mountpoint"] = .string(disk)
+            // Inspect reports the backing, as for `--opt type=ext4`; Compose compares only its config-hash label.
+            volume["Options"] = ["type": "ext4", "size": "64G"]
+        }
+        let settled = volume
+        try update {
+            $0.volumes[name] = settled
+            $0.undecidedVolumes.remove(name)
+        }
+        return settled
+    }
+}
+
+/// Docker volumes grow with the host disk; a sparse disk uses space only as data is written.
+let automaticVolumeSize: UInt64 = 64 << 30
+
+func formatLinuxVolume(_ path: String, size: UInt64) throws {
+    let fd = open(path, O_CREAT | O_EXCL | O_WRONLY | O_NOFOLLOW | O_CLOEXEC, 0o600)
+    guard fd >= 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
+    close(fd)
+    let formatter = try EXT4.Formatter(
+        FilePath(path), minDiskSize: size, journal: .init(size: 4 * 1024 * 1024, defaultMode: .ordered))
+    // Database initializers require an empty data directory.
+    try formatter.unlink(path: FilePath("/lost+found"))
+    try formatter.close()
+    let handle = try FileHandle(forWritingTo: URL(fileURLWithPath: path))
+    defer { try? handle.close() }
+    try handle.synchronize()
+}
+
 /// Bounds formatter work and disk capacity before creating any resources.
 func linuxVolumeSize(_ options: JSON) throws -> UInt64? {
     guard !options.isEmpty else { return nil }
+    // `type=directory` keeps a shared host directory and opts out of automatic ext4.
+    if options.object.count == 1 && options["type"] == "directory" { return nil }
     guard case .object = options, options.object.keys.allSatisfy({ ["type", "size"].contains($0) }),
         options["type"] == "ext4"
     else { throw unsupported("volume options; supported: type=ext4 and optional size") }

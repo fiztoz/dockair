@@ -111,7 +111,8 @@ extension Gateway {
         let reservations = try allocatePublishedPorts(
             &config, bindings: bindings, excluding: reservedHostPorts(snapshot: snapshot, native: nativePorts))
         defer { reservations.release() }
-        let (mounts, created) = try store.resolveMounts(config, engineSocket: engineSocket)
+        let (mounts, created) = try store.resolveMounts(
+            config, imageVolumes: Array(imageConfig["Volumes"].object.keys), engineSocket: engineSocket)
         // A renamed Docker container retains its native identity. Compose can
         // then reuse the old Docker name while both VMs still exist.
         let runtimeName =

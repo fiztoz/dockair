@@ -24,7 +24,7 @@ import Testing
     }
 }
 
-@Test func linuxVolumeBackingAndExclusiveReferencesSurviveStateDecoding() throws {
+@Test func linuxVolumeBackingAndReferencesSurviveStateDecoding() throws {
     let directory = try temporaryDirectory()
     defer { try? FileManager.default.removeItem(atPath: directory) }
     let store = try Store(directory: directory)
@@ -47,7 +47,8 @@ import Testing
         id: newID(), name: "database", runtimeName: "database", created: nowString(), config: config,
         platform: "", mounts: mounts)
     try store.update { $0.containers[record.id] = record }
-    #expect(throws: APIError.self) { _ = try store.resolveMounts(config) }
+    // Other containers may reference the disk; only one of them may run at a time.
+    #expect(try store.resolveMounts(config).0.first?.filesystem == "ext4")
     #expect(throws: APIError.self) { try store.removeVolume("database") }
     let saved = try JSONDecoder().decode(
         Snapshot.self, from: Data(contentsOf: URL(fileURLWithPath: directory + "/state.json")))
@@ -87,7 +88,7 @@ import Testing
     #expect(decoded.filesystem == nil)
 }
 
-@Test func linuxVolumeRejectsReplacedBackingAndConcurrentContainerCreation() async throws {
+@Test func linuxVolumeRejectsReplacedBackingAndConcurrentlyRunningContainers() async throws {
     let directory = try temporaryDirectory()
     defer { try? FileManager.default.removeItem(atPath: directory) }
     let store = try Store(directory: directory)
@@ -105,7 +106,22 @@ import Testing
     let secondRequest = try Request(method: "POST", uri: "/containers/create?name=second", body: config.data())
     async let first = gateway.handle(firstRequest)
     async let second = gateway.handle(secondRequest)
-    #expect(await [first.status, second.status].sorted() == [201, 409])
-    #expect(await runtime.createCount == 1)
+    #expect(await [first.status, second.status] == [201, 201])
+    #expect(await runtime.createCount == 2)
+    // Concurrent starts hold the mutation gate, so exactly one of them runs.
+    let firstStart = try Request(method: "POST", uri: "/containers/first/start")
+    let secondStart = try Request(method: "POST", uri: "/containers/second/start")
+    async let startFirst = gateway.handle(firstStart)
+    async let startSecond = gateway.handle(secondStart)
+    let started = await [startFirst, startSecond]
+    #expect(started.map(\.status).sorted() == [204, 409])
+    let refused = try #require(started.first { $0.status == 409 })
+    #expect(
+        String(decoding: refused.body, as: UTF8.self).contains("ext4 volume database is in use by running container"))
+    #expect(await runtime.startCount == 1)
+    let running = started[0].status == 204 ? "first" : "second"
+    let waiting = running == "first" ? "second" : "first"
+    #expect(await gateway.handle(try Request(method: "POST", uri: "/containers/\(running)/stop?t=0")).status == 204)
+    #expect(await gateway.handle(try Request(method: "POST", uri: "/containers/\(waiting)/start")).status == 204)
     await gateway.closeStreams()
 }
