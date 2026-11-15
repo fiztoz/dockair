@@ -81,10 +81,20 @@ extension Gateway {
         if snapshot.containers.values.contains(where: { $0.name.lowercased() == name.lowercased() }) {
             throw conflict("container name is already in use: \(name)")
         }
-        let platform = request.value("platform")
+        var platform = request.value("platform")
         _ = try nativePlatform(platform)
         let image = try await runtime.image(config["Image"].string)
-        guard let variant = imageVariant(image, platform: platform) else { throw missing("image platform", platform) }
+        guard let variant = imageVariant(image, platform: platform) else {
+            throw missing("image platform", platform.isEmpty ? defaultImagePlatforms : platform)
+        }
+        var warnings: [String] = []
+        if platform.isEmpty && variantPlatform(variant) != "linux/arm64" {
+            // Moby's create warning (daemon/create.go); the VM then runs that platform.
+            platform = variantPlatform(variant)
+            warnings.append(
+                "The requested image's platform (\(platform)) does not match the detected host platform"
+                    + " (linux/arm64/v8) and no specific platform was requested")
+        }
         let imageConfig = variant["config"]["config"]
         try mergeProcessDefaults(&config, image: imageConfig)
         mergeImageConfig(&config, image: imageConfig)
@@ -148,7 +158,6 @@ extension Gateway {
             if let path = record.hostsPath { try? FileManager.default.removeItem(atPath: path) }
             throw error
         }
-        var warnings: [String] = []
         if mounts.contains(where: { $0.type == "volume" }) {
             warnings.append("Image content is not copied into new DockAir volumes.")
         }

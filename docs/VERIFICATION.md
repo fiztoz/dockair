@@ -1,5 +1,43 @@
 # Swift verification record
 
+## Pull and create default to the Mac's platform (2026-11-15)
+
+**What failed in the Compose sweep:**
+- `mongo` (nginx-flask-mongo) downloaded 55 blobs and more than 6.5 GB before the 15-minute timeout. The stored image held six variants: linux/amd64, linux/arm64, two Windows images of 3.4 GB each, and two attestations.
+- `redislabs/redismod` (flask-redis, nginx-nodejs-redis), a single amd64 manifest, pulled and then failed with `No such image platform:`.
+
+**Moby v26.1.0:**
+- A pull without a platform keeps only manifest-list entries matching the host's `linux/arm64/v8` (`filterManifests` in `distribution/pull_v2_unix.go` lines 21-48). With none, it fails with `no matching manifest for linux/arm64/v8 in the manifest list entries` (`pull_v2.go` lines 933-940). A single manifest is pulled whatever its architecture (line 692).
+- Create without a platform uses the stored image and warns when it does not match the host (`daemon/create.go` lines 84-101).
+
+**Apple 1.7.1:**
+- `ImageStore.pull` with no platform matches every entry (`createPlatformMatcher`, `Platform.swift` lines 325-334). The CLI's default is the same (`DefaultPlatform.resolve` returns nil).
+- `ClientImage.platforms` lists runnable platforms, without attestations, from the local index or the registry, without layers (`ClientImage.swift` lines 294-324).
+- A single manifest whose platform does not match a requested one is refused (`ImageStore+Import.swift` lines 89-91).
+
+**Fix:**
+- `pullImage` without `--platform` asks for the runnable platforms and pulls linux/arm64, else linux/amd64 (Rosetta). Anything else returns Moby's error. An index whose only Linux entry is amd64 is pulled, which Moby would refuse.
+- `imageVariant` without a platform prefers linux/arm64, then linux/amd64. This covers create, inspect, history, listing and prune labels.
+- A create that falls back records `linux/amd64` as the container's platform, which enables Rosetta, and returns Moby's warning text.
+
+**Tests:**
+- `defaultPullPlatformPrefersTheHostThenRosetta` and `imageVariantFallsBackToAmd64OnlyWithoutARequestedPlatform`.
+- `imagePlatformsDockerClient` (Docker CLI) checks:
+  - the pulled platform for arm64+amd64+Windows, amd64-only and explicit `--platform`;
+  - Moby's error for s390x only;
+  - `Architecture` in inspect for an amd64-only image;
+  - create's warning and recorded platform;
+  - no warning for arm64.
+- `imageHistoryHandlesAbsentHistoryAndTimestamps` now expects the amd64 fallback, and still expects an error for an s390x-only image.
+- With pulls back on Apple's default and the variant choice back to arm64 only, the two new behavior tests fail 10 expectations.
+
+**Native, Apple Container 1.7.1, scratch gateway:**
+- `docker pull hello-world` stored only linux/arm64; its index also lists Windows images.
+- `docker pull amd64/alpine:3.22`, then `docker run --rm amd64/alpine:3.22 uname -m`, printed Moby's warning and `x86_64`.
+- `docker pull s390x/alpine:3.22` returned `no matching manifest for linux/arm64/v8 in the manifest list entries`.
+
+**Final `make check`:** exit 0 with **166 Node tests**, **15 Bun tests**, clean `swift format lint --strict`, and **557 Swift tests** passing.
+
 ## Buildx starts a stopped builder on demand (2026-11-15)
 
 **What failed:** in the Compose sweep (docker/awesome-compose at 30f4b7f), every `build:` service failed with `does not support privileged containers` while Apple's builder was stopped. `/grpc` returned `503 native BuildKit builder is not running`. Buildx 0.39.0 picks the default driver by a `/grpc` dial (`driver/docker/factory.go` lines 29-41); when it fails, `docker-container` (always supported, `driver/docker-container/factory.go` lines 34-39) wins, and it creates a privileged `moby/buildkit` container. The 503's advice never reached the user. Classic `/build` was unaffected, because `container build` starts the builder itself.

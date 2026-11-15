@@ -46,6 +46,8 @@ public protocol ContainerRuntime: Sendable {
     func pull(
         _ reference: String, platform: String,
         progress: @escaping @Sendable (ImagePullProgress) async -> Void) async throws
+    /// Runnable platforms (`os/arch[/variant]`) of a stored or remote image, without pulling layers.
+    func imagePlatforms(_ reference: String) async throws -> [String]
     func tag(_ reference: String, target: String) async throws
     func push(_ reference: String) async throws
     func deleteImage(_ reference: String) async throws
@@ -107,6 +109,7 @@ extension ContainerRuntime {
         throw unsupported("runtime process reconnection")
     }
     public func normalizeImageReference(_ reference: String) throws -> String { reference }
+    public func imagePlatforms(_ reference: String) async throws -> [String] { [] }
     public func imageDiskUsage(activeReferences: Set<String>) async throws -> (total: Int64, reclaimable: Int64) {
         throw unsupported("image disk usage in this runtime")
     }
@@ -424,6 +427,9 @@ public struct NativeRuntime: ContainerRuntime {
         }
         continuation.finish()
         await publisher.value
+    }
+    public func imagePlatforms(_ reference: String) async throws -> [String] {
+        try await ClientImage.platforms(reference: reference, containerSystemConfig: config).map(\.description)
     }
     public func tag(_ reference: String, target: String) async throws {
         let image = try await ClientImage.get(reference: reference, containerSystemConfig: config)

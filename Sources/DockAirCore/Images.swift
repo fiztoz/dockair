@@ -159,7 +159,9 @@ extension Gateway {
         return Response(contentType: "application/json") { output in
             do {
                 try await output.json(["status": .string("Pulling \(reference) with Apple Container")])
-                try await runtime.pull(reference, platform: request.value("platform")) { progress in
+                var platform = request.value("platform")
+                if platform.isEmpty { platform = try defaultPullPlatform(try await runtime.imagePlatforms(reference)) }
+                try await runtime.pull(reference, platform: platform) { progress in
                     try? await output.json(progress.docker)
                 }
                 await self.emit("image", "pull", reference)
@@ -238,4 +240,16 @@ extension Gateway {
         default: throw unsupported("image operation \(request.method) \(action)")
         }
     }
+}
+
+/// Moby pulls only the host platform when none is requested (`filterManifests`
+/// with linux/arm64/v8), while Apple's default pulls every listed variant,
+/// Windows images included. linux/amd64 is the fallback, because DockAir runs it
+/// under Rosetta; Moby refuses an index without an arm64 entry. An image that
+/// lists no platforms keeps Apple's default.
+func defaultPullPlatform(_ available: [String]) throws -> String {
+    if available.isEmpty { return "" }
+    if available.contains(where: { $0 == "linux/arm64" || $0 == "linux/arm64/v8" }) { return "linux/arm64" }
+    if available.contains("linux/amd64") { return "linux/amd64" }
+    throw APIError(404, "no matching manifest for linux/arm64/v8 in the manifest list entries")
 }

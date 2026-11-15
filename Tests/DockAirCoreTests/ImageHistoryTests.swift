@@ -62,7 +62,11 @@ func historyFixtureImage(name: String = historyFixtureName, id: String = history
     let rows = try imageHistoryRows(image)
     #expect(rows.map { $0["Created"].int } == [-1, 0])
     #expect(rows.allSatisfy { $0["CreatedBy"] == "" && $0["Size"] == 0 })
+    // Without an arm64 variant, the amd64 one is used, as for create.
     variant["platform"]["architecture"] = "amd64"
+    image["variants"] = [variant]
+    #expect(try imageHistoryRows(image).count == 2)
+    variant["platform"]["architecture"] = "s390x"
     image["variants"] = [variant]
     #expect(throws: APIError.self) { try imageHistoryRows(image) }
 }

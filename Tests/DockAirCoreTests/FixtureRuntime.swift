@@ -355,10 +355,15 @@ actor FixtureRuntime: ContainerRuntime {
         pullContinuation?.resume()
         pullContinuation = nil
     }
+    var remotePlatforms = ["linux/arm64"]
+    var pullPlatforms: [String] = []
+    func setRemotePlatforms(_ platforms: [String]) { remotePlatforms = platforms }
+    func imagePlatforms(_ reference: String) -> [String] { remotePlatforms }
     func pull(
         _ reference: String, platform: String,
         progress: @escaping @Sendable (ImagePullProgress) async -> Void
     ) async {
+        pullPlatforms.append(platform)
         await progress(.init(bytes: 250, totalBytes: 1000, blobs: 1, totalBlobs: 3))
         if holdPull { await withCheckedContinuation { pullContinuation = $0 } }
         await progress(.init(bytes: 1000, totalBytes: 1000, blobs: 3, totalBlobs: 3))

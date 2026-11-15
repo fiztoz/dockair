@@ -32,7 +32,7 @@ extension Gateway {
 /// Report one row per recorded entry, never invent missing build steps or
 /// ancestry. Missing timestamps follow Docker's Unix-zero convention.
 func imageHistoryRows(_ image: JSON) throws -> [JSON] {
-    guard let variant = imageVariant(image) else { throw missing("image platform", "linux/arm64") }
+    guard let variant = imageVariant(image) else { throw missing("image platform", defaultImagePlatforms) }
     let value = variant["config"]["history"]
     if value == .null { return [] }
     guard case .array(let history) = value else { throw APIError(502, "invalid OCI image history") }

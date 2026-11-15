@@ -453,11 +453,18 @@ func containerInspect(_ record: ContainerRecord, _ native: JSON?, networks: [Str
     return result
 }
 
+/// Moby keeps one image per platform and uses it whatever its platform; Apple
+/// keeps every pulled variant. With no platform requested, the host's
+/// linux/arm64 wins, then linux/amd64, which runs under Rosetta.
 func imageVariant(_ image: JSON, platform: String = "") -> JSON? {
-    let platform = platform.isEmpty ? "linux/arm64" : platform
-    return image["variants"].array.first {
-        $0["platform"]["os"].string + "/" + $0["platform"]["architecture"].string == platform
+    for candidate in platform.isEmpty ? ["linux/arm64", "linux/amd64"] : [platform] {
+        if let variant = image["variants"].array.first(where: { variantPlatform($0) == candidate }) { return variant }
     }
+    return nil
+}
+let defaultImagePlatforms = "linux/arm64 or linux/amd64"
+func variantPlatform(_ variant: JSON) -> String {
+    variant["platform"]["os"].string + "/" + variant["platform"]["architecture"].string
 }
 /// Docker's split of one store name: tagged names are RepoTags, digest
 /// references are RepoDigests. Docker CLI 29 drops images whose RepoTags hold
@@ -483,7 +490,9 @@ func imageSummary(_ image: JSON) -> JSON {
     ]
 }
 func imageInspect(_ image: JSON, platform: String) throws -> JSON {
-    guard let variant = imageVariant(image, platform: platform) else { throw missing("image platform", platform) }
+    guard let variant = imageVariant(image, platform: platform) else {
+        throw missing("image platform", platform.isEmpty ? defaultImagePlatforms : platform)
+    }
     let references = imageRepoReferences(image["configuration"]["name"].string)
     return [
         "Id": image["configuration"]["descriptor"]["digest"], "RepoTags": references.tags,
