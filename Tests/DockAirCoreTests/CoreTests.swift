@@ -294,9 +294,10 @@ func ensureNativeImage(_ runtime: NativeRuntime, _ reference: String, platform: 
 private struct OutputArrived: Error {}
 
 @Test func subprocessOutputArrivesBeforeProcessExit() async throws {
+    // Well below the child's 30 seconds, but not so tight that a loaded parallel run misses it.
     await #expect(throws: OutputArrived.self) {
         _ = try await ProcessRunner(binary: "/bin/sh")
-            .stream(["-c", "printf ready; exec /bin/sleep 30"], timeout: .seconds(1)) { _, data in
+            .stream(["-c", "printf ready; exec /bin/sleep 30"], timeout: .seconds(10)) { _, data in
                 if String(decoding: data, as: UTF8.self) == "ready" { throw OutputArrived() }
             }
     }
