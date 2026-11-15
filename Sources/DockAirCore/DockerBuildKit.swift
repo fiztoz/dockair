@@ -68,7 +68,14 @@ extension Gateway {
             guard !sessionID.isEmpty, sessionID.utf8.count <= 256 else { throw invalid("invalid BuildKit session ID") }
         }
         let lease = try buildKitCapacity.acquire(session: session ? sessionID : nil)
-        try await checkBuildKit(runtime)
+        let runner = buildRunner
+        try await buildKitStarter.ensure(runtime) {
+            let result = try await runner.run(["builder", "start"], timeout: .seconds(600))
+            guard result.code == 0 else {
+                let reason = String(decoding: result.stderr.suffix(2048), as: UTF8.self)
+                throw APIError(503, "native BuildKit builder failed to start: \(reason)")
+            }
+        }
         let runtime = runtime
         let exports = buildKitExports
         let images = buildKitImages

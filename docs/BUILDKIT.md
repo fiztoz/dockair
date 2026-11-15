@@ -6,13 +6,14 @@ DockAir 0.21 supports Buildx's **Docker driver** through its ordinary Docker HTT
 
 ```sh
 container system start
-container builder start
 ./bin/dockair start
 eval "$(./bin/dockair env)"
 docker buildx build -t my-app:dev .
 DOCKER_BUILDKIT=1 docker build -t my-app:dev .
 docker image inspect my-app:dev
 ```
+
+`POST /grpc` and `POST /session` start Apple's builder when it is not serving, as `container build` does. Buildx selects its default driver by probing `/grpc`, and when that fails it silently falls back to a `docker-container` builder, which DockAir rejects as privileged. A stopped builder is started as it is, keeping its resources, DNS, environment and cache: `container builder start` would delete and recreate it when those differ from its defaults. That command runs only when no builder exists. A stopped builder that forwards an SSH agent is not started (`503`), because the agent belongs to whoever runs `container builder start`. A stopping builder also returns `503`. Concurrent requests share one start, and DockAir waits up to 60 seconds for `buildctl debug info` to succeed. `docker buildx ls` stops waiting after its own status timeout, so it may show the fallback driver once while a cold builder boots.
 
 Use the Docker driver associated with the selected Docker context. If another builder is selected, pass `--builder` with that context's name; the isolated native tests use `--builder default`. No separate `dockair buildkit` process or remote-builder registration is needed. Set `DOCKER_BUILDKIT=1` for the `docker build` alias: DockAir retains `Builder-Version: 1` because older builder-v2 REST clients remain unsupported.
 

@@ -82,7 +82,7 @@ DockAir targets macOS and Apple's container stack. Swift lets it use public nati
 | Build.swift, ProcessRunner.swift | Archive validation and bounded native builder invocation |
 | DockerBuildKit.swift, BuildKitTransport.swift, BuildKitWire.swift | Docker-driver HTTP/2 sessions, bounded protocol adaptation, Status and bridge-call ordering after each build's Solve, with `no such job` retries while it runs and acknowledged native image imports |
 | BuildKitImages.swift | Exact native-image source policies, session-scoped descriptor authorization and bounded content reads |
-| BuildKit.swift | Private Buildx remote socket, transparent native BuildKit sessions and connection drainage |
+| BuildKit.swift | Private Buildx remote socket, transparent native BuildKit sessions and connection drainage; on-demand builder start for the Docker driver without Apple's reconfigure-or-recreate |
 | Sandbox.swift | Native disposable workload, cancellation and independent cleanup |
 | Tests/DockAirCoreTests | Swift contract tests and opt-in real Docker/microVM integration |
 

@@ -107,6 +107,58 @@ func checkBuildKit(_ runtime: any ContainerRuntime) async throws {
     }
 }
 
+/// Docker's engine always serves BuildKit, and Buildx quietly falls back to a
+/// privileged `docker-container` builder when its `/grpc` probe fails, so the
+/// Docker endpoints start Apple's builder on demand, as `container build` does.
+/// Concurrent callers share one start.
+actor BuildKitStarter {
+    private var starting: Task<Void, any Error>?
+
+    func ensure(
+        _ runtime: any ContainerRuntime, readiness: Duration = .seconds(60),
+        create: @escaping @Sendable () async throws -> Void
+    ) async throws {
+        if (try? await checkBuildKit(runtime)) != nil { return }
+        if let starting { return try await starting.value }
+        let task = Task { try await startBuildKit(runtime, readiness: readiness, create: create) }
+        starting = task
+        defer { starting = nil }
+        try await task.value
+    }
+}
+
+/// A stopped builder is started as it is. Apple's `builder start` deletes and
+/// recreates it, cache included, when its resources, DNS or environment differ
+/// from the defaults, so that command only runs when no builder exists.
+func startBuildKit(
+    _ runtime: any ContainerRuntime, readiness: Duration, create: @Sendable () async throws -> Void
+) async throws {
+    var snapshot: JSON?
+    do { snapshot = try await runtime.container("buildkit") } catch {
+        guard runtimeError(error).status == 404 else { throw error }
+    }
+    switch snapshot?["status"]["state"].string {
+    case nil: try await create()
+    case "stopped":
+        // Its SSH forwarding needs the agent socket of whoever runs `container builder start`.
+        guard snapshot?["configuration"]["ssh"].bool != true else {
+            throw APIError(503, "native BuildKit builder forwards an SSH agent; run 'container builder start'")
+        }
+        _ = try await runtime.start("buildkit", stdin: nil)
+    case "running": break
+    case let state?: throw APIError(503, "native BuildKit builder is \(state); try again once it has stopped")
+    }
+    // buildkitd starts after the VM boots.
+    let clock = ContinuousClock()
+    let deadline = clock.now.advanced(by: readiness)
+    while true {
+        do { return try await checkBuildKit(runtime) } catch {
+            guard clock.now < deadline else { throw error }
+            try await Task.sleep(for: .milliseconds(500))
+        }
+    }
+}
+
 func bridgeBuildKit(_ runtime: any ContainerRuntime, connection: DuplexConnection) async throws {
     let console = try ConsoleSession(openStdin: true)
     let stdin = await console.stdin

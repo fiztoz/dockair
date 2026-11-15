@@ -10,6 +10,7 @@ public actor Gateway {
     let buildKitImages = BuildKitImages()
     let buildKitSolves = BuildKitSolveOrder()
     let buildKitCapacity = BuildKitCapacity()
+    let buildKitStarter = BuildKitStarter()
     var execs: [String: ExecSession] = [:]
     var monitors: [String: Task<Void, Never>] = [:]
     var monitorRunIDs: [String: String] = [:]

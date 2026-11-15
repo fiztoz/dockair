@@ -346,7 +346,6 @@ Running-container copies need `/bin/sh` and GNU/BusyBox `stat`, `find` and `tar`
 Buildx's Docker driver uses the ordinary DockAir socket and loads tagged images by default:
 
 ```sh
-container builder start
 ./bin/dockair start
 eval "$(./bin/dockair env)"
 docker buildx build -t my-app:dev .
@@ -355,7 +354,7 @@ DOCKER_BUILDKIT=1 docker build -t my-app:dev .
 docker image inspect my-app:dev
 ```
 
-Native checks cover single-platform tagged builds, context/secret transfer, `--load`, local output, `--iidfile` and tagged local-only base images. Apple's builder must already be running. The Docker driver serves native-local `FROM` images through a read-only image session rather than synchronizing stores. Digest-qualified local references are also handled when the requested digest exactly matches the stored root descriptor; this added path has policy/HTTP/2 fixture coverage, not a fresh native Buildx run. See [BuildKit support and limits](docs/BUILDKIT.md).
+Native checks cover single-platform tagged builds, context/secret transfer, `--load`, local output, `--iidfile` and tagged local-only base images. A stopped builder is started on demand, as `container build` does; a missing one is created with Apple's defaults. The Docker driver serves native-local `FROM` images through a read-only image session rather than synchronizing stores. Digest-qualified local references are also handled when the requested digest exactly matches the stored root descriptor; this added path has policy/HTTP/2 fixture coverage, not a fresh native Buildx run. See [BuildKit support and limits](docs/BUILDKIT.md).
 
 The separate remote-driver endpoint remains available:
 

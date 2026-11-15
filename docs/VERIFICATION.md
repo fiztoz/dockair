@@ -1,5 +1,27 @@
 # Swift verification record
 
+## Buildx starts a stopped builder on demand (2026-11-15)
+
+**What failed:** in the Compose sweep (docker/awesome-compose at 30f4b7f), every `build:` service failed with `does not support privileged containers` while Apple's builder was stopped. `/grpc` returned `503 native BuildKit builder is not running`. Buildx 0.39.0 picks the default driver by a `/grpc` dial (`driver/docker/factory.go` lines 29-41); when it fails, `docker-container` (always supported, `driver/docker-container/factory.go` lines 34-39) wins, and it creates a privileged `moby/buildkit` container. The 503's advice never reached the user. Classic `/build` was unaffected, because `container build` starts the builder itself.
+
+**Apple 1.7.1:** `Builder.start` (`Sources/ContainerBuild/Builder+Start.swift` lines 94-153) deletes and recreates an existing builder, and its cache, when its image, CPUs, memory, managed environment, DNS or SSH mode differ from the request. It also deletes the builder when a start fails (lines 310-312). So calling `container builder start` for an existing builder could discard the cache.
+
+**Fix:** `BuildKitStarter` runs before `/grpc` and `/session` when `buildctl debug info` fails:
+- A stopped builder is started with the ordinary runtime start, without reconciling or deleting anything.
+- `container builder start` runs only when no builder exists.
+- A stopped builder with SSH forwarding, or one that is stopping, returns `503`.
+- Concurrent requests share one start, and readiness is awaited for up to 60 seconds.
+
+**Tests:**
+- `buildKitStarterStartsAStoppedBuilderAsItIs`, `buildKitStarterCreatesAMissingBuilderOnceForConcurrentCallers` (four callers, one create), `buildKitStarterRefusesBuildersItCannotStartSafely` (SSH, stopping, a readiness timeout).
+- `dockerBuildKitUpgradeStartsAStoppedBuilder`: `POST /grpc` answers `101` and starts the builder once.
+- `buildxSelectsTheDockerDriverWhileTheBuilderIsStopped` (Docker CLI and Homebrew Buildx 0.39.0): `docker buildx inspect` reports `Driver: docker`.
+- With `/grpc` reverted to the check-only path, both endpoint tests fail (`Driver: docker` missing, start count 0).
+
+**Native, Apple Container 1.7.1, builder stopped:** `docker buildx build --load` through a scratch gateway with a fresh Docker config took 3.5 s including the builder start, and the image ran. `docker buildx inspect` reported `Driver: docker`, `Status: running`. The builder kept its creation date (2026-11-08), so it was started, not recreated, and all 321 pre-existing cache records remained.
+
+**Final `make check`:** exit 0 with **166 Node tests**, **15 Bun tests**, clean `swift format lint --strict`, and **554 Swift tests** passing. One earlier full run failed `subprocessOutputArrivesBeforeProcessExit` on its 1-second deadline under parallel load; it passed alone three times (4 ms each) and in the next two full runs.
+
 ## `--add-host` and `host-gateway` (2026-11-15)
 
 **What failed:** the flag sweep found `--add-host` rejected (`does not support option ExtraHosts`), including Compose's common `extra_hosts: ["host.docker.internal:host-gateway"]`.
