@@ -53,7 +53,7 @@ DockAir targets macOS and Apple's container stack. Swift lets it use public nati
 | BuildCache.swift | Build-cache records and pruning through `buildctl du`/`prune` executed in Apple's builder VM: Moby's builder-next option and filter translation, API-versioned `Parent`/`Parents` mapping, bounded output capture and an empty result for a stopped builder |
 | PruneTime.swift | Bounded duration/calendar/Unix cutoff parsing and exact second/nanosecond age comparison |
 | AutoRemove.swift | Reconciled removal after native teardown, anonymous-volume cleanup and persistence retries |
-| Runtime.swift | Apple Swift/XPC clients, native configuration, images, networks and exec; image lookups and creates re-resolve when another client moves a tag (`descriptor mismatch`) |
+| Runtime.swift | Apple Swift/XPC clients, native configuration, images, networks and exec; image lookups and creates re-resolve when another client moves a tag (`descriptor mismatch`); labels set on the native configuration directly, bypassing Apple's `key=value` parser (`nativeLabels`) |
 | NativeExitObservation.swift | Native wait submission before start, buffered exit replies and independent observation cancellation |
 | Archive.swift | Path metadata, bounded archive staging, validation/repacking and native guest transfer commands |
 | StoppedArchive.swift | APFS disk clones, isolated filesystem helpers, initial bundle staging and guarded publication for created/stopped containers |

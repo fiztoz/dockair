@@ -215,9 +215,7 @@ public struct NativeRuntime: ContainerRuntime {
                 searchDomains: record.serviceDNSPath == nil ? h["DnsSearch"].strings : []),
             dnsDisabled: record.serviceDNSPath != nil, entrypoint: explicitCommand?.first, initImage: initImage,
             kernel: nil, kernelArgs: [],
-            labels: q["Labels"].stringMap.sorted { $0.key < $1.key }.map { "\($0.key)=\($0.value)" } + [
-                "io.dockair.id=\(record.id)"
-            ],
+            labels: [],
             maskedPaths: [], mounts: [], name: record.runtimeName,
             networks: containerNetworkOrder(record, primary: network), os: "linux",
             platform: record.platform.isEmpty ? nil : record.platform, publishPorts: try publishedPorts(h),
@@ -249,6 +247,7 @@ public struct NativeRuntime: ContainerRuntime {
                 log: logger
             )
             var native = base
+            native.labels = nativeLabels(record)
             // Apple copied the image's STOPSIGNAL; Docker's StopSignal overrides it, as in Moby's merge.
             if !q["StopSignal"].string.isEmpty { native.stopSignal = q["StopSignal"].string }
             for mount in record.mounts where mount.filesystem != nil {
@@ -597,6 +596,14 @@ func validateNativeResources(memory: Int64, nanoCPUs: Int64) throws {
     } catch { throw runtimeError(error) }
 }
 
+/// Docker labels, image labels merged in, plus DockAir's ownership label. They are set on the
+/// configuration directly: Apple's flag parser splits `key=value` at most twice and drops an
+/// empty value, so a value containing `=` would be refused (`invalid label format`).
+func nativeLabels(_ record: ContainerRecord) -> [String: String] {
+    var labels = record.config["Labels"].stringMap
+    labels["io.dockair.id"] = record.id
+    return labels
+}
 func nativePlatform(_ platform: String) throws -> Platform? {
     if platform.isEmpty { return nil }
     guard ["linux/arm64", "linux/amd64"].contains(platform) else { throw unsupported("platform \(platform)") }

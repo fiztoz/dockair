@@ -1,5 +1,21 @@
 # Swift verification record
 
+## Labels whose values contain `=` (2026-11-15)
+
+**What failed in the Compose sweep rerun:** Portainer's create failed with `invalidArgument: "invalid label format com.docker.desktop.extension.api.version=>= 0.2.2"`, a label inherited from its image. Moby merges image labels into a container's labels.
+
+**Apple 1.7.1:** `Parser.labels` (`Sources/Services/ContainerAPIService/Client/Parser.swift` lines 311-328) splits each flag with `split(separator: "=", maxSplits: 2)`. A value containing `=` yields three parts and is refused, and an empty value is dropped (related: #2013). DockAir passed every label through that parser as a `key=value` flag.
+
+**Fix:** `NativeRuntime.create` passes no label flags and sets `ContainerConfiguration.labels` to `nativeLabels(record)`: the Docker labels plus `io.dockair.id`, which overrides a client-supplied value as before.
+
+**Tests:**
+- `nativeLabelsKeepValuesWithEqualsAndOwnership`.
+- `nativeLabelsWithEqualsReachApple` (new, native): `--label 'version=>= 0.2.2' --label 'cmd=docker run -e A=b' --label empty=` creates and runs, and Apple's configuration holds all three values and the ownership label. With the parser path restored, the create fails with `invalid label format cmd=docker run -e A=b`.
+
+**Sweep rerun:** Portainer came up (`0.0.0.0:9000->9000/tcp`). It also uses the `/var/run/docker.sock` mapping.
+
+**Final `make check`:** exit 0 with **166 Node tests**, **15 Bun tests**, clean `swift format lint --strict`, and **570 Swift tests** passing.
+
 ## A started container's service DNS name answers before start returns (2026-11-15)
 
 **What failed in the Compose sweep:** the nginx proxies in nginx-golang, nginx-flask-mongo, nginx-golang-mysql and nginx-aspnet-mysql exited with `host not found in upstream "backend"`. Compose starts a dependent service right after its dependency's start returns. DockAir published records only through the one-second reconciliation loop and CoreDNS's `reload 2s 1s`.
