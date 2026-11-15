@@ -18,7 +18,7 @@ func validateCreate(_ q: JSON) throws {
         stringArrays: ["Cmd", "Entrypoint", "Env"], stringMaps: ["Labels"])
     try checkReference(q["Image"].string)
     try validateStopSettings(q)
-    if !q["Hostname"].isEmpty || !q["Domainname"].isEmpty { throw unsupported("custom container hostnames") }
+    try validateHostname(q)
     let h = q["HostConfig"]
     try checkFields(
         h,

@@ -1,5 +1,31 @@
 # Swift verification record
 
+## `--hostname`, shared between containers (2026-11-16)
+
+**What failed:** `--hostname` and Compose `hostname:` returned `501 custom container hostnames` (the nginx-nodejs-redis sample, in both sweeps).
+
+**Moby v26.1.0:** the default hostname is the ID's first 12 characters (`daemon/container.go` lines 193-198). The server does not validate a set hostname, and several containers may share one.
+
+**Apple 1.7.1:**
+- The guest hostname is the first label of the first attachment's hostname, or of the container ID (`RuntimeService.swift` lines 1196-1198).
+- Attachment hostnames must be unique across all containers, running or stopped (`AttachmentNameValidator`, `hostname(s) already exist`).
+- Without an attachment, the guest uses the container ID.
+
+**Fix:**
+- `Hostname.swift` accepts a hostname of one DNS label (letters, digits and hyphens, 63 bytes at most).
+- `NativeRuntime.create` rewrites the first attachment as `NAME.dockair-<12-character id prefix>.`, keeping its MAC address, MTU and aliases. The guest reports `NAME`, and the attachment name stays unique.
+- DockAir's extra-hosts self record uses the hostname rather than the attachment's FQDN.
+- Dotted hostnames (the guest would keep only the first label), `--domainname`, and a hostname with `--network none` return `501`.
+
+**Tests:**
+- `hostnamesAreSingleDNSLabelsCarriedUniquely`.
+- `hostnameDockerClient` (Docker CLI): two containers share `web1`, inspect reports it, and the three refusals.
+- `nativeSharedHostname` (new, native): a running `-h web1` container and a second `-h web1` container both report `web1`. The second resolves `web1` at once through Apple's hosts file, and a third with `--add-host` maps `web1` in DockAir's file. With the attachment name set to plain `web1.`, the second create fails with Apple's `hostname(s) already exist`.
+
+**Observed:** an immediate self lookup in a container with `--add-host` missed once and succeeded after one second. That is the documented `--add-host` window: DockAir writes the self record after the process starts, because Apple reports the address no earlier. The test waits for it.
+
+**Final `make check`:** exit 0 with **166 Node tests**, **15 Bun tests**, clean `swift format lint --strict`, and **578 Swift tests** passing.
+
 ## Image content is copied into new volumes (2026-11-15)
 
 **What failed in the Compose sweep:** angular and react-express-mongodb mount `./src:/app` plus an anonymous `/app/node_modules` volume. Both started with an empty `node_modules` (`Could not find '@angular-devkit/build-angular'`, `nodemon: not found`), and create warned `Image content is not copied into new DockAir volumes.` nginx-golang-postgres (`user: postgres`) could not create `/var/lib/postgresql/18` in the image-declared volume's root-owned disk.

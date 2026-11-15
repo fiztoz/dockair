@@ -251,6 +251,13 @@ public struct NativeRuntime: ContainerRuntime {
             )
             var native = base
             native.labels = nativeLabels(record)
+            if let hostname = attachmentHostname(record), let first = native.networks.first {
+                native.networks[0] = AttachmentConfiguration(
+                    network: first.network,
+                    options: AttachmentOptions(
+                        hostname: hostname, macAddress: first.options.macAddress, mtu: first.options.mtu,
+                        aliases: first.options.aliases))
+            }
             // Apple copied the image's STOPSIGNAL; Docker's StopSignal overrides it, as in Moby's merge.
             if !q["StopSignal"].string.isEmpty { native.stopSignal = q["StopSignal"].string }
             for mount in record.mounts where mount.filesystem != nil {

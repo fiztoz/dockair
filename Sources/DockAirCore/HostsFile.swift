@@ -125,5 +125,6 @@ func writeStartedHostsFile(_ path: String, record: ContainerRecord, native: JSON
         path,
         contents: hostsContents(
             record.config["HostConfig"]["ExtraHosts"].strings, gateway: attachment?["ipv4Gateway"].optionalString,
-            selfAddress: address, hostname: attachment?["hostname"].string ?? record.runtimeName))
+            selfAddress: address,
+            hostname: record.config["Hostname"].optionalString ?? attachment?["hostname"].string ?? record.runtimeName))
 }
