@@ -33,6 +33,8 @@ public actor Gateway {
     var consoles: [String: ConsoleSession] = [:]
     var execTasks: [String: Task<Void, Never>] = [:]
     var shutdown: (@Sendable () async -> Void)?
+    /// The socket this gateway serves, which containers reach for `/var/run/docker.sock`.
+    var engineSocket: String?
 
     public init(
         store: Store, runtime: any ContainerRuntime, containerBinary: String = "container",
@@ -44,6 +46,7 @@ public actor Gateway {
         self.anchorDefaultNetwork = anchorDefaultNetwork
     }
     public func onShutdown(_ action: @escaping @Sendable () async -> Void) { shutdown = action }
+    func serving(socket: String) { engineSocket = socket }
     func closeStreams() async {
         closing = true
         await mutations.acquire()

@@ -328,6 +328,7 @@ public final class GatewayServer: Sendable {
                 try? await channel.close()
                 throw POSIXError(.EACCES)
             }
+            await gateway.serving(socket: socket)
             return GatewayServer(
                 group: group, channel: channel, socket: socket, gateway: gateway, connections: connections)
         } catch {

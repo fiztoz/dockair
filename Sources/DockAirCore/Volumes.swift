@@ -77,7 +77,9 @@ extension Store {
         if renamed { try FileManager.default.removeItem(atPath: trash) }
     }
 
-    func resolveMounts(_ config: JSON) throws -> ([ResolvedMount], [String]) {
+    func resolveMounts(
+        _ config: JSON, engineSocket: String? = nil, hostDockerSocket: String = "/var/run/docker.sock"
+    ) throws -> ([ResolvedMount], [String]) {
         var requests = config["HostConfig"]["Mounts"].array
         for bind in config["HostConfig"]["Binds"].strings {
             let parts = bind.split(separator: ":", omittingEmptySubsequences: false).map(String.init)
@@ -140,6 +142,13 @@ extension Store {
                 switch type {
                 case "bind":
                     guard source.hasPrefix("/") else { throw invalid("bind source must be an absolute host path") }
+                    // Docker Desktop serves its engine there. Without one on this Mac, the bind
+                    // reaches this gateway's socket through Apple's Unix-socket forwarding.
+                    if let engineSocket, FilePath(source).lexicallyNormalized().string == hostDockerSocket,
+                        !FileManager.default.fileExists(atPath: source)
+                    {
+                        source = engineSocket
+                    }
                     if FileManager.default.fileExists(atPath: source) {
                         source = URL(fileURLWithPath: source).resolvingSymlinksInPath().path
                     } else {

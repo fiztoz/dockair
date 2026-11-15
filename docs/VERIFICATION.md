@@ -1,5 +1,25 @@
 # Swift verification record
 
+## `/var/run/docker.sock` binds reach the gateway (2026-11-15)
+
+**What failed in the Compose sweep:** portainer and traefik-golang bind `/var/run/docker.sock`, which does not exist on a Mac without Docker Desktop. Both failed with `bind source must be an existing absolute host path`. With the missing-source change, they would instead try to create a directory there.
+
+**Background:** Docker Desktop maps that path to its engine. DockAir already forwards existing Unix-socket binds through Apple's socket forwarding. The Testcontainers Ryuk scenario binds the gateway's own socket that way.
+
+**Fix:**
+- `GatewayServer.start` records the socket it serves.
+- `resolveMounts` substitutes that socket for a bind source of `/var/run/docker.sock` (compared lexically normalized) when nothing exists at that path on the host.
+- An existing path is used as it is, which may be another engine.
+
+**Tests:**
+- `dockerSocketBindsReachTheGatewayOnlyWithoutAHostEngine`, with the host path injected: the substitution applies to the exact and a non-normalized path, creates nothing, leaves an existing host socket alone, and leaves other binds alone.
+- `dockerSocketBindDockerClient` (Docker CLI; runs only where `/var/run/docker.sock` is absent): `create -v /var/run/docker.sock:/var/run/docker.sock` stores the gateway's socket as the source.
+- With the substitution disabled, both fail.
+
+**Native, Apple Container 1.7.1, no `/var/run/docker.sock` on the host:** `docker run --rm -v /var/run/docker.sock:/var/run/docker.sock python:3.12-alpine` queried `/_ping` and `/version` over the socket from inside the guest, and got `200 OK` with `Server: DockAir/0.21.0`.
+
+**Final `make check`:** exit 0 with **166 Node tests**, **15 Bun tests**, clean `swift format lint --strict`, and **561 Swift tests** passing.
+
 ## Missing `-v` bind sources are created (2026-11-15)
 
 **What failed in the Compose sweep:** the minecraft sample binds `~/minecraft_data:/data` and failed with `bind source must be an existing absolute host path`.
