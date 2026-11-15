@@ -221,9 +221,7 @@ public struct NativeRuntime: ContainerRuntime {
             publishSockets: [], readOnly: h["ReadonlyRootfs"].bool, readonlyPaths: [], remove: false,
             rosetta: linuxVMArch(record.platform).rosetta, runtime: nil, ssh: false,
             shmSize: h["ShmSize"].int > 0 ? String(h["ShmSize"].int) : nil,
-            tmpFs: h["Tmpfs"].stringMap.sorted { $0.key < $1.key }.map {
-                $0.key + ($0.value.isEmpty ? "" : ":" + $0.value)
-            },
+            tmpFs: try tmpfsMounts(q),
             useInit: h["Init"].bool, virtualization: false,
             volumes: record.mounts.filter { $0.filesystem == nil }.map {
                 "\($0.source):\($0.destination)" + ($0.rw ? "" : ":ro")

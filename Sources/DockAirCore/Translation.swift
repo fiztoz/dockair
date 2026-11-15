@@ -212,7 +212,7 @@ func resolveContainerNetwork(_ config: inout JSON, networks: [String: JSON]) thr
     config["HostConfig"] = host
     if networks.values.contains(where: { $0["Name"].string == network }) {
         if !host["Dns"].isEmpty { throw unsupported("custom DNS servers on a service DNS network") }
-        for target in host["Tmpfs"].object.keys {
+        for target in tmpfsTargets(config) {
             if ["/", "/etc", "/etc/resolv.conf"].contains(FilePath(target).lexicallyNormalized().string) {
                 throw unsupported("tmpfs mounts over the managed resolver file")
             }

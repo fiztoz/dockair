@@ -1,5 +1,19 @@
 # Swift verification record
 
+## `--mount type=tmpfs` (2026-11-15)
+
+**What failed:** the flag sweep found `--mount type=tmpfs,target=/x` rejected (`does not support mount type tmpfs`, or `mount option TmpfsOptions` with a size), although `--tmpfs /x` worked. Compose's long volume syntax for tmpfs sends the former.
+
+**Moby v26.1.0:** a tmpfs mount must not have `Source` or `BindOptions` (`volume/mounts/linux_parser.go` lines 113-122). `ConvertTmpfsOptions` (lines 368-409) emits `ro` for a read-only mount, `mode=%o`, and `size=` with the largest of `g`, `m` and `k` that divides the byte count, or no suffix. API 1.45 has only `SizeBytes` and `Mode`.
+
+**Fix:** `TmpfsMounts.swift` collects `HostConfig.Tmpfs` and tmpfs `Mounts` into Apple's `tmpFs` flags (`DESTINATION[:OPTIONS]`, passed through to the guest mount by `Parser.tmpfsMounts`). `resolveMounts` validates tmpfs entries without creating a host mount. `--tmpfs` destinations now join the duplicate-destination check, and implicit anonymous volumes skip tmpfs destinations. The managed-resolver guard and the stopped-archive blocked paths use every tmpfs target.
+
+**Tests:**
+- `tmpfsMountOptionsFollowMobysConversion` covers the conversions (`ro,mode=1777,size=64m`, `2g`, `3k`, `1536`, `mode=700`), the rejected fields, negative sizes, out-of-range modes, unknown options and the combined flag list.
+- `tmpfsMountDockerClient` (Docker CLI) creates with `--mount type=tmpfs,target=/scratch,tmpfs-size=64m,tmpfs-mode=1770 --tmpfs /run`, expecting `/run` and `/scratch:mode=1770,size=64m`, no host mount, and `/scratch` blocked for stopped archives. It expects duplicate-destination errors for tmpfs plus tmpfs, `--tmpfs` plus bind, and `/x` with `/x/`.
+
+**Native, Apple Container 1.7.1:** `nativeTmpfsMountOptions` passed (1.1 s). `/proc/mounts` shows `tmpfs /scratch tmpfs` with `size=8192k`, the mode is `1777`, and `df` reports 8192 KiB. With the source changes stashed, the same run fails with `does not support mount option TmpfsOptions`.
+
 ## Stop signal and stop timeout (2026-11-15)
 
 **What failed:** the `docker create` flag sweep found `--stop-signal` and `--stop-timeout` rejected (`does not support option StopSignal/StopTimeout`). Compose sends both for `stop_signal:` and `stop_grace_period:`, so such services could not be created.

@@ -181,7 +181,7 @@ final class ArchiveInitialBundle: Sendable {
 }
 
 func stoppedArchiveBlockedPaths(_ record: ContainerRecord) -> [String] {
-    record.mounts.map(\.destination) + Array(record.config["HostConfig"]["Tmpfs"].object.keys)
+    record.mounts.map(\.destination) + tmpfsTargets(record.config)
         + ["/proc", "/sys", "/dev", "/etc/hosts", "/etc/resolv.conf", "/etc/hostname"]
 }
 

@@ -89,14 +89,18 @@ extension Store {
             ])
         }
         // Guest destinations must not follow the host's filesystem symlinks.
-        let explicit = Set(requests.map { FilePath($0["Target"].string).lexicallyNormalized().string })
+        let explicit = Set(
+            (requests.map { $0["Target"].string } + tmpfsTargets(config)).map {
+                FilePath($0).lexicallyNormalized().string
+            })
         for target in config["Volumes"].object.keys.sorted()
         where !explicit.contains(FilePath(target).lexicallyNormalized().string) {
             requests.append(["Type": "volume", "Target": .string(target)])
         }
         var resolved: [ResolvedMount] = []
         var created: [String] = []
-        var targets: Set<String> = []
+        // Moby refuses a bind or mount over a `--tmpfs` destination ("duplicate mount point").
+        var targets = Set(config["HostConfig"]["Tmpfs"].object.keys.map { FilePath($0).lexicallyNormalized().string })
         do {
             for mount in requests {
                 let requestedTarget = mount["Target"].string
@@ -107,13 +111,18 @@ extension Store {
                     throw invalid("mount target must be an absolute non-root path")
                 }
                 guard targets.insert(target).inserted else { throw invalid("duplicate mount destination \(target)") }
+                let type = mount["Type"].string
+                // A tmpfs has no host source; the runtime mounts it from `tmpfsMounts`.
+                if type == "tmpfs" {
+                    _ = try tmpfsMountOptions(mount)
+                    continue
+                }
                 for key in ["BindOptions", "VolumeOptions", "TmpfsOptions"] where !mount[key].isEmpty {
                     throw unsupported("mount option \(key)")
                 }
                 var source = mount["Source"].string
                 var name = ""
                 var filesystem: String?
-                let type = mount["Type"].string
                 let anonymous = type == "volume" && source.isEmpty
                 switch type {
                 case "bind":
