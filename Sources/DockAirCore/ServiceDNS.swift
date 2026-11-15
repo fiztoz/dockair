@@ -15,7 +15,7 @@ extension Gateway {
         if !network["ServiceDNS"].bool {
             try store.update { $0.networks[id]?["ServiceDNS"] = true }
         }
-        let address = try await ensureServiceDNS(network)
+        let address = try await ensureServiceDNS(network).address
         let path = try serviceDNSDirectory(id) + "/" + record.id + ".resolv"
         try writeResolverFile(path, contents: resolverContents(address, config: record.config))
         return path
@@ -27,7 +27,7 @@ extension Gateway {
             let id = network["ID"].string
             if let retry = dnsRetryAfter[id], retry > Date() { continue }
             do {
-                let address = try await ensureServiceDNS(network)
+                let address = try await ensureServiceDNS(network).address
                 for record in store.snapshot().containers.values where record.serviceDNSPath != nil {
                     guard primaryServiceDNSNetwork(record, networks: store.snapshot().networks)?["ID"].string == id
                     else {
@@ -51,7 +51,8 @@ extension Gateway {
         }
     }
 
-    private func ensureServiceDNS(_ network: JSON) async throws -> String {
+    /// Returns the helper's address, and whether this call rewrote its Corefile.
+    private func ensureServiceDNS(_ network: JSON) async throws -> (address: String, changed: Bool) {
         let id = network["ID"].string
         let name = network["Name"].string
         let nativeNetworks = try await runtime.networks()
@@ -64,9 +65,8 @@ extension Gateway {
             snapshot: store.snapshot(), containers: nativeContainers, nativeNetworks: nativeNetworks)
         let contents = Data(serviceDNSCorefile(discovery, networkID: id).utf8)
         let corefile = directory + "/Corefile"
-        if (try? Data(contentsOf: URL(fileURLWithPath: corefile))) != contents {
-            try contents.write(to: URL(fileURLWithPath: corefile), options: .atomic)
-        }
+        let changed = (try? Data(contentsOf: URL(fileURLWithPath: corefile))) != contents
+        if changed { try contents.write(to: URL(fileURLWithPath: corefile), options: .atomic) }
         let helper = serviceDNSRecord(network, directory: directory)
         var native = nativeContainers.first { $0["id"].string == helper.runtimeName }
         if let native {
@@ -88,7 +88,7 @@ extension Gateway {
         for _ in 0..<(starting ? 20 : 1) {
             try Task.checkCancellation()
             do {
-                if try await runtime.checkDNSResolver(address) { return address }
+                if try await runtime.checkDNSResolver(address) { return (address, changed) }
                 unreachable = nil
             } catch let error as POSIXError {
                 unreachable = error
@@ -103,6 +103,43 @@ extension Gateway {
             "service DNS helper did not become ready: \(helper.runtimeName): the host cannot send to \(address): "
                 + "\(String(cString: strerror(unreachable.code.rawValue))); "
                 + "a VPN or firewall may be blocking traffic to container networks")
+    }
+
+    /// Docker's embedded DNS answers for a container once its start returns. The reconciliation
+    /// loop and CoreDNS's reload interval would publish it seconds later, so a dependent service
+    /// such as an nginx proxy could start first and fail to resolve it. Publish right away and wait,
+    /// bounded, until each helper answers the container's name with its address.
+    func publishServiceDNSRecords(_ record: ContainerRecord, timeout: Duration = .seconds(5)) async {
+        let names = containerNetworkNames(record)
+        let networks = store.snapshot().networks.values.filter { network in
+            network["ServiceDNS"].bool
+                && (names.contains(network["ID"].string) || names.contains(network["Name"].string))
+        }
+        guard let name = discoveryName(record.name), !networks.isEmpty else { return }
+        let deadline = ContinuousClock.now.advanced(by: timeout)
+        for network in networks.sorted(by: { $0["Name"].string < $1["Name"].string }) {
+            do {
+                while ContinuousClock.now < deadline {
+                    // Apple may report the new attachment only after the process starts, so regenerate
+                    // until the record is in; CoreDNS picks it up at its next reload check. SIGUSR1 is
+                    // not used: it races that check and the Corefile's atomic replacement.
+                    let helper = try await ensureServiceDNS(network).address
+                    let native = try await runtime.container(record.runtimeName)
+                    guard containerState(native) == "running",
+                        let attachment = native["status"]["networks"].array.first(where: {
+                            $0["network"].string == network["Name"].string
+                        }),
+                        let address = discoveryIPv4(attachment["ipv4Address"].string)
+                    else { break }
+                    if try await serviceDNSAnswers(helper, name: name, address: address) { break }
+                    try await Task.sleep(for: .milliseconds(100))
+                }
+            } catch {
+                FileHandle.standardError.write(
+                    Data("DockAir: service DNS record for \(record.name) on \(network["Name"].string): \(error)\n".utf8)
+                )
+            }
+        }
     }
 
     func removeServiceDNS(_ network: JSON) async throws {
@@ -240,14 +277,19 @@ func writeResolverFile(_ path: String, contents: Data) throws {
 }
 
 private func serviceDNSReady(_ address: String) async throws -> Bool {
+    try await serviceDNSAnswers(address, name: serviceDNSReadyName, address: nil)
+}
+
+/// Whether the helper at `server` answers an A query for `name`, with `address` among the answers when given.
+func serviceDNSAnswers(_ server: String, name: String, address: String?) async throws -> Bool {
     try await withCheckedThrowingContinuation { continuation in
         DispatchQueue.global(qos: .utility).async {
-            continuation.resume(with: Result { try probeServiceDNS(address) })
+            continuation.resume(with: Result { try probeServiceDNS(server, name: name, address: address) })
         }
     }
 }
 
-private func probeServiceDNS(_ address: String) throws -> Bool {
+private func probeServiceDNS(_ server: String, name: String, address expected: String?) throws -> Bool {
     func failure() -> POSIXError { POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
     let fd = socket(AF_INET, SOCK_DGRAM, 0)
     guard fd >= 0 else { throw failure() }
@@ -263,7 +305,7 @@ private func probeServiceDNS(_ address: String) throws -> Bool {
     peer.sin_family = sa_family_t(AF_INET)
     peer.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
     peer.sin_port = UInt16(53).bigEndian
-    guard inet_pton(AF_INET, address, &peer.sin_addr) == 1 else { return false }
+    guard inet_pton(AF_INET, server, &peer.sin_addr) == 1 else { return false }
     let connected = withUnsafePointer(to: &peer) {
         $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
             connect(fd, $0, socklen_t(MemoryLayout<sockaddr_in>.size))
@@ -272,7 +314,7 @@ private func probeServiceDNS(_ address: String) throws -> Bool {
     guard connected == 0 else { throw failure() }
     let id = UInt16.random(in: 0...UInt16.max)
     var query: [UInt8] = [UInt8(id >> 8), UInt8(id & 255), 1, 0, 0, 1, 0, 0, 0, 0, 0, 0]
-    for label in serviceDNSReadyName.split(separator: ".") {
+    for label in name.split(separator: ".") {
         query.append(UInt8(label.utf8.count))
         query += label.utf8
     }
@@ -283,6 +325,46 @@ private func probeServiceDNS(_ address: String) throws -> Bool {
     // Receive errors (timeout, ICMP port unreachable) mean the helper is not answering yet.
     var reply = [UInt8](repeating: 0, count: 512)
     let count = reply.withUnsafeMutableBytes { recv(fd, $0.baseAddress, $0.count, 0) }
-    return count >= 12 && reply[0] == query[0] && reply[1] == query[1]
-        && reply[2] & 0x80 != 0 && reply[3] & 0x0f == 0 && (reply[6] != 0 || reply[7] != 0)
+    guard count >= 12, reply[0] == query[0], reply[1] == query[1], reply[2] & 0x80 != 0, reply[3] & 0x0f == 0,
+        reply[6] != 0 || reply[7] != 0
+    else { return false }
+    guard let expected else { return true }
+    var wanted = in_addr()
+    guard inet_pton(AF_INET, expected, &wanted) == 1 else { return false }
+    return dnsAnswerAddresses(Array(reply[0..<count])).contains(wanted.s_addr)
+}
+
+/// IPv4 addresses (network byte order) in the answer section of a DNS reply with one question.
+func dnsAnswerAddresses(_ reply: [UInt8]) -> [UInt32] {
+    func skipName(_ offset: inout Int) -> Bool {
+        while offset < reply.count {
+            let length = Int(reply[offset])
+            if length & 0xc0 == 0xc0 {
+                offset += 2
+                return offset <= reply.count
+            }
+            offset += 1
+            if length == 0 { return true }
+            offset += length
+        }
+        return false
+    }
+    guard reply.count >= 12 else { return [] }
+    let answers = Int(reply[6]) << 8 | Int(reply[7])
+    var offset = 12
+    guard skipName(&offset) else { return [] }
+    offset += 4
+    var addresses: [UInt32] = []
+    for _ in 0..<answers {
+        guard skipName(&offset), offset + 10 <= reply.count else { break }
+        let type = Int(reply[offset]) << 8 | Int(reply[offset + 1])
+        let length = Int(reply[offset + 8]) << 8 | Int(reply[offset + 9])
+        offset += 10
+        guard offset + length <= reply.count else { break }
+        if type == 1 && length == 4 {
+            addresses.append(reply[offset..<offset + 4].withUnsafeBytes { $0.loadUnaligned(as: UInt32.self) })
+        }
+        offset += length
+    }
+    return addresses
 }

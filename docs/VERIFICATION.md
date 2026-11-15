@@ -1,5 +1,30 @@
 # Swift verification record
 
+## A started container's service DNS name answers before start returns (2026-11-15)
+
+**What failed in the Compose sweep:** the nginx proxies in nginx-golang, nginx-flask-mongo, nginx-golang-mysql and nginx-aspnet-mysql exited with `host not found in upstream "backend"`. Compose starts a dependent service right after its dependency's start returns. DockAir published records only through the one-second reconciliation loop and CoreDNS's `reload 2s 1s`.
+
+**Reproduction:** with both containers created first, `docker start backend` followed at once by `docker start -a client` (`getent hosts api`) missed 3 of 6 times. A first harness that ran `docker run` for the client hit 5 of 5, because creating the client hid the window.
+
+**Experiments:**
+1. Waiting after start until the helper answers the name with the container's address, regenerating the Corefile once: 6 of 6 hits; starts 0.87-2.16 s against a 0.50-0.59 s baseline.
+2. Adding one `SIGUSR1` to the helper: mostly 0.5 s, but one 2.1 s and one 5.5 s (timeout).
+3. Regenerating on every poll and sending `SIGUSR1` on each change: 5 of 12 runs timed out. The helper's log showed both `SIGUSR1: loading updated Caddyfile: open /config/Corefile: no such file or directory` (the atomic replacement seen mid-rename through VirtioFS) and `Restart failed: getting old listener file: file tcp [::]:53: use of closed network connection` (a signal reload racing the reload plugin, leaving the old records).
+4. Shipped: regenerate on every poll (Apple may report the attachment only after the process starts), with no signal. 12 of 12 hits; starts 0.51-2.57 s.
+
+**Fix:**
+- After `startContainer` persists the run, a container on a service-DNS network calls `publishServiceDNSRecords`. For each of its service-DNS networks, it regenerates the Corefile and polls the helper with an A query for the container's name until the answer includes its address, up to 5 s.
+- It stops early if the container stops. A timeout or error is logged and does not fail a start whose process is already running.
+- `dnsAnswerAddresses` parses A answers, including compressed names.
+
+**Tests:**
+- `dnsAnswerAddressesReadsCompressedARecords`: a skipped CNAME, two A records, and truncation.
+- `nativeServiceDNSAnswersOnceStartReturns` (new): four create/create/start/`start -a` rounds, each requiring `hit`. It passed in 11.6 s. With the start-path change stashed, it fails with `miss`.
+
+**Sweep rerun:** nginx-golang and nginx-golang-mysql came up with every service running. nginx-golang-mysql also needed the automatic ext4 database volume.
+
+**Final `make check`:** exit 0 with **166 Node tests**, **15 Bun tests**, clean `swift format lint --strict`, and **568 Swift tests** passing.
+
 ## `docker load` uploads are spooled to disk (2026-11-15)
 
 **What was limited:** the HTTP handler buffered every request body in memory. `/images/load` was capped at 512 MiB (`request body exceeds 536870912 bytes`), and classic archives counted their decoded layers against the same 512 MiB.

@@ -73,3 +73,55 @@ func nativeServiceDNSResolverFileRecovery() async throws {
         throw error
     }
 }
+
+/// Compose starts a dependent service right after its dependency's start returns. Docker's
+/// embedded DNS already answers for the dependency then, so an nginx proxy resolving its
+/// upstream at startup finds it; DockAir must publish the record before returning too.
+@Test(.enabled(if: ProcessInfo.processInfo.environment["DOCKAIR_TEST_RUNTIME"] != nil))
+func nativeServiceDNSAnswersOnceStartReturns() async throws {
+    let directory = try temporaryDirectory()
+    defer { try? FileManager.default.removeItem(atPath: directory) }
+    let runtime = try await NativeRuntime()
+    let store = try Store(directory: directory + "/state")
+    let server = try await GatewayServer.start(
+        gateway: Gateway(store: store, runtime: runtime), socket: directory + "/docker.sock")
+    var environment = ProcessInfo.processInfo.environment.filter { !$0.key.hasPrefix("DOCKER_") }
+    environment["DOCKER_HOST"] = "unix://" + server.socket
+    environment["DOCKER_CONFIG"] = directory + "/docker-config"
+    try privateDirectory(environment["DOCKER_CONFIG"]!)
+    let docker = ProcessRunner(binary: try executablePath("docker"), environment: environment)
+    let prefix = "dockair-dns-start-" + newID().prefix(8)
+    let network = String(prefix) + "-net"
+    func command(_ args: [String]) async throws -> String {
+        let result = try await docker.run(args, timeout: .seconds(60))
+        try #require(result.code == 0, "\(args): \(String(decoding: result.stdout + result.stderr, as: UTF8.self))")
+        return String(decoding: result.stdout, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+    do {
+        _ = try await command(["network", "create", network])
+        for attempt in 0..<4 {
+            let backend = "\(prefix)-backend-\(attempt)"
+            let client = "\(prefix)-client-\(attempt)"
+            _ = try await command([
+                "create", "--name", backend, "--network", network, "--network-alias", "api", "alpine:3.22",
+                "sleep", "300",
+            ])
+            _ = try await command([
+                "create", "--name", client, "--network", network, "alpine:3.22", "sh", "-c",
+                "getent hosts api >/dev/null && echo hit || echo miss",
+            ])
+            _ = try await command(["start", backend])
+            #expect(try await command(["start", "-a", client]) == "hit", "attempt \(attempt)")
+            _ = try await command(["rm", "-f", backend, client])
+        }
+        _ = try await command(["network", "rm", network])
+        await server.stop()
+    } catch {
+        for container in store.snapshot().containers.values {
+            _ = try? await docker.run(["rm", "-f", container.id])
+        }
+        _ = try? await docker.run(["network", "rm", network])
+        await server.stop()
+        throw error
+    }
+}

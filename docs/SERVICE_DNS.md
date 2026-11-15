@@ -18,7 +18,9 @@ For a verified multi-network container, CoreDNS [views](https://coredns.io/plugi
 
 These are discovery scopes, not access controls. DNS does not prevent IP spoofing, forwarding by a multi-network guest, direct IP connections or stale cached answers. View updates have the same convergence and offline limits as other records.
 
-Records update on the one-second reconciliation loop and CoreDNS's two-second configuration reload with one second of jitter. Changes normally converge within a few seconds; answers have a one-second TTL. Applications must tolerate this discovery delay and may apply their own DNS caching policies.
+A started container's own records are published before its start returns, as Docker's embedded DNS answers once a container starts: the start regenerates each of its networks' Corefiles (Apple may report the new attachment only after the process starts) and waits, up to five seconds, until every helper answers the container's name with its address. A dependent service started next, such as an nginx proxy resolving its upstream at startup, therefore finds it. This adds the wait for CoreDNS's next configuration reload (two seconds with one second of jitter) to each start on a service-DNS network: 0.4–2.1 s in native measurements. A timeout is logged and does not fail the start. `SIGUSR1` would reload sooner but races CoreDNS's own reload check and the Corefile's atomic replacement (`Restart failed: getting old listener file`), so it is not used.
+
+Other changes, such as stops, removals and alias changes, update on the one-second reconciliation loop and that reload, normally within a few seconds; answers have a one-second TTL. Applications may apply their own DNS caching policies.
 
 ## Recovery and resolver files
 

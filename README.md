@@ -283,7 +283,7 @@ docker compose -p dockair-dns -f examples/compose-dns/compose.yaml exec -T reade
 docker compose -p dockair-dns -f examples/compose-dns/compose.yaml down
 ```
 
-DockAir-created networks resolve container names, short IDs and aliases, including shared aliases. Each network used as a workload's primary DNS network starts one additional 256 MiB, one-vCPU CoreDNS helper VM; removing the network removes its helper. New records converge within a few seconds. Helpers survive gateway shutdown with their last published records and recover after restart. See [service DNS behavior and limits](docs/SERVICE_DNS.md) and the exact [Compose verification matrix](docs/COMPOSE.md).
+DockAir-created networks resolve container names, short IDs and aliases, including shared aliases. Each network used as a workload's primary DNS network starts one additional 256 MiB, one-vCPU CoreDNS helper VM; removing the network removes its helper. A started container's name resolves once its start returns; other changes converge within a few seconds. Helpers survive gateway shutdown with their last published records and recover after restart. See [service DNS behavior and limits](docs/SERVICE_DNS.md) and the exact [Compose verification matrix](docs/COMPOSE.md).
 
 For a complete build-and-edit workflow, the [Compose development example](examples/compose-development/README.md) builds a Python HTTP app, mounts its source from the host and connects to PostgreSQL by service name. Its verifier checks host edits, app recreation and database persistence across `down`/`up` with a Linux ext4 volume.
 

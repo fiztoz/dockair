@@ -164,6 +164,7 @@ extension Gateway {
         do { try store.update { $0.containers[record.id] = next } } catch { persistError = error }
         observe(next, process: process, console: console, runID: runID, started: started)
         if let persistError { throw APIError(500, "container started but state could not be saved: \(persistError)") }
+        if next.serviceDNSPath != nil { await publishServiceDNSRecords(next) }
     }
 }
 

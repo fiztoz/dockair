@@ -101,3 +101,20 @@ import Testing
     #expect(await gateway.handle(try Request(method: "DELETE", uri: "/networks/owned-network")).status == 409)
     #expect(try await runtime.container(name)["configuration"]["labels"]["io.dockair.id"].string == "foreign")
 }
+
+@Test func dnsAnswerAddressesReadsCompressedARecords() {
+    // One question for "api", then a CNAME (skipped) and two A answers using name pointers.
+    var reply: [UInt8] = [0x12, 0x34, 0x81, 0x80, 0, 1, 0, 3, 0, 0, 0, 0]
+    reply += [3] + Array("api".utf8) + [0, 0, 1, 0, 1]
+    reply += [0xc0, 0x0c, 0, 5, 0, 1, 0, 0, 0, 1, 0, 2, 0xc0, 0x0c]
+    reply += [0xc0, 0x0c, 0, 1, 0, 1, 0, 0, 0, 1, 0, 4, 192, 168, 65, 3]
+    reply += [0xc0, 0x0c, 0, 1, 0, 1, 0, 0, 0, 1, 0, 4, 10, 0, 0, 7]
+    var first = in_addr()
+    var second = in_addr()
+    inet_pton(AF_INET, "192.168.65.3", &first)
+    inet_pton(AF_INET, "10.0.0.7", &second)
+    #expect(dnsAnswerAddresses(reply) == [first.s_addr, second.s_addr])
+    // Truncated answers stop parsing instead of reading past the reply.
+    #expect(dnsAnswerAddresses(Array(reply.dropLast(3))) == [first.s_addr])
+    #expect(dnsAnswerAddresses([0, 1, 2]).isEmpty)
+}
