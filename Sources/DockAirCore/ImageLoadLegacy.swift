@@ -248,7 +248,7 @@ func convertLegacyImageArchive(
                 let output = workspace.directory + "/layer-\(layers.count).tar"
                 try FileManager.default.moveItem(atPath: contents + "/" + source, toPath: input)
                 do {
-                    try await stageRootfsLayer(input, to: output, limit: maxBuildBytes - layerBytes)
+                    try await stageRootfsLayer(input, to: output, limit: maxImageArchiveBytes - layerBytes)
                     try? FileManager.default.removeItem(atPath: input)
                     blob = try await Task.detached { try moveIntoBlobs(output, blobs: blobs) }.value
                 } catch let error as APIError {

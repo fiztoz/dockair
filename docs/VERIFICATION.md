@@ -1,5 +1,21 @@
 # Swift verification record
 
+## `docker load` uploads are spooled to disk (2026-11-15)
+
+**What was limited:** the HTTP handler buffered every request body in memory. `/images/load` was capped at 512 MiB (`request body exceeds 536870912 bytes`), and classic archives counted their decoded layers against the same 512 MiB.
+
+**Fix:**
+- For `POST /images/load`, `HTTPHandler` writes body chunks to a private `upload-<id>` file in the state directory, up to 32 GiB.
+- At the end of the request, it maps the file (`.alwaysMapped`) and unlinks it at once, so the mapping keeps the bytes until the request is done.
+- A failed request or a dropped connection removes the file.
+- The classic-archive layer budget uses the same 32 GiB. Other bodies keep their limits.
+
+**Test:** `imageLoadUploadsAreSpooledPastTheRequestBuffer` streams a 520 MiB body to `/images/load?bogus=1`. The handler answers `501 image load option bogus` rather than the request buffer's `413`. A second upload aborted halfway leaves no `upload-*` file. With `HTTP.swift` stashed, the first expectation fails.
+
+**Native, Apple Container 1.7.1:** `docker save` of the 738 MB `dockair-big:1` wrote 704 MB. After `docker rmi`, `docker load -i` printed `Loaded image: docker.io/library/dockair-big:1`, and the image ran with its 734,003,200-byte file. DockAir's peak `phys_footprint` during the load was **13.0 MiB**, and no spool file remained.
+
+**Final `make check`:** **166 Node tests**, **15 Bun tests** and `swift format lint --strict` passed, but the Swift suite failed `subprocessOutputArrivesBeforeProcessExit` on its 1-second deadline under parallel load. The rerun passed all **566 Swift tests**. That test is deflaked separately.
+
 ## Buildx image exports are spooled to disk (2026-11-15)
 
 **What failed in the Compose sweep:** the react-express-mysql and react-java-mysql frontend builds failed with `ResourceExhausted … BuildKit image archive exceeds 512 MiB`. The Docker-driver export was appended to one in-memory `Data`. `extractBuild` then copied each tar entry with `subdata` before writing it, so a large layer was held twice.

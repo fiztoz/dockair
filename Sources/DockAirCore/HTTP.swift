@@ -136,6 +136,9 @@ private final class HTTPHandler: ChannelInboundHandler, RemovableChannelHandler,
     let connections: HTTPConnections
     var head: HTTPRequestHead?
     var body = Data()
+    /// `docker load` bodies are written here instead of `body`: images can be gigabytes.
+    var spool: (path: String, file: FileHandle)?
+    var spooled = 0
     var task: Task<Void, Never>?
     var handling = false
     init(gateway: Gateway, connections: HTTPConnections) {
@@ -166,7 +169,30 @@ private final class HTTPHandler: ChannelInboundHandler, RemovableChannelHandler,
                 head?.method == .POST
                 && (head?.uri.split(separator: "?", maxSplits: 1).first?.hasSuffix("/images/create") == true)
                 && (head?.uri.contains("fromSrc=") == true)
-            let limit = isBuild || isArchive || isImageLoad || isImageImport ? maxBuildBytes : 1 << 20
+            if isImageLoad {
+                guard spooled <= maxImageArchiveBytes - buffer.readableBytes else {
+                    fail(context, APIError(413, "request body exceeds \(maxImageArchiveBytes) bytes"))
+                    return
+                }
+                do {
+                    if spool == nil {
+                        let path = gateway.store.directory + "/upload-" + newID()
+                        guard
+                            FileManager.default.createFile(
+                                atPath: path, contents: nil, attributes: [.posixPermissions: 0o600])
+                        else { throw APIError(500, "cannot stage the uploaded archive") }
+                        spool = (path, try FileHandle(forWritingTo: URL(fileURLWithPath: path)))
+                    }
+                    let count = buffer.readableBytes
+                    try buffer.withUnsafeReadableBytes { try spool?.file.write(contentsOf: $0) }
+                    buffer.moveReaderIndex(forwardBy: count)
+                    spooled += count
+                } catch {
+                    fail(context, runtimeError(error))
+                }
+                return
+            }
+            let limit = isBuild || isArchive || isImageImport ? maxBuildBytes : 1 << 20
             guard body.count <= limit - buffer.readableBytes else {
                 fail(context, APIError(413, "request body exceeds \(limit) bytes"))
                 return
@@ -182,6 +208,12 @@ private final class HTTPHandler: ChannelInboundHandler, RemovableChannelHandler,
                 let sessionMethods = head.headers["x-docker-expose-session-grpc-method"]
                 if !sessionMethods.isEmpty {
                     headers["x-docker-expose-session-grpc-method"] = sessionMethods.joined(separator: ",")
+                }
+                if let spool {
+                    // Mapped, then unlinked: the mapping keeps the bytes until the request is done.
+                    try spool.file.close()
+                    body = try Data(contentsOf: URL(fileURLWithPath: spool.path), options: .alwaysMapped)
+                    discardSpool()
                 }
                 let request = try Request(method: head.method.rawValue, uri: head.uri, headers: headers, body: body)
                 body = Data()
@@ -257,9 +289,16 @@ private final class HTTPHandler: ChannelInboundHandler, RemovableChannelHandler,
             } catch { fail(context, runtimeError(error)) }
         }
     }
+    func discardSpool() {
+        guard let spool else { return }
+        try? spool.file.close()
+        unlink(spool.path)
+        self.spool = nil
+    }
     func fail(_ context: ChannelHandlerContext, _ error: APIError) {
         handling = true
         body = Data()
+        discardSpool()
         let data = (try? JSON.object(["message": .string(error.message)]).data()) ?? Data()
         var buffer = context.channel.allocator.buffer(capacity: data.count)
         buffer.writeBytes(data)
@@ -273,6 +312,7 @@ private final class HTTPHandler: ChannelInboundHandler, RemovableChannelHandler,
     }
     func channelInactive(context: ChannelHandlerContext) {
         task?.cancel()
+        discardSpool()
         context.fireChannelInactive()
     }
     func errorCaught(context: ChannelHandlerContext, error: any Error) {
