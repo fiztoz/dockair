@@ -1,6 +1,6 @@
 # Testcontainers on DockAir
 
-DockAir 0.17 supports a verified Node.js Testcontainers slice using automatic or explicit host ports, pre-start file injection, explicit cleanup and Ryuk **0.14.0**, plus PostgreSQL and Redis modules with their default data paths on anonymous ext4 volumes. The pinned client and modules are **12.1.0**. This does not certify arbitrary module configurations or other language clients. A separate [Dev Containers matrix](DEVCONTAINERS.md) covers an image-based CLI workflow.
+DockAir 0.17 supports a verified Node.js Testcontainers slice using automatic or explicit host ports, pre-start file injection, explicit cleanup and Ryuk **0.14.0**, plus PostgreSQL and Redis modules with their default data paths on anonymous ext4 volumes. The pinned client and modules are **12.1.0**. A [Go slice](#testcontainers-go) covers testcontainers-go **0.45.0** with Ryuk enabled. This does not certify arbitrary module configurations or other language clients. A separate [Dev Containers matrix](DEVCONTAINERS.md) covers an image-based CLI workflow.
 
 ## Verified workflow
 
@@ -24,6 +24,34 @@ The test harness retains native cleanup responsibility if the client fails befor
 A separate [Node scenario](../examples/testcontainers/verify-ryuk.mjs) leaves its resources behind and exits normally or kills itself with SIGKILL. The native harness verifies that Ryuk removes two session-labeled containers, a volume mounted by one of them and an unused labeled network, while preserving unrelated container, volume and network controls. DockAir then removes the exited Ryuk container. The test uses a two-second reconnection timeout for speed; Ryuk's pinned default is ten seconds. The primary service matrix above retains its explicit-cleanup control with Ryuk disabled.
 
 Ryuk's selected Docker socket is forwarded into its guest at `/var/run/docker.sock` by Apple Container. No privileged mode is needed. Its TCP control port uses the same automatic-port allocation as workloads. The [pinned reaper](https://github.com/testcontainers/moby-ryuk/tree/0.14.0) chooses resources by label and retries failed removals. Keep DockAir running during cleanup: a long gateway outage can exhaust those retries and leave resources. Docker socket access grants the helper the selected gateway's API authority, including shared image operations.
+
+## testcontainers-go
+
+The [Go example](../examples/testcontainers-go) runs testcontainers-go **0.45.0** with its default Ryuk 0.14.0 reaper, against the gateway selected by `DOCKER_HOST`. No `TESTCONTAINERS_*` setting is needed.
+
+| Test | Image | Verified operations |
+| --- | --- | --- |
+| `TestGenericNginx` | `nginx:1.27-alpine` | Port, HTTP-body and log wait strategies together; environment and labels; a file added before start; host HTTP on the mapped port; exec output and exit code 3; copying a file in and back out after start; copying a directory in; logs and a log consumer; stop and start with the port read again |
+| `TestNetworkAliases` | `nginx:1.27-alpine`, `alpine:3.22` | `network.New` with its session labels; a second container reaches the first by network alias |
+| `TestDockerfileBuild` | `alpine:3.22` | `FromDockerfile` with a build argument |
+| `TestReuse` | `alpine:3.22` | `Reuse: true` returns the same container ID |
+| `TestPostgresModule` | `postgres:17-alpine` | Custom database and user, `psql` through exec, snapshot and restore, host connection |
+| `TestRedisModule` | `redis:7.4-alpine` | Host `PING` through the connection string |
+| `TestMySQLModule` | `mysql:8.4` | Custom database and user, host connection, query through exec |
+| `TestMongoModule` | `mongo:7` | Host connection through the connection string, `ping` through `mongosh` |
+| `TestKafkaModule` | `confluentinc/confluent-local:7.5.0` | Starter script copied into the started container, topic creation, and a host producer and consumer through the mapped advertised listener |
+
+Five gateway fixes came out of this client. The reaper is named `reaper_` plus a 64-character session ID, which is longer than Apple's container IDs. A port wait execs `/bin/sh` in Ryuk, which has no shell, and needs Moby's exit code 126 to skip that check. Network labels such as `org.testcontainers.sessionId` have uppercase keys, which Apple rejects. Reuse looks containers up with `name=^NAME$`. And the Kafka image has no `tar`, so uploads fall back to one exec per entry. See [VERIFICATION.md](VERIFICATION.md).
+
+Repeat it with:
+
+```sh
+container system start
+DOCKAIR_TEST_RUNTIME="$(command -v container)" DOCKAIR_TEST_TESTCONTAINERS=1 \
+  make test FILTER=nativeTestcontainersGo
+```
+
+Go 1.26 or later must be on `PATH`, and the first run downloads the pinned modules and about 2.5 GB of images. The Swift test starts a private gateway, runs `go test ./...` in the example with `-mod=readonly`, and then waits for Ryuk to remove every container and network the session created, itself included. To use your own gateway instead, run `go test ./...` in the example directory after `eval "$(./bin/dockair env)"`.
 
 ## Database module recipes
 

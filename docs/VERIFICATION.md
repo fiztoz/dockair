@@ -1,5 +1,13 @@
 # Swift verification record
 
+## testcontainers-go 0.45.0 with Ryuk (2026-11-16)
+
+**Scope:** `examples/testcontainers-go` has nine tests: a generic nginx flow, network aliases, a Dockerfile build, reuse, and the PostgreSQL, Redis, MySQL, MongoDB and Kafka modules. All run with the default Ryuk 0.14.0 reaper and no `TESTCONTAINERS_*` settings. The table in [TESTCONTAINERS.md](TESTCONTAINERS.md#testcontainers-go) lists what each checks.
+
+**Fixes it needed**, each verified in its own entry below: container names over 63 characters, exit code 126 for an exec that cannot start, network labels with uppercase keys, name filters without the slash, and uploads into images without `tar`.
+
+**Native, Apple Container 1.7.1:** `nativeTestcontainersGo` passed in 108 s on a private gateway. Ryuk then removed every container and network the session had created, itself included; Apple listed only the builder afterwards. Earlier runs against a scratch gateway gave the same results test by test.
+
 ## Uploads into running containers without tar (2026-11-16)
 
 **What failed:** testcontainers-go's Kafka module (`confluentinc/confluent-local:7.5.0`) copies its starter script into the started container. The copy returned `501 archive transfer requires /bin/sh and GNU/BusyBox stat, find and tar`. The image is RHEL 8 UBI with `sh` and GNU `stat`, but no `find` or `tar`. `ubi9/ubi-minimal:9.6` (38 MB) has the same gap. `docker cp` into it printed `No such directory`, because the stat step demanded `tar` too.
