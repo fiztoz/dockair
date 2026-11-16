@@ -1,5 +1,17 @@
 # Swift verification record
 
+## Name filters match without the slash (2026-11-16)
+
+**What failed:** testcontainers-go's `Reuse: true` created a second container under the same name and got `409 container name is already in use`. It looks the existing one up with the filter `name=^NAME$`, and DockAir matched only `/NAME`.
+
+**Moby v26.1.0:** `filterByNameIDMatches` matches each name with and without its slash prefix (`daemon/list.go` line 200).
+
+**Fix:** the container list matches name filters against both forms.
+
+**Tests:** `anchoredNameFilterDockerClient` (Docker CLI: `^tc-reuse$`, `^/tc-reuse$` and `reuse$` each list only `tc-reuse`, not `tc-reuse-other`). With only `/NAME` matched, it fails.
+
+**Native, Apple Container 1.7.1:** testcontainers-go's reuse test gets the same container ID back.
+
 ## Network labels with uppercase keys (2026-11-16)
 
 **What failed:** testcontainers-go's `network.New` returned `LabelError(code: invalid_label_key_content, key: org.testcontainers.sessionId)`.

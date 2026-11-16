@@ -47,11 +47,14 @@ extension Gateway {
                             || $0 == native?["configuration"]["image"]["descriptor"]["digest"].string
                     })
             else { return nil }
-            let name = "/" + record.name
+            // Moby matches the name with and without its slash (daemon/list.go), so an
+            // anchored `^name$` filter, as testcontainers-go sends for reuse, matches.
             guard
                 patterns.isEmpty
-                    || patterns.contains(where: {
-                        $0.firstMatch(in: name, range: NSRange(name.startIndex..., in: name)) != nil
+                    || patterns.contains(where: { pattern in
+                        ["/" + record.name, record.name].contains {
+                            pattern.firstMatch(in: $0, range: NSRange($0.startIndex..., in: $0)) != nil
+                        }
                     })
             else { return nil }
             return containerSummary(record, native, networks: snapshot.networks, health: healthStates[record.id]?.json)
