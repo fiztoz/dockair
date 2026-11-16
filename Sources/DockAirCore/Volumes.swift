@@ -251,6 +251,13 @@ extension Store {
 
 let bindVolumeDiskName = ".dockair-volume.ext4"
 
+/// Paths where an image keeps data whose owner it sets: its `VOLUME`s, and PostgreSQL's
+/// `PGDATA` for images such as `supabase/postgres` that declare no `VOLUME`.
+func imageDataPaths(_ imageConfig: JSON) -> [String] {
+    let pgdata = imageConfig["Env"].strings.first { $0.hasPrefix("PGDATA=") }.map { String($0.dropFirst(7)) }
+    return Array(imageConfig["Volumes"].object.keys) + (pgdata.map { $0.hasPrefix("/") ? [$0] : [] } ?? [])
+}
+
 /// The disk backing a database bind mount: formatted when the folder is empty (Finder's
 /// `.DS_Store` aside), reused when it holds only that disk, and nil when it holds anything else,
 /// so existing files are never hidden behind a disk. `new` is true when the disk was just formatted.

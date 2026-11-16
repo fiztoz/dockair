@@ -241,3 +241,55 @@ func nativeBindDiskIsWritableByTheImageUser() async throws {
         throw error
     }
 }
+
+/// `supabase/postgres` declares no VOLUME but sets `PGDATA=/var/lib/postgresql/data`.
+@Test func pgdataCountsAsAnImageDataPath() {
+    #expect(
+        imageDataPaths(["Env": ["PATH=/bin", "PGDATA=/var/lib/postgresql/data"]]) == ["/var/lib/postgresql/data"])
+    #expect(Set(imageDataPaths(["Volumes": ["/data": [:]], "Env": ["PGDATA=/srv/pg"]])) == ["/data", "/srv/pg"])
+    #expect(imageDataPaths(["Env": ["PGDATA=relative"]]).isEmpty)
+    #expect(imageDataPaths([:]).isEmpty)
+}
+
+@Test(.enabled(if: (try? executablePath("docker")) != nil))
+func pgdataBindMountDockerClient() async throws {
+    let directory = URL(fileURLWithPath: try temporaryDirectory()).resolvingSymlinksInPath().path
+    defer { try? FileManager.default.removeItem(atPath: directory) }
+    let runtime = FixtureRuntime()
+    await runtime.addImage([
+        "configuration": [
+            "name": "docker.io/library/supabaseish:1", "creationDate": "2026-09-08T00:00:00Z",
+            "descriptor": ["digest": .string("sha256:" + String(repeating: "6", count: 64))],
+        ],
+        "variants": [
+            [
+                "platform": ["os": "linux", "architecture": "arm64"], "size": 10,
+                "config": [
+                    "config": ["Env": ["PGDATA=/var/lib/postgresql/data"], "Cmd": ["postgres"]],
+                    "rootfs": ["type": "layers"],
+                ],
+            ]
+        ],
+    ])
+    let store = try Store(directory: directory + "/state")
+    let server = try await GatewayServer.start(
+        gateway: Gateway(store: store, runtime: runtime), socket: directory + "/docker.sock")
+    var environment = ProcessInfo.processInfo.environment.filter { !$0.key.hasPrefix("DOCKER_") }
+    environment["DOCKER_CONFIG"] = directory + "/docker-config"
+    environment["DOCKER_HOST"] = "unix://" + server.socket
+    try privateDirectory(environment["DOCKER_CONFIG"]!)
+    let docker = ProcessRunner(binary: try executablePath("docker"), environment: environment)
+    do {
+        let folder = directory + "/data"
+        let created = try await docker.run([
+            "create", "-v", folder + ":/var/lib/postgresql/data:Z", "docker.io/library/supabaseish:1",
+        ])
+        #expect(created.code == 0, "\(String(decoding: created.stderr, as: UTF8.self))")
+        #expect(store.snapshot().containers.values.first?.mounts.first?.filesystem == "ext4")
+        #expect(FileManager.default.fileExists(atPath: folder + "/" + bindVolumeDiskName))
+        await server.stop()
+    } catch {
+        await server.stop()
+        throw error
+    }
+}

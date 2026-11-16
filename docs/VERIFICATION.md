@@ -1,5 +1,16 @@
 # Swift verification record
 
+## The image's PGDATA counts as a database path (2026-11-16)
+
+**What failed:** Supabase's database (`supabase/postgres:17.6.1.136`, `./volumes/db/data:/var/lib/postgresql/data:Z`) still restarted after `8214938`, and its folder stayed empty. The image declares no `VOLUME`, but its environment sets `PGDATA=/var/lib/postgresql/data`.
+
+**Fix:** `imageDataPaths` adds an absolute `PGDATA` from the image's environment to its `VOLUME` paths. The ext4 rules for new bind folders and unconfigured named volumes both use it; nothing else does.
+
+**Tests:**
+- `pgdataCountsAsAnImageDataPath`.
+- `pgdataBindMountDockerClient` (Docker CLI: a fixture image with only `PGDATA` gets an ext4 disk in a new `:Z` bind folder).
+- Passing only the `VOLUME` paths again fails the CLI test.
+
 ## New database bind disks take the image directory's owner (2026-11-16)
 
 **What failed:** with `8214938`, Mattermost's Postgres 18 started on its bind-mounted folder, but the app exited with `failed to load configuration: could not create config file: open /mattermost/config/config.json: permission denied`. The image declares `/mattermost/config` (and its other app folders) as `VOLUME`s owned by `mattermost` (uid 2000) and runs as that user. The empty bind folder therefore became an ext4 disk whose root is `root:root 0755`. A plain VirtioFS share would have let any user write there.

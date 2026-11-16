@@ -19,7 +19,7 @@ Docker Desktop, OrbStack, Colima and similar engines run every container in one 
 
 Many official compose files keep database data in a project folder, for example Immich's `./postgres:/var/lib/postgresql/data`, Supabase's `./volumes/db/data` and Mattermost's `./volumes/db/var/lib/postgresql/data`. A bind mount is a VirtioFS share of that folder, which cannot keep Linux owners, so PostgreSQL refuses to start in it.
 
-When a bind mount's target is at, under or above a path the image declares as `VOLUME`, and its source folder is new (created by DockAir), empty (apart from Finder's `.DS_Store`) or holds only DockAir's disk, DockAir stores a sparse 64 GiB ext4 disk at `<folder>/.dockair-volume.ext4` and mounts that instead:
+When a bind mount's target is at, under or above a path the image declares as `VOLUME`, or its `PGDATA` (Supabase's `supabase/postgres` declares no `VOLUME` but sets `PGDATA=/var/lib/postgresql/data`), and its source folder is new (created by DockAir), empty (apart from Finder's `.DS_Store`) or holds only DockAir's disk, DockAir stores a sparse 64 GiB ext4 disk at `<folder>/.dockair-volume.ext4` and mounts that instead:
 - The database works and its data stays in the folder you chose, but as one disk file rather than loose files.
 - A new disk's top directory takes the owner and mode of the image's directory at that path, as copy-up gives a named volume, but no image content, because Docker never copies content into a bind mount. A non-root process can then write where it could on a plain share; Mattermost writes its config into such a folder.
 - The disk is reused on later runs and survives `docker compose down -v`, as a bind mount's files would.
