@@ -1,5 +1,25 @@
 # Swift verification record
 
+## `--ulimit` and Compose `ulimits` (2026-11-16)
+
+**What failed:** in the real-world Compose sweep, Plausible Community Edition (`community-edition` at ec6c4da) stopped at `DockAir 0.21.0 does not support option Ulimits`. Its ClickHouse service sets `ulimits: nofile: 262144`.
+
+**Moby v26.1.0:** `HostConfig.Ulimits` is a list of `{"Name", "Soft", "Hard"}`, with -1 for unlimited, applied as process rlimits.
+
+**Apple 1.7.1:** `Flags.Process.ulimits` takes `<type>=<soft>[:<hard>]` strings, `unlimited` included. `Parser.rlimits` knows `core`, `cpu`, `data`, `fsize`, `locks`, `memlock`, `msgqueue`, `nice`, `nofile`, `nproc`, `rss`, `rtprio`, `rttime`, `sigpending` and `stack`. It does not know Docker's `as`.
+
+**Fix:** `nativeUlimits` validates each entry and passes `<name>=<soft>:<hard>` to Apple:
+- -1 becomes `unlimited`.
+- `as` returns `501`.
+- An empty name, a value below -1, soft above hard and duplicate names return `400`.
+
+**Tests:**
+- `ulimitsBecomeAppleRlimitFlags`.
+- `ulimitDockerClient` (Docker CLI `--ulimit nofile=1024:2048 --ulimit nproc=-1`). The CLI itself rejects `as` before any request.
+- Passing no ulimits to Apple fails the CLI and native tests; dropping `Ulimits` from the accepted fields fails the CLI test.
+
+**Native, Apple Container 1.7.1:** `nativeUlimits` ran `docker run --ulimit nofile=4096:8192 alpine sh -c 'ulimit -Sn; ulimit -Hn'` and printed `4096` and `8192`.
+
 ## Copy-up keeps extended attributes on ext4 volumes (2026-11-16)
 
 **Gap:** copy-up (`597c502`) skipped extended attributes, so a file capability such as `ping`'s `cap_net_raw+ep`, `user.*` attributes and ACLs were lost in a new volume. Moby's `copyExistingContents` uses continuity's `fs.CopyDir`, which copies them.

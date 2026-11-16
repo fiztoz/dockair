@@ -207,7 +207,7 @@ public struct NativeRuntime: ContainerRuntime {
         if let explicitCommand, explicitCommand.isEmpty { throw invalid("no command specified") }
         let process = Flags.Process(
             cwd: q["WorkingDir"].optionalString, env: q["Env"].strings, envFile: [],
-            gid: nil, interactive: q["OpenStdin"].bool, tty: q["Tty"].bool, uid: nil, ulimits: [],
+            gid: nil, interactive: q["OpenStdin"].bool, tty: q["Tty"].bool, uid: nil, ulimits: try nativeUlimits(h),
             user: q["User"].optionalString)
         let capabilities = nativeCapabilities(h)
         var management = Flags.Management(
