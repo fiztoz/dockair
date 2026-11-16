@@ -1,5 +1,23 @@
 # Swift verification record
 
+## 15-minute IDE API soak on Apple Container 1.7.1 (2026-11-16)
+
+**Why:** the soak had last passed with the 0.42.0 patched guest (DockAir 0.19, Apple Container 1.3.1), and was never re-run on the stock 1.6.0 or 1.7.1 guests.
+
+**Run:**
+- `DOCKAIR_IDE_MEMORY=512m DOCKAIR_IDE_TIMER_CONTROL=1 DOCKAIR_IDE_API_PROBE=1 node examples/devcontainers/verify-ide.mjs prepare`, then `verify-ide-api.mjs run` on that session.
+- `bin/dockair` was built from 04a0daf, on the stock 1.7.1 guest with no `DOCKAIR_INIT_IMAGE`.
+- The run shared the host with Swift release builds and testcontainers-go workloads on a separate gateway, so it was not an idle-host measurement.
+
+**Result:** `devcontainers-ide-api-ok`.
+- One client run (`5e726487…`), from activation at 23:36:43Z to completion at 23:52:00Z (916,639 ms).
+- 37 documents and 37 files saved clean and read back.
+- Two scheduled gateway outages, at save rounds 26 and 27, each recovered: inspection in 8,132 ms, a single exec write, a prompt missing-container error, and an unchanged native start time.
+- Maximum operation time 8,210 ms (the save that waited across an outage), with 4 slow-operation warnings.
+- The guest kept its native start time (23:36:26Z) throughout, at 512 MiB.
+
+The runner removed its containers, named volumes, image tags and private gateway, and kept its profile and logs in `/private/tmp/dockair-ide-gdM6qu`. This is the automated API check; the manual five-stage editor check was not repeated.
+
 ## testcontainers-go 0.45.0 with Ryuk (2026-11-16)
 
 **Scope:** `examples/testcontainers-go` has nine tests: a generic nginx flow, network aliases, a Dockerfile build, reuse, and the PostgreSQL, Redis, MySQL, MongoDB and Kafka modules. All run with the default Ryuk 0.14.0 reaper and no `TESTCONTAINERS_*` settings. The table in [TESTCONTAINERS.md](TESTCONTAINERS.md#testcontainers-go) lists what each checks.
