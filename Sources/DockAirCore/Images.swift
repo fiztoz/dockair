@@ -207,6 +207,7 @@ extension Gateway {
         if request.method == "GET", action == "json" {
             return try await inspectImage(request, name: tail)
         }
+        if request.method == "DELETE", action.isEmpty { return try await removeImage(request, name: tail) }
         let ref = try await imageReference(tail)
         switch request.method + " " + action {
         case "POST tag":
@@ -216,20 +217,6 @@ extension Gateway {
             try await runtime.tag(ref, target: target)
             emit("image", "tag", target)
             return Response(201)
-        case "DELETE ":
-            // Match Docker's in-use protection even though the native image API deletes by reference.
-            let image = try await runtime.image(ref)
-            let digest = image["configuration"]["descriptor"]["digest"].string
-            if !request.flag("force"),
-                try await runtime.containers().contains(where: {
-                    $0["configuration"]["image"]["descriptor"]["digest"].string == digest
-                })
-            {
-                throw conflict("image is in use by a container; use --force to remove its reference")
-            }
-            try await runtime.deleteImage(ref)
-            emit("image", "delete", ref)
-            return try Response(json: [["Untagged": .string(ref)]])
         case "POST push":
             try checkRegistryAuth(request)
             let tag = request.value("tag")

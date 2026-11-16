@@ -1,5 +1,33 @@
 # Swift verification record
 
+## Image delete follows Moby's reference rules (2026-11-16)
+
+**What failed:**
+- `DELETE /images/<ID>` resolved the ID to one store reference and untagged only that one. An image with several names kept the rest and stayed on disk.
+- The response was a single `Untagged` with the caller's string and never `Deleted`.
+- Any container using the image blocked deletion unless forced, however the image was named.
+
+**Moby v26.1.0** (`daemon/images/image_delete.go`):
+- **By name:** a lone name in use returns `409 conflict: unable to remove repository reference "<name>" (must force) - container <id> is using its referenced image <id>`. Otherwise the name is untagged. A repository's last tag also takes that repository's digest references. If names remain, that's the end. With the last name gone, the image is deleted unless a container still uses it: a running one always keeps it, a stopped one keeps it unless forced.
+- **By ID:** a running container returns `409 ... (cannot be forced) - image is being used by running container <id>`. Without force, names spanning repositories (`isSingleReference`) return `... (must be forced) - image is referenced in multiple repositories`, and a stopped container returns `... being used by stopped container <id>`. Otherwise every name is untagged and the image deleted.
+- Records are `Untagged: <FamiliarString>`, then `Deleted: <ID>`.
+
+**Fix:** `removeImage` implements those rules over Apple's store groups:
+- Names are untagged with `untagImage`, as prune does, without garbage collection; content is still reclaimed by prune, as before.
+- DockAir's internal names for untagged imports and commits (bare `sha256:` names and `dockair.invalid/committed@…`) are untagged silently. Digest references are reported as names, as in Moby.
+- With the last name gone and a container still using the image, Moby keeps it dangling. Apple drops it from the store; the response matches Moby's (no `Deleted`).
+
+**Tests:**
+- `imageDeleteFollowsMobyReferenceAndIDRules`: two tags of one repository, a tag plus its digest reference, stopped and running users by name and by ID, an untagged import, and a missing name.
+- `singleReferenceMatchesMoby`.
+- `imageDeleteDockerClient` (Docker CLI: `docker rmi <ID>` is refused with Moby's message; `docker rmi -f <ID>` prints `Untagged: app:1`, `Untagged: app:2`, `Deleted: sha256:…`).
+- With the multiple-repositories check removed, both delete tests fail.
+
+**Native, Apple Container 1.7.1:** on a throwaway imported image with two tags:
+- `docker rmi <ID>` printed `conflict: unable to delete b0fcc0621eb9 (must be forced) - image is referenced in multiple repositories`.
+- `docker rmi <name>` untagged only that name.
+- `docker rmi -f <ID>` untagged both names and reported `Deleted`, leaving no reference.
+
 ## Testcontainers for Java 2.0.5 (2026-11-16)
 
 **Scope:** `examples/testcontainers-java` has 11 JUnit tests: a generic nginx flow, network aliases, a Dockerfile build, reuse, PostgreSQL (direct and through a `jdbc:tc:` URL), MySQL, MongoDB, Redis, `KafkaContainer` and `ConfluentKafkaContainer`. Testcontainers runs with its defaults, including privileged Ryuk, and only reuse enabled. The table in [TESTCONTAINERS.md](TESTCONTAINERS.md#testcontainers-for-java) lists what each checks.
