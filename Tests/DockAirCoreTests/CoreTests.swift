@@ -50,8 +50,9 @@ func ensureNativeImage(_ runtime: NativeRuntime, _ reference: String, platform: 
     config = ["Image": "alpine:3.22", "NetworkingConfig": ["EndpointsConfig": ["bridge": ["Aliases": ["web"]]]]]
     try validateCreate(config)
     #expect(throws: (any Error).self) { try resolveContainerNetwork(&config, networks: [:]) }
+    // A bare name unsets the variable, as in Moby; it is never filled in from the host.
     config = ["Image": "alpine:3.22", "Env": ["HOST_SECRET"]]
-    #expect(throws: (any Error).self) { try validateCreate(config) }
+    try validateCreate(config)
 }
 
 @Test func dockerCommandDefaultsAndEntrypointReset() throws {

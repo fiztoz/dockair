@@ -119,11 +119,18 @@ func mergeImageConfig(_ config: inout JSON, image: JSON) {
     if config["User"].isEmpty, !image["User"].isEmpty { config["User"] = image["User"] }
     if !image["Env"].isEmpty {
         var env: [String: String] = [:]
+        var unset: [String] = []
         for entry in image["Env"].strings + config["Env"].strings {
             let parts = entry.split(separator: "=", maxSplits: 1, omittingEmptySubsequences: false)
-            if parts.count == 2 { env[String(parts[0])] = String(parts[1]) }
+            if parts.count == 2 {
+                env[String(parts[0])] = String(parts[1])
+            } else {
+                // Moby's `merge` keeps the bare name and skips the image's value for it.
+                env[entry] = nil
+                if !unset.contains(entry) { unset.append(entry) }
+            }
         }
-        config["Env"] = .strings(env.sorted { $0.key < $1.key }.map { "\($0.key)=\($0.value)" })
+        config["Env"] = .strings(env.sorted { $0.key < $1.key }.map { "\($0.key)=\($0.value)" } + unset)
     }
     if !image["Labels"].isEmpty {
         var labels = image["Labels"].stringMap
@@ -154,9 +161,11 @@ func validateEnvironment(_ environment: [String], workingDirectory: String) thro
     if !workingDirectory.isEmpty && (!workingDirectory.hasPrefix("/") || workingDirectory.contains("\0")) {
         throw invalid("working directory must be absolute")
     }
+    // A bare NAME unsets that variable, as in Moby's `ReplaceOrAppendEnvValues` (Compose sends one
+    // for a listed variable that is not set). It never reaches Apple, which would read the host's.
     for entry in environment {
-        guard entry.contains("="), !entry.hasPrefix("="), !entry.contains("\0") else {
-            throw invalid("environment entries must use NAME=value; host environment inheritance is not supported")
+        guard !entry.isEmpty, !entry.hasPrefix("="), !entry.contains("\0") else {
+            throw invalid("environment entries must be NAME=value or NAME")
         }
     }
 }

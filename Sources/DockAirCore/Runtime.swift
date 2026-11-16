@@ -206,7 +206,7 @@ public struct NativeRuntime: ContainerRuntime {
             : (q["Entrypoint"].strings == [""] ? [] : q["Entrypoint"].strings) + q["Cmd"].strings
         if let explicitCommand, explicitCommand.isEmpty { throw invalid("no command specified") }
         let process = Flags.Process(
-            cwd: q["WorkingDir"].optionalString, env: q["Env"].strings, envFile: [],
+            cwd: q["WorkingDir"].optionalString, env: q["Env"].strings.filter { $0.contains("=") }, envFile: [],
             gid: nil, interactive: q["OpenStdin"].bool, tty: q["Tty"].bool, uid: nil, ulimits: try nativeUlimits(h),
             user: q["User"].optionalString)
         let capabilities = nativeCapabilities(h)
@@ -314,7 +314,7 @@ public struct NativeRuntime: ContainerRuntime {
         for item in request["Env"].strings {
             let key = item.split(separator: "=", maxSplits: 1).first!
             env.removeAll { $0.hasPrefix(key + "=") }
-            env.append(item)
+            if item.contains("=") { env.append(item) }
         }
         let cmd = request["Cmd"].strings
         let configuration = ProcessConfiguration(

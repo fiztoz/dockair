@@ -1,5 +1,27 @@
 # Swift verification record
 
+## Bare environment names unset the variable (2026-11-16)
+
+**What failed:** after `ulimits`, Plausible stopped at `environment entries must use NAME=value; host environment inheritance is not supported`. Its compose file lists about two dozen optional variables as `- TOTP_VAULT_KEY` and so on, and Compose sends an unset one as a bare `NAME`.
+
+**Moby v26.1.0:**
+- `merge` keeps the bare name in `Config.Env` and skips the image's value for it.
+- At start, `container.ReplaceOrAppendEnvValues` (`container/env.go`) treats a value without `=` as "removed/unset", for the process and for exec environments.
+
+**Why DockAir refused it:** Apple's flag parser fills in a bare name from the calling process's environment. The gateway must never pass its own environment into a container.
+
+**Fix:**
+- Bare names are accepted.
+- `mergeImageConfig` drops the image's value and keeps the bare name, so inspect matches Moby.
+- The native create receives only `NAME=value` entries, and an exec's bare name removes the variable without appending anything.
+- Empty entries, a leading `=` and NUL still return `400`.
+
+**Tests:**
+- `bareEnvironmentNamesUnsetLikeMoby`: image `A=1 B=2` plus `B C=3` gives `A=1 C=3 B`.
+- `bareEnvironmentDockerClient` (Docker CLI `-e NAME` for an unset NAME).
+- `nativeBareEnvironmentIsUnset` sets `DOCKAIR_HOST_SECRET=leaked` in the gateway process. A container started with `-e DOCKAIR_HOST_SECRET -e KEPT=yes` prints `unset yes`, and `docker exec -e KEPT -e DOCKAIR_HOST_SECRET` prints `unset unset`.
+- The old validation fails the CLI test. Passing bare names to Apple fails the native test, whose container then never printed.
+
 ## `-v` SELinux relabel modes `z` and `Z` (2026-11-16)
 
 **What failed:** Supabase's self-hosted stack (`supabase/docker` at e709326) stopped at `does not support mount option rw,Z`. It mounts its database scripts with `:Z`. DockAir accepted only a single `ro` or `rw`.
