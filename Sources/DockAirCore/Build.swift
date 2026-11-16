@@ -95,6 +95,19 @@ extension Gateway {
                     let image = try await runtime.image(tag)
                     let digest = image["configuration"]["descriptor"]["digest"]
                     try await output.json(["aux": ["ID": digest]])
+                    // Moby's classic builder ends with these lines (api/server/backend/build
+                    // backend.go and tag.go; build_routes.go for -q), and docker-java takes the
+                    // image ID from them rather than from aux.
+                    if quiet {
+                        try await output.json(["stream": .string(digest.string + "\n")])
+                    } else {
+                        let short = digest.string.split(separator: ":").last.map { String($0.prefix(12)) } ?? ""
+                        try await output.json(["stream": .string("Successfully built \(short)\n")])
+                        for tag in tags {
+                            let name = familiarImageName((try? canonicalImageReference(tag)) ?? tag)
+                            try await output.json(["stream": .string("Successfully tagged \(name)\n")])
+                        }
+                    }
                     await self.emit("image", "build", digest.string)
                 }
             } catch {

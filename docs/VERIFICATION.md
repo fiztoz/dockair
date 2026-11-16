@@ -1,5 +1,23 @@
 # Swift verification record
 
+## Classic build final lines (2026-11-16)
+
+**What failed:** Testcontainers for Java's `ImageFromDockerfile` reported `Could not build image`. The build succeeded and DockAir sent the `aux` image ID, but docker-java 3.7.1's `BuildResponseItem.isBuildSuccessIndicated` reads only `stream` lines: one containing `Successfully built`, or one starting with `sha256:`.
+
+**Moby v26.1.0:**
+- The classic builder emits the aux ID.
+- `api/server/backend/build/backend.go` then prints `Successfully built <stringid.TruncateID>`, and `tag.go` prints `Successfully tagged <FamiliarString>` for each tag, with `:latest` added.
+- With `q=1`, `build_routes.go` prints only the image ID.
+
+**Fix:** after the aux ID, a tagged build prints those lines. A quiet build prints `<digest>\n` as its only stream line; progress stays withheld.
+
+**Tests:**
+- `classicBuildFinalStatusDockerClient` (Docker CLI with `DOCKER_BUILDKIT=0`: `-t localhost/testcontainers/proof -t proof:v1` gives a 12-hex `Successfully built` and both tagged lines, and `-q` prints the matching full ID).
+- `quietClassicBuildsNeverPassQuietToApple` now expects exactly that one stream line.
+- With the `Successfully built` line removed, the CLI test fails.
+
+**Native, Apple Container 1.7.1:** Testcontainers for Java's Dockerfile build test passes.
+
 ## Docker Engine version in `/info` and `/version` (2026-11-16)
 
 **What failed:** every Testcontainers for Java 2.0.5 test failed with `Docker server version should be at least 1.6.0`. `DockerClientFactory` compares `/info` ServerVersion, and DockAir reported its own `0.21.0`.

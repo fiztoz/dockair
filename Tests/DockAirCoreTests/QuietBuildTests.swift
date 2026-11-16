@@ -46,11 +46,16 @@ func quietClassicBuildsNeverPassQuietToApple(code: Int32) async throws {
         #expect(!arguments.contains("--quiet"))
         #expect(!arguments.contains("-q"))
         #expect(arguments.contains("quiet:1"))
-        // Progress is withheld; a failure still reports the build log tail.
-        #expect(!body.contains("\"stream\""))
+        // Progress is withheld; a failure still reports the build log tail. Success ends,
+        // as in Moby, with the image ID as the only stream line.
         if code == 0 {
+            #expect(!body.contains("building with apple"))
             #expect(body.contains("\"aux\""))
+            let streams = body.split(separator: "\n").map { try? JSON.decode(Data($0.utf8)) }
+                .compactMap { $0?["stream"] }.filter { $0 != .null }.map(\.string)
+            #expect(streams.count == 1 && streams[0].hasPrefix("sha256:") && streams[0].hasSuffix("\n"), "\(streams)")
         } else {
+            #expect(!body.contains("\"stream\""))
             #expect(body.contains("exited 3"))
             #expect(body.contains("building with apple"))
         }
