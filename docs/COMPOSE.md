@@ -101,6 +101,22 @@ The separate [compose-rebuild fixture](../examples/compose-rebuild/README.md) pa
 
 This case requires explicit `DOCKAIR_TEST_BUILD=1` and `DOCKAIR_TEST_COMPOSE_REBUILD=1` opt-ins and an already-running builder. It **writes shared BuildKit cache** and is deliberately not added to the build-free Phase 2 profile. Short generated project names leave room for Compose's temporary recreation name within the 63-character limit. See the [verification record](VERIFICATION.md) for failures found during fixture development, cleanup evidence and limits.
 
+## Real-world stacks (2026-11-16)
+
+Seven official self-hosting compose files were run unchanged, apart from generated secrets, a localhost port override for Plausible and Paperless's required `PAPERLESS_SECRET_KEY`. Each ran with `docker compose up -d --wait`, an HTTP probe of the app, then `down -v`.
+
+| Stack | Result | Notes |
+| --- | --- | --- |
+| Immich v3.4.1 (server, machine learning, Valkey, Postgres) | Passes, API `200` | Postgres data on a bind mount uses an ext4 disk in the folder |
+| Paperless-ngx at 4610171 (Postgres, Valkey, Gotenberg, Tika) | Passes, `302` to login | Valkey's volume at its `WORKDIR` uses ext4 |
+| Mattermost at 12bbeda (without nginx) | Passes, ping `200` | `no-new-privileges` accepted with a warning; app folders get the image's owner |
+| Supabase at e709326 (11 services) | Passes, all healthy | `:Z` binds; the database bind found through `PGDATA` |
+| Plausible CE at ec6c4da | Fails | ClickHouse `chown`s its log volume `/var/log/clickhouse-server`, which is neither a `VOLUME` nor the `WORKDIR`, so it is a VirtioFS share. Workaround: `driver_opts: {type: ext4}` on `event-logs` |
+| Authentik 2026.8.5 | Fails | The worker `chown`s its bind folders `./data` and `./certs`. VirtioFS refuses `chown` on a share's root; there is no `VOLUME` signal |
+| n8n at 1f1d745 | Fails before start | Apple's registry client refuses `docker.n8n.io`, whose token service is `auth.docker.io` on another domain. Use `n8nio/n8n` from Docker Hub |
+
+On a VirtioFS share (a bind mount or a host-directory volume), `chown` and `chmod` on the share's root return `EPERM`. Inside it, `chmod` works, `chown` succeeds without effect, and files show as `0:0`. One Paperless run failed `db` name resolution for its whole wait after earlier stacks had come and gone; it passed on every later run, including alone, and is not reproduced.
+
 ## Outside this matrix
 
 Dynamic network connect/disconnect, gateway priorities, Swarm deployment options and arbitrary existing Compose stacks remain outside this matrix. `docker update` has the bounded contract described in [compatibility](COMPATIBILITY.md). Additional Buildx operations have their own [build matrix](BUILDKIT.md). The Opossum example is a separate native integration.

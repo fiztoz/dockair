@@ -1,5 +1,20 @@
 # Swift verification record
 
+## Real-world Compose stacks (2026-11-16)
+
+**Scope:** seven official self-hosting compose files on Apple Container 1.7.1 through a scratch gateway: Immich v3.4.1, Paperless-ngx (4610171), Mattermost (12bbeda), Supabase (e709326), Plausible CE (ec6c4da), Authentik 2026.8.5 and n8n (1f1d745). Each ran with `up -d --wait`, an HTTP probe, then `down -v`. [COMPOSE.md](COMPOSE.md#real-world-stacks-2026-11-16) has the table.
+
+**First pass:** none of the seven came up.
+
+**Fixed along the way**, each in its own entry: `ulimits`, `-v` `:z`/`:Z`, bare environment names, `no-new-privileges` with a warning, named volumes at the image's `WORKDIR`, ext4 disks for new database bind folders (with the image directory's owner, and with `PGDATA` as a database path).
+
+**Final pass:**
+- Immich, Paperless-ngx, Mattermost and Supabase pass.
+- Plausible fails on ClickHouse's `chown` of its log volume, and Authentik on its worker's `chown` of its bind folders. Both are VirtioFS share-root limits with no `VOLUME` signal.
+- n8n fails at the pull, on Apple's cross-domain registry-authentication policy.
+
+**Not reproduced:** one Paperless run failed `db` name resolution for its whole wait, after other stacks' networks had come and gone. Every later run passed, including through the harness alone.
+
 ## The image's PGDATA counts as a database path (2026-11-16)
 
 **What failed:** Supabase's database (`supabase/postgres:17.6.1.136`, `./volumes/db/data:/var/lib/postgresql/data:Z`) still restarted after `8214938`, and its folder stayed empty. The image declares no `VOLUME`, but its environment sets `PGDATA=/var/lib/postgresql/data`.
