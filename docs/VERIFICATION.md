@@ -1,5 +1,19 @@
 # Swift verification record
 
+## New database bind disks take the image directory's owner (2026-11-16)
+
+**What failed:** with `8214938`, Mattermost's Postgres 18 started on its bind-mounted folder, but the app exited with `failed to load configuration: could not create config file: open /mattermost/config/config.json: permission denied`. The image declares `/mattermost/config` (and its other app folders) as `VOLUME`s owned by `mattermost` (uid 2000) and runs as that user. The empty bind folder therefore became an ext4 disk whose root is `root:root 0755`. A plain VirtioFS share would have let any user write there.
+
+**Fix:**
+- A newly formatted bind disk is marked pristine. After the native create, copy-up writes only its root: the owner, mode and times of the image's directory at the mount path. Image content is never copied into a bind, as in Moby.
+- Pristine marks are cleared after the create, so a later container reuses the disk unchanged. A target the image lacks keeps the default root.
+
+**Tests:**
+- `databaseBindDiskTakesTheImageDirectoryOwnerDockerClient` (fixture rootfs with `/var/lib/db` at `999:998 0700`: the new disk's root matches, holds no other entry, and is no longer pristine).
+- Without the pristine mark, it and the native test fail.
+
+**Native, Apple Container 1.7.1:** `nativeBindDiskIsWritableByTheImageUser` ran `redis:7.4-alpine` as `--user 999` with a new bind folder at its `VOLUME` `/data`; it created a file and reported `999 755`. `nativeDatabaseBindMount` still passes.
+
 ## Database data on bind mounts uses an ext4 disk in the folder (2026-11-16)
 
 **What failed:** three of seven official stacks keep PostgreSQL data on a bind mount:

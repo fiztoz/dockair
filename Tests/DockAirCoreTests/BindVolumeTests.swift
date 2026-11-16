@@ -161,3 +161,83 @@ func nativeDatabaseBindMount() async throws {
         throw error
     }
 }
+
+/// Mattermost's image declares `/mattermost/config` as a VOLUME owned by its non-root user, and
+/// its compose file binds an empty folder there. A new disk takes that directory's owner and
+/// mode, but no image content: Moby never copies content into a bind mount.
+@Test(.enabled(if: (try? executablePath("docker")) != nil))
+func databaseBindDiskTakesTheImageDirectoryOwnerDockerClient() async throws {
+    let directory = URL(fileURLWithPath: try temporaryDirectory()).resolvingSymlinksInPath().path
+    defer { try? FileManager.default.removeItem(atPath: directory) }
+    try imageRootfs(directory + "/rootfs.ext4")
+    let runtime = FixtureRuntime()
+    await runtime.setRootFilesystem(directory + "/rootfs.ext4")
+    await runtime.addImage([
+        "configuration": [
+            "name": "docker.io/library/appish:1", "creationDate": "2026-09-08T00:00:00Z",
+            "descriptor": ["digest": .string("sha256:" + String(repeating: "9", count: 64))],
+        ],
+        "variants": [
+            [
+                "platform": ["os": "linux", "architecture": "arm64"], "size": 10,
+                "config": ["config": ["Volumes": ["/var/lib/db": [:]], "Cmd": ["app"]], "rootfs": ["type": "layers"]],
+            ]
+        ],
+    ])
+    let store = try Store(directory: directory + "/state")
+    let server = try await GatewayServer.start(
+        gateway: Gateway(store: store, runtime: runtime), socket: directory + "/docker.sock")
+    var environment = ProcessInfo.processInfo.environment.filter { !$0.key.hasPrefix("DOCKER_") }
+    environment["DOCKER_CONFIG"] = directory + "/docker-config"
+    environment["DOCKER_HOST"] = "unix://" + server.socket
+    try privateDirectory(environment["DOCKER_CONFIG"]!)
+    let docker = ProcessRunner(binary: try executablePath("docker"), environment: environment)
+    do {
+        let folder = directory + "/config"
+        let created = try await docker.run(["create", "-v", folder + ":/var/lib/db", "docker.io/library/appish:1"])
+        #expect(created.code == 0, "\(String(decoding: created.stderr, as: UTF8.self))")
+        let tree = try ImageTree(rootfs: folder + "/" + bindVolumeDiskName)
+        let entries = try #require(try tree.entries(at: "/"))
+        #expect(entries.first?.uid == 999 && entries.first?.gid == 998 && entries.first?.mode == 0o700)
+        #expect(entries.count == 1, "\(entries.map(\.path))")
+        #expect(!store.snapshot().pristineVolumes.contains(folder + "/" + bindVolumeDiskName))
+        await server.stop()
+    } catch {
+        await server.stop()
+        throw error
+    }
+}
+
+@Test(.enabled(if: ProcessInfo.processInfo.environment["DOCKAIR_TEST_RUNTIME"] != nil))
+func nativeBindDiskIsWritableByTheImageUser() async throws {
+    let directory = try temporaryDirectory()
+    defer { try? FileManager.default.removeItem(atPath: directory) }
+    let runtime = try await NativeRuntime()
+    let store = try Store(directory: directory + "/state")
+    let server = try await GatewayServer.start(
+        gateway: Gateway(store: store, runtime: runtime), socket: directory + "/docker.sock")
+    var environment = ProcessInfo.processInfo.environment.filter { !$0.key.hasPrefix("DOCKER_") }
+    environment["DOCKER_CONFIG"] = directory + "/docker-config"
+    environment["DOCKER_HOST"] = "unix://" + server.socket
+    try privateDirectory(environment["DOCKER_CONFIG"]!)
+    let docker = ProcessRunner(binary: try executablePath("docker"), environment: environment)
+    @Sendable func cleanup() async {
+        await server.stop()
+        for record in store.snapshot().containers.values { try? await runtime.delete(record.runtimeName, force: true) }
+    }
+    do {
+        // redis declares VOLUME /data owned by redis (999); run directly as that user.
+        let result = try await docker.run(
+            [
+                "run", "--rm", "--user", "999", "-v", directory + "/redisdata:/data", "--entrypoint", "sh",
+                "redis:7.4-alpine", "-c", "touch /data/written && stat -c '%u %a' /data",
+            ], timeout: .seconds(300))
+        #expect(
+            String(decoding: result.stdout, as: UTF8.self) == "999 755\n",
+            "\(String(decoding: result.stdout + result.stderr, as: UTF8.self))")
+        await cleanup()
+    } catch {
+        await cleanup()
+        throw error
+    }
+}

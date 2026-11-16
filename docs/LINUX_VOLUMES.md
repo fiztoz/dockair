@@ -21,6 +21,7 @@ Many official compose files keep database data in a project folder, for example 
 
 When a bind mount's target is at, under or above a path the image declares as `VOLUME`, and its source folder is new (created by DockAir), empty (apart from Finder's `.DS_Store`) or holds only DockAir's disk, DockAir stores a sparse 64 GiB ext4 disk at `<folder>/.dockair-volume.ext4` and mounts that instead:
 - The database works and its data stays in the folder you chose, but as one disk file rather than loose files.
+- A new disk's top directory takes the owner and mode of the image's directory at that path, as copy-up gives a named volume, but no image content, because Docker never copies content into a bind mount. A non-root process can then write where it could on a plain share; Mattermost writes its config into such a folder.
 - The disk is reused on later runs and survives `docker compose down -v`, as a bind mount's files would.
 - `docker inspect` still reports the folder as the bind's `Source`.
 - Like other ext4 volumes, the disk can be used by one running container at a time.

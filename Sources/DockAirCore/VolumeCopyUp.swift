@@ -286,7 +286,12 @@ extension Gateway {
     /// directory that gained files outside DockAir is left alone.
     func copyImageContent(_ record: ContainerRecord) async throws {
         let snapshot = store.snapshot()
-        let targets = record.mounts.filter { $0.type == "volume" && snapshot.pristineVolumes.contains($0.name) }
+        // A new database bind disk gets only its root's owner and mode: Moby never copies image
+        // content into a bind mount.
+        let targets = record.mounts.filter {
+            ($0.type == "volume" || ($0.type == "bind" && $0.filesystem == "ext4"))
+                && snapshot.pristineVolumes.contains($0.name)
+        }
         guard !targets.isEmpty, let rootfs = try await runtime.rootFilesystem(record) else { return }
         let sizes = try targets.map {
             try linuxVolumeSize(snapshot.volumes[$0.name]?["Options"] ?? [:]) ?? automaticVolumeSize
@@ -294,7 +299,8 @@ extension Gateway {
         try await Task.detached {
             let tree = try ImageTree(rootfs: rootfs)
             for (mount, size) in zip(targets, sizes) {
-                guard let entries = try tree.entries(at: mount.destination) else { continue }
+                guard var entries = try tree.entries(at: mount.destination) else { continue }
+                if mount.type == "bind" { entries = Array(entries.prefix(1)) }
                 if mount.filesystem == "ext4" {
                     try populateLinuxVolume(
                         mount.source, size: size, tree: tree, source: mount.destination, entries: entries)
