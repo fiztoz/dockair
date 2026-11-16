@@ -159,9 +159,33 @@ private func transferArchive(
     guard let size, size.intValue <= maxBuildBytes else { throw APIError(413, "archive exceeds 512 MiB") }
     let preflight = try FileHandle(forReadingFrom: URL(fileURLWithPath: manifestPath))
     defer { try? preflight.close() }
-    _ = try await archiveCommand(
+    let method = try await archiveCommand(
         runtime, name: name, script: archivePreflightScript, operation: "preflight",
         arguments: [guestPath, try archiveFlag(request, "noOverwriteDirNonDir") ? "1" : "0"], stdin: preflight)
+    if method == Data("entries\n".utf8) {
+        // No tar in the image (UBI-minimal ones, for example): one exec per staged entry.
+        // The manifest lists each directory before its contents.
+        guard ownership == nil else { throw unsupported("archive ownership copies without tar in the image") }
+        for line in manifest.checks.split(separator: UInt8(ascii: "\n")) {
+            try Task.checkCancellation()
+            let entry = String(decoding: line, as: UTF8.self)
+            let relative = String(entry.dropFirst(2))
+            let staged = context + "/" + relative.dropFirst(2)
+            var info = stat()
+            guard lstat(staged, &info) == 0 else { throw invalid("cannot read archive entry") }
+            let file = entry.hasPrefix("f:")
+            let input = file ? try FileHandle(forReadingFrom: URL(fileURLWithPath: staged)) : nil
+            defer { try? input?.close() }
+            _ = try await archiveCommand(
+                runtime, name: name, script: archiveEntryImportScript, operation: "entry",
+                arguments: [
+                    guestPath, file ? "f" : "d", relative, String(info.st_mode & 0o7777, radix: 8),
+                    String(info.st_mtimespec.tv_sec),
+                ], stdin: input)
+        }
+        withExtendedLifetime(workspace) {}
+        return Response(200)
+    }
     let input = try FileHandle(forReadingFrom: URL(fileURLWithPath: archive))
     defer { try? input.close() }
     _ = try await archiveCommand(
@@ -271,7 +295,10 @@ func archiveCommand(
         case 40: throw conflict("archive would replace a directory with a file or a file with a directory")
         case 44: throw missing("container path", arguments.first ?? "")
         case 45: throw unsupported("archive symlinks and special files")
-        case 46: throw unsupported("archive transfer requires /bin/sh and GNU/BusyBox stat, find and tar in the image")
+        case 46:
+            throw unsupported(
+                "archive transfer requires /bin/sh and GNU or BusyBox stat in the image, plus find and tar to"
+                    + " download, or tar or cat, mkdir and chmod to upload")
         case 47: throw APIError(500, "container account database could not be read; archive ownership was not applied")
         default: throw APIError(500, "guest archive \(operation) failed (\(code)): \(message)")
         }
@@ -319,7 +346,7 @@ func archiveExecute(
 
 /// Paths are passed as data, never interpolated into a shell program.
 let archiveStatScript = #"""
-    command -v stat >/dev/null && command -v tar >/dev/null && command -v find >/dev/null || exit 46
+    command -v stat >/dev/null || exit 46
     p=${1%/}; [ -n "$p" ] || p=/
     while [ "$p" != / ] && [ "$p" != . ]; do
         [ ! -L "$p" ] || exit 45
@@ -333,6 +360,7 @@ let archiveStatScript = #"""
     """#
 
 let archiveExportScript = #"""
+    command -v find >/dev/null && command -v tar >/dev/null || exit 46
     bad=$(find "$1" ! -type f ! -type d -print -quit) || exit 1
     [ -z "$bad" ] || exit 45
     p=${1%/}; [ -n "$p" ] || p=/
@@ -358,6 +386,24 @@ let archivePreflightScript = #"""
             else [ ! -d "$path" ] || exit 40; fi
         fi
     done
+    command -v tar >/dev/null && exit 0
+    command -v cat >/dev/null && command -v mkdir >/dev/null && command -v chmod >/dev/null || exit 46
+    printf 'entries\n'
+    """#
+
+/// Writes one staged entry, for images without tar. Missing parents get mkdir's
+/// default mode, as Moby's `createImpliedDirectories` uses 0755. The mtime is kept
+/// when the image's touch accepts `-d @SECONDS`.
+let archiveEntryImportScript = #"""
+    cd "$1" || exit 1
+    case $3 in */*) mkdir -p "${3%/*}" || exit 1 ;; esac
+    if [ "$2" = d ]; then
+        mkdir -p "$3" || exit 1
+    else
+        cat > "$3" || exit 1
+    fi
+    chmod "$4" "$3" || exit 1
+    touch -m -d "@$5" "$3" 2>/dev/null || :
     """#
 
 let archiveImportScript = #"""

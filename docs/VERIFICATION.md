@@ -1,5 +1,27 @@
 # Swift verification record
 
+## Uploads into running containers without tar (2026-11-16)
+
+**What failed:** testcontainers-go's Kafka module (`confluentinc/confluent-local:7.5.0`) copies its starter script into the started container. The copy returned `501 archive transfer requires /bin/sh and GNU/BusyBox stat, find and tar`. The image is RHEL 8 UBI with `sh` and GNU `stat`, but no `find` or `tar`. `ubi9/ubi-minimal:9.6` (38 MB) has the same gap. `docker cp` into it printed `No such directory`, because the stat step demanded `tar` too.
+
+**Moby v26.1.0:** extracts uploads on the host into the container's root filesystem, so the image needs no tools.
+
+**Fix:**
+- Stat needs only `stat`. Download still needs `find` and `tar`.
+- The upload preflight prints `entries` when the image has no `tar` but has `cat`, `mkdir` and `chmod`.
+- The gateway then writes each staged entry with its own root exec: `mkdir -p` for directories and missing parents, `cat` from stdin for files, then `chmod`, and `touch -m -d @SECONDS` where it works. Paths and modes are arguments, never shell source.
+- `copyUIDGID` without `tar` returns `501`. Directory times become the copy time.
+
+**Tests:**
+- `archiveUploadWithoutTarWritesEachStagedEntry`: a directory, a file in it and a file under two implied parents give three entry execs with their modes, parents first, only files with stdin, no tar import, and `copyUIDGID` refused.
+- `archiveUploadWithoutTarDockerClient` (Docker CLI `docker cp`).
+- With the fallback disabled, both fail.
+
+**Native, Apple Container 1.7.1:**
+- `nativeDockerArchiveUploadWithoutTar` on UBI-minimal 9.6: a file whose name contains a quote and `$(…)` arrives as `751 0:0 1700000000`, a directory tree keeps `640`, nothing is injected, and a download fails with the `find and tar` message.
+- `nativeDockerArchiveCopy` (Alpine, tar path) still passes.
+- The testcontainers-go Kafka module starts, and a host producer and consumer exchange a message through the mapped advertised listener.
+
 ## Name filters match without the slash (2026-11-16)
 
 **What failed:** testcontainers-go's `Reuse: true` created a second container under the same name and got `409 container name is already in use`. It looks the existing one up with the filter `name=^NAME$`, and DockAir matched only `/NAME`.
