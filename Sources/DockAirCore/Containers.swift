@@ -99,6 +99,7 @@ extension Gateway {
             throw missing("image platform", platform.isEmpty ? defaultImagePlatforms : platform)
         }
         var warnings: [String] = []
+        if try noNewPrivileges(config["HostConfig"]) { warnings.append(noNewPrivilegesWarning) }
         if platform.isEmpty && variantPlatform(variant) != "linux/arm64" {
             // Moby's create warning (daemon/create.go); the VM then runs that platform.
             platform = variantPlatform(variant)

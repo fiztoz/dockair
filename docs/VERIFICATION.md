@@ -1,5 +1,21 @@
 # Swift verification record
 
+## `no-new-privileges` accepted with a warning (2026-11-16)
+
+**What failed:** Mattermost's compose file (`mattermost/docker` at 12bbeda) sets `security_opt: no-new-privileges:true` on both services, and DockAir returned `501 does not support option SecurityOpt`.
+
+**Moby v26.1.0:** `parseSecurityOpt` (`daemon/daemon_unix.go`) accepts bare `no-new-privileges`, or `no-new-privileges` with `=` (or the deprecated `:`) and a `strconv.ParseBool` value. An unparsable value is `invalid --security-opt 2`.
+
+**Apple 1.7.1:** a guest process reports `NoNewPrivs: 0`. `ContainerizationOCI.Process.noNewPrivileges` exists, but Apple Container's `ProcessConfiguration` has no field for it, so DockAir cannot set it.
+
+**Decision (the user's):** accept, warn and document. An enabled option adds the create warning `Apple Container 1.7.1 does not enforce no-new-privileges; setuid programs can still gain privileges inside this container's VM`, which the Docker CLI prints. Seccomp, AppArmor and label options still return `501`.
+
+**Tests:**
+- `noNewPrivilegesFollowsMobyParsing` (bare, `:true`, `=1`, `=false`, a later `=false` overriding, and refused other options and values).
+- `noNewPrivilegesDockerClient` (the CLI prints the warning for `:true`, prints none for `=false`, and `seccomp=unconfined` fails).
+- Without the warning, the CLI test fails.
+- A stale assertion that a bare env name is rejected was corrected in the bare-environment commit.
+
 ## Bare environment names unset the variable (2026-11-16)
 
 **What failed:** after `ulimits`, Plausible stopped at `environment entries must use NAME=value; host environment inheritance is not supported`. Its compose file lists about two dozen optional variables as `- TOTP_VAULT_KEY` and so on, and Compose sends an unset one as a bare `NAME`.
