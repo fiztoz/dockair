@@ -1,6 +1,6 @@
 # Testcontainers on DockAir
 
-DockAir 0.17 supports a verified Node.js Testcontainers slice using automatic or explicit host ports, pre-start file injection, explicit cleanup and Ryuk **0.14.0**, plus PostgreSQL and Redis modules with their default data paths on anonymous ext4 volumes. The pinned client and modules are **12.1.0**. A [Go slice](#testcontainers-go) covers testcontainers-go **0.45.0** with Ryuk enabled. This does not certify arbitrary module configurations or other language clients. A separate [Dev Containers matrix](DEVCONTAINERS.md) covers an image-based CLI workflow.
+DockAir 0.17 supports a verified Node.js Testcontainers slice using automatic or explicit host ports, pre-start file injection, explicit cleanup and Ryuk **0.14.0**, plus PostgreSQL and Redis modules with their default data paths on anonymous ext4 volumes. The pinned client and modules are **12.1.0**. A [Go slice](#testcontainers-go) covers testcontainers-go **0.45.0** and a [Java slice](#testcontainers-for-java) covers Testcontainers for Java **2.0.5**, both with Ryuk enabled. This does not certify arbitrary module configurations or other language clients. A separate [Dev Containers matrix](DEVCONTAINERS.md) covers an image-based CLI workflow.
 
 ## Verified workflow
 
@@ -52,6 +52,43 @@ DOCKAIR_TEST_RUNTIME="$(command -v container)" DOCKAIR_TEST_TESTCONTAINERS=1 \
 ```
 
 Go 1.26 or later must be on `PATH`, and the first run downloads the pinned modules and about 2.5 GB of images. The Swift test starts a private gateway, runs `go test ./...` in the example with `-mod=readonly`, and then waits for Ryuk to remove every container and network the session created, itself included. To use your own gateway instead, run `go test ./...` in the example directory after `eval "$(./bin/dockair env)"`.
+
+## Testcontainers for Java
+
+The [Java example](../examples/testcontainers-java) runs Testcontainers for Java **2.0.5** (docker-java 3.7.1, JUnit 6.1.3) with its defaults, including Ryuk started privileged, against the gateway selected by `DOCKER_HOST`. Only `TESTCONTAINERS_REUSE_ENABLE=true` is set, for the reuse test.
+
+| Test | Image | Verified operations |
+| --- | --- | --- |
+| `GenericTest.nginxLifecycle` | `nginx:1.27-alpine` | Listening-port (external and internal check), HTTP-body and log waits together; environment and labels; `withCopyToContainer` before start; host HTTP; exec stdout, stderr and exit code 3; copying a file and a directory in after start and a file back out; logs and a log consumer |
+| `GenericTest.networkAliases` | `nginx:1.27-alpine`, `alpine:3.22` | `Network.newNetwork()` and `withNetworkAliases` |
+| `GenericTest.dockerfileBuild` | `alpine:3.22` | `ImageFromDockerfile` with a build argument |
+| `GenericTest.reuse` | `alpine:3.22` | `withReuse(true)` returns the same container ID |
+| `ModulesTest.postgresJdbc` | `postgres:17-alpine` | `@Testcontainers`/`@Container` lifecycle and a JDBC query |
+| `ModulesTest.jdbcUrlContainer` | `postgres:17-alpine` | A `jdbc:tc:postgresql:17-alpine:///app` URL |
+| `ModulesTest.mysqlJdbc` | `mysql:8.4` | JDBC query |
+| `ModulesTest.mongo` | `mongo:7` | Driver `ping` |
+| `ModulesTest.redis` | `redis:7.4-alpine` | Jedis `SET`/`GET` on the mapped port |
+| `ModulesTest.apacheKafka` | `apache/kafka:3.9.1` | `KafkaContainer`; produce and consume from the host |
+| `ModulesTest.confluentKafka` | `confluentinc/cp-kafka:7.9.2` | `ConfluentKafkaContainer`; produce and consume from the host |
+
+Five gateway fixes came out of this client:
+- `/info` ServerVersion must be a Docker release of at least 1.6.0, so DockAir reports Docker Engine 26.1.0.
+- Every pull must end with Moby's `Downloaded newer image` or `Image is up to date`.
+- A classic build's image ID is read only from `Successfully built`.
+- Exec create bodies repeat the container as `containerId`.
+- Ryuk is privileged by default; DockAir now gives a privileged container every capability inside its own VM.
+
+See [VERIFICATION.md](VERIFICATION.md).
+
+Repeat it with Java 21 or later on `PATH`:
+
+```sh
+container system start
+DOCKAIR_TEST_RUNTIME="$(command -v container)" DOCKAIR_TEST_TESTCONTAINERS=1 \
+  make test FILTER=nativeTestcontainersJava
+```
+
+The example's `mvnw` downloads Maven 3.9.16 (checked against its SHA-256) and the pinned dependencies on first use, and the images total about 3 GB. The Swift test starts a private gateway, runs `mvnw test`, and waits for Ryuk to remove every container and network the session created. To use your own gateway instead, run `./mvnw test` in the example directory after `eval "$(./bin/dockair env)"` and `export TESTCONTAINERS_REUSE_ENABLE=true`.
 
 ## Database module recipes
 

@@ -11,3 +11,4 @@
 *.log
 .DS_Store
 /.claude/
+/examples/testcontainers-java/target/

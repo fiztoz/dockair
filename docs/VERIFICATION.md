@@ -1,5 +1,13 @@
 # Swift verification record
 
+## Testcontainers for Java 2.0.5 (2026-11-16)
+
+**Scope:** `examples/testcontainers-java` has 11 JUnit tests: a generic nginx flow, network aliases, a Dockerfile build, reuse, PostgreSQL (direct and through a `jdbc:tc:` URL), MySQL, MongoDB, Redis, `KafkaContainer` and `ConfluentKafkaContainer`. Testcontainers runs with its defaults, including privileged Ryuk, and only reuse enabled. The table in [TESTCONTAINERS.md](TESTCONTAINERS.md#testcontainers-for-java) lists what each checks.
+
+**Fixes it needed**, each in its own entry below: the Docker Engine version, Moby's final pull status, Moby's final classic-build lines, docker-java's exec `containerId`, and `--privileged`.
+
+**Native, Apple Container 1.7.1:** `nativeTestcontainersJava` passed in 91 s on a private gateway (`Tests run: 11, Failures: 0, Errors: 0, Skipped: 0`). Ryuk then removed every container and network the session had created. The example's `mvnw` (wrapper 3.3.4, `only-script`) fetched Maven 3.9.16, which it checked against the pinned SHA-256.
+
 ## `--privileged` as every capability inside the VM (2026-11-16)
 
 **What failed:** Testcontainers for Java 2.0.5 starts Ryuk with `Privileged: true` by default (`ryuk.container.privileged` defaults to `true` in `TestcontainersConfiguration`). DockAir returned `501 does not support privileged containers`, so every test failed unless the user set `TESTCONTAINERS_RYUK_CONTAINER_PRIVILEGED=false`.
