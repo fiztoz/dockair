@@ -1,5 +1,19 @@
 # Swift verification record
 
+## Docker Engine version in `/info` and `/version` (2026-11-16)
+
+**What failed:** every Testcontainers for Java 2.0.5 test failed with `Docker server version should be at least 1.6.0`. `DockerClientFactory` compares `/info` ServerVersion, and DockAir reported its own `0.21.0`.
+
+**Moby v26.1.0:** `/version` Version and `/info` ServerVersion are both the engine release (`dockerversion.Version`). API 1.45 is Docker Engine 26.1.
+
+**Fix:**
+- `dockerEngineVersion = "26.1.0"` is reported in both fields and as an `Engine` component.
+- DockAir stays identifiable: `Platform.Name` is `DockAir`, a `DockAir 0.21.0` component follows, `/info` keeps `Name: dockair` and `OperatingSystem: DockAir on macOS`, and the `Server` header and `/dockair/status` still give `0.21.0`.
+
+**Tests:** `engineVersionDockerClient` (Docker CLI: `docker info` ServerVersion `26.1.0`; `docker version` `26.1.0 1.45 DockAir`, with components `Engine 26.1.0` and `DockAir 0.21.0`). With `/info` back on DockAir's version, it fails.
+
+**Native, Apple Container 1.7.1:** Testcontainers for Java passed its version check and started containers.
+
 ## Manual five-stage IDE check on Apple Container 1.7.1 (2026-11-16)
 
 **Why:** the manual editor check had last passed on DockAir 0.19 with Apple Container 1.3.1. The automated API soak passed earlier the same day; this repeats the operator-confirmed check.

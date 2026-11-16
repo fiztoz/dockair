@@ -107,12 +107,16 @@ public actor Gateway {
             return Response(200, body: Data("OK".utf8), headers: ["Content-Type": "text/plain"])
         case "GET /version":
             return try Response(json: [
-                "Platform": ["Name": "DockAir"], "Version": .string(dockAirVersion),
+                "Platform": ["Name": "DockAir"], "Version": .string(dockerEngineVersion),
                 "Components": [
+                    [
+                        "Name": "Engine", "Version": .string(dockerEngineVersion),
+                        "Details": ["ApiVersion": .string(dockerAPIVersion), "MinAPIVersion": "1.41"],
+                    ],
                     [
                         "Name": "DockAir", "Version": .string(dockAirVersion),
                         "Details": ["Runtime": "Apple Container Swift/XPC 1.7.1", "Language": "Swift"],
-                    ]
+                    ],
                 ],
                 "ApiVersion": .string(dockerAPIVersion), "MinAPIVersion": "1.41", "Os": "linux", "Arch": "arm64",
                 "Experimental": false,
@@ -235,7 +239,7 @@ public actor Gateway {
         }.count
         let images = try imageIdentityGroups(await runtime.images())
         return try Response(json: [
-            "ID": "dockair", "Name": "dockair", "ServerVersion": .string(dockAirVersion),
+            "ID": "dockair", "Name": "dockair", "ServerVersion": .string(dockerEngineVersion),
             "Containers": .integer(Int64(snapshot.containers.count)), "ContainersRunning": .integer(Int64(running)),
             "ContainersStopped": .integer(Int64(snapshot.containers.count - running)), "ContainersPaused": 0,
             "Images": .integer(Int64(images.count)),
