@@ -43,7 +43,6 @@ func validateCreate(_ q: JSON) throws {
     if h["AutoRemove"].bool && !["", "no"].contains(h["RestartPolicy"]["Name"].string) {
         throw invalid("automatic removal cannot be combined with a restart policy")
     }
-    if h["Privileged"].bool { throw unsupported("privileged containers") }
     try validateRestartPolicy(h["RestartPolicy"])
     try validateHealthcheck(q["Healthcheck"])
     if h["Memory"].int < 0 || h["NanoCpus"].int < 0 || h["ShmSize"].int < 0 {

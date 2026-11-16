@@ -1,5 +1,24 @@
 # Swift verification record
 
+## `--privileged` as every capability inside the VM (2026-11-16)
+
+**What failed:** Testcontainers for Java 2.0.5 starts Ryuk with `Privileged: true` by default (`ryuk.container.privileged` defaults to `true` in `TestcontainersConfiguration`). DockAir returned `501 does not support privileged containers`, so every test failed unless the user set `TESTCONTAINERS_RYUK_CONTAINER_PRIVILEGED=false`.
+
+**Moby v26.1.0:** a privileged container gets every capability, and `caps.TweakCapabilities` ignores CapAdd and CapDrop. It also gets the host's devices and no seccomp or AppArmor profile.
+
+**Apple 1.7.1:** `ContainerConfiguration.capAdd` accepts `ALL`, as Apple's own builder uses. Natively, `--cap-add ALL` already gave `CapEff 000001ffffffffff`, a working `mount`, `Seccomp: 0`, and only the VM's own devices (`vda`, `vsock`, `loop*`). So refusing `--privileged` protected nothing that `--cap-add ALL` did not already allow.
+
+**Decision (the user's):** map `Privileged` to `capAdd: ["ALL"]` with no drops. Inspect still reports `Privileged: true`. Privileged exec remains unsupported.
+
+**Side effect:** when Buildx cannot reach `/grpc` (a stopped builder with SSH forwarding, or a stopping builder), its silent `docker-container` fallback no longer fails on the privileged check, and can start `moby/buildkit` in its own VM. This is not verified.
+
+**Tests:**
+- `privilegedContainersGetEveryCapabilityInTheirVM` (the capability mapping, and `validateCreate` accepting it).
+- `privilegedDockerClient` (Docker CLI `create --privileged`; inspect shows `true`).
+- `nativePrivilegedContainer`: `--privileged --cap-drop ALL` reports the full capability set and mounts a tmpfs, and an ordinary container cannot mount.
+- Two older tests that used `Privileged` as their rejected example now use other options.
+- Restoring the refusal fails the CLI test; dropping the mapping fails the native test.
+
 ## docker-java exec `containerId` (2026-11-16)
 
 **What failed:** every Testcontainers for Java port wait failed after about 2.5 seconds with `Timed out waiting for container port to open`, although the external check passed in 3 ms. A logging proxy showed the internal check's exec create returning `501 does not support option containerId`.

@@ -23,7 +23,7 @@ The test harness retains native cleanup responsibility if the client fails befor
 
 A separate [Node scenario](../examples/testcontainers/verify-ryuk.mjs) leaves its resources behind and exits normally or kills itself with SIGKILL. The native harness verifies that Ryuk removes two session-labeled containers, a volume mounted by one of them and an unused labeled network, while preserving unrelated container, volume and network controls. DockAir then removes the exited Ryuk container. The test uses a two-second reconnection timeout for speed; Ryuk's pinned default is ten seconds. The primary service matrix above retains its explicit-cleanup control with Ryuk disabled.
 
-Ryuk's selected Docker socket is forwarded into its guest at `/var/run/docker.sock` by Apple Container. No privileged mode is needed. Its TCP control port uses the same automatic-port allocation as workloads. The [pinned reaper](https://github.com/testcontainers/moby-ryuk/tree/0.14.0) chooses resources by label and retries failed removals. Keep DockAir running during cleanup: a long gateway outage can exhaust those retries and leave resources. Docker socket access grants the helper the selected gateway's API authority, including shared image operations.
+Ryuk's selected Docker socket is forwarded into its guest at `/var/run/docker.sock` by Apple Container. No privileged mode is needed; Testcontainers for Java starts it privileged by default, which DockAir maps to every capability inside Ryuk's own VM. Its TCP control port uses the same automatic-port allocation as workloads. The [pinned reaper](https://github.com/testcontainers/moby-ryuk/tree/0.14.0) chooses resources by label and retries failed removals. Keep DockAir running during cleanup: a long gateway outage can exhaust those retries and leave resources. Docker socket access grants the helper the selected gateway's API authority, including shared image operations.
 
 ## testcontainers-go
 
@@ -94,7 +94,7 @@ For your own tests, select a running DockAir gateway:
 ./bin/dockair start
 eval "$(./bin/dockair env)"
 export TESTCONTAINERS_HOST_OVERRIDE=127.0.0.1
-unset TESTCONTAINERS_RYUK_DISABLED TESTCONTAINERS_RYUK_PRIVILEGED
+unset TESTCONTAINERS_RYUK_DISABLED
 ```
 
 Use `.withExposedPorts(8080)` for an automatic TCP port, or `.withExposedPorts("8081/udp")` for UDP. Read the assigned host port with `getMappedPort(8080)` / `getMappedPort("8081/udp")`. HTTP and log-message readiness have native coverage. Stop/remove returned containers in `finally` when practical; Ryuk handles resources left after the client connection closes, including a client crash. A failed `start()` can leave a created workload without a returned handle. If Ryuk is disabled, the test runner must own that cleanup, as the explicit-cleanup Swift harness does. These are Testcontainers' documented [container configuration and cleanup APIs](https://node.testcontainers.org/features/containers/) and [HTTP wait strategy](https://node.testcontainers.org/features/wait-strategies/).
@@ -104,7 +104,7 @@ The host override chooses the client's destination. A port binding without `Host
 ## Remaining limits
 
 - `.withCopyContentToContainer([{ content: "ready", target: "/tmp/proof" }])` is verified before startup. Created/stopped copies require same-volume APFS cloning and boot a temporary 256 MiB Alpine helper for each archive request. Copies cover the root filesystem; mounted volumes, tmpfs and generated system paths remain unsupported. Read-only root filesystems reject uploads. See [archive limits](COMPATIBILITY.md).
-- Privileged Ryuk remains unsupported; leave `TESTCONTAINERS_RYUK_PRIVILEGED` unset. Custom Ryuk images and cleanup of labeled built images are not certified. Automatic removal is gateway-managed and resumes after gateway restart; Ryuk itself needs the gateway available to clean up other resources.
+- Privileged Ryuk gets every capability inside its own VM, as any `--privileged` container does. Custom Ryuk images and cleanup of labeled built images are not certified. Automatic removal is gateway-managed and resumes after gateway restart; Ryuk itself needs the gateway available to clean up other resources.
 - Network aliases that Testcontainers attaches after creation require the unsupported network-connect API. The verified database recipes use the default network and mapped host ports; module network attachment remains unverified.
 - Wait strategies beyond the verified HTTP/log-message and PostgreSQL health/listening-port paths, container reuse/restart, custom-image builds, log consumers and other language clients are not certified by this slice. Existing gateway limits still apply, including rejection of timestamp-filtered log requests.
 

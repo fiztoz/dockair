@@ -209,8 +209,9 @@ public struct NativeRuntime: ContainerRuntime {
             cwd: q["WorkingDir"].optionalString, env: q["Env"].strings, envFile: [],
             gid: nil, interactive: q["OpenStdin"].bool, tty: q["Tty"].bool, uid: nil, ulimits: [],
             user: q["User"].optionalString)
+        let capabilities = nativeCapabilities(h)
         var management = Flags.Management(
-            arch: linuxVMArch(record.platform).arch, capAdd: h["CapAdd"].strings, capDrop: h["CapDrop"].strings,
+            arch: linuxVMArch(record.platform).arch, capAdd: capabilities.add, capDrop: capabilities.drop,
             cidfile: "", detach: true,
             dns: Flags.DNS(
                 domain: nil, nameservers: record.serviceDNSPath == nil ? h["Dns"].strings : [],
@@ -604,6 +605,13 @@ func validateNativeResources(memory: Int64, nanoCPUs: Int64) throws {
         if memory > 0 { try ContainerConfiguration.Resources.validate(memoryInBytes: UInt64(memory)) }
         if nanoCPUs > 0 { try ContainerConfiguration.Resources.validate(cpus: nanoCPUs / 1_000_000_000) }
     } catch { throw runtimeError(error) }
+}
+
+/// Moby gives a privileged container every capability and ignores CapAdd and CapDrop
+/// (`caps.TweakCapabilities`). Each container is its own VM, so the devices it sees are
+/// the VM's, never the host's.
+func nativeCapabilities(_ host: JSON) -> (add: [String], drop: [String]) {
+    host["Privileged"].bool ? (["ALL"], []) : (host["CapAdd"].strings, host["CapDrop"].strings)
 }
 
 /// Docker labels, image labels merged in, plus DockAir's ownership label. They are set on the

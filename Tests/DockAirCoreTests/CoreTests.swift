@@ -38,7 +38,7 @@ func ensureNativeImage(_ runtime: NativeRuntime, _ reference: String, platform: 
     ]
     try validateCreate(config)
     let cases: [JSON] = [
-        ["Privileged": true], ["MemorySwappiness": 0], ["NanoCpus": 500_000_000],
+        ["MemorySwappiness": 0], ["NanoCpus": 500_000_000],
         ["SecurityOpt": ["seccomp=unconfined"]], ["Memory": "256m"], ["NanoCPUs": 1_000_000_000],
         ["Mounts": [["Type": "volume", "Target": "/data", "Consistency": "cached"]]],
         ["RestartPolicy": ["Name": "invalid"]], ["PortBindings": ["80/tcp": [["HostPort": "1-10"]]]],
@@ -270,7 +270,7 @@ func ensureNativeImage(_ runtime: NativeRuntime, _ reference: String, platform: 
     let gateway = Gateway(store: store, runtime: runtime)
     let invalidRequest = try Request(
         method: "POST", uri: "/containers/create?name=unsafe",
-        body: JSON.object(["Image": "alpine:3.22", "HostConfig": ["Privileged": true]]).data())
+        body: JSON.object(["Image": "alpine:3.22", "HostConfig": ["CgroupParent": "custom"]]).data())
     #expect(await gateway.handle(invalidRequest).status == 501)
     #expect(await runtime.createCount == 0)
     let request = try Request(
