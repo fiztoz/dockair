@@ -113,17 +113,43 @@ func checkBuildKit(_ runtime: any ContainerRuntime) async throws {
 /// Concurrent callers share one start.
 actor BuildKitStarter {
     private var starting: Task<Void, any Error>?
+    /// Why the native builder last failed to start, for the Buildx fallback refusal.
+    private(set) var lastFailure: String?
 
     func ensure(
         _ runtime: any ContainerRuntime, readiness: Duration = .seconds(60),
         create: @escaping @Sendable () async throws -> Void
     ) async throws {
-        if (try? await checkBuildKit(runtime)) != nil { return }
+        if (try? await checkBuildKit(runtime)) != nil {
+            lastFailure = nil
+            return
+        }
         if let starting { return try await starting.value }
         let task = Task { try await startBuildKit(runtime, readiness: readiness, create: create) }
         starting = task
         defer { starting = nil }
-        try await task.value
+        do {
+            try await task.value
+            lastFailure = nil
+        } catch {
+            lastFailure = runtimeError(error).message
+            throw error
+        }
+    }
+}
+
+extension Gateway {
+    /// Buildx picks its default driver by dialing `/grpc`. When Apple's builder cannot be
+    /// reached it silently creates this privileged `docker-container` builder instead, with
+    /// its own cache disk and an `unless-stopped` restart policy. A builder made on purpose
+    /// with `docker buildx create` is named `buildx_buildkit_<name>0` and is not affected.
+    func buildxFallbackRefusal() async -> APIError {
+        let reason = await buildKitStarter.lastFailure.map { " (\($0))" } ?? ""
+        return APIError(
+            503,
+            "Buildx fell back to a docker-container builder because Apple's builder is unavailable\(reason). "
+                + "DockAir does not run that fallback: start Apple's builder with 'container builder start' and retry, "
+                + "or create one deliberately with 'docker buildx create --driver docker-container'")
     }
 }
 

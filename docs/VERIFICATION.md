@@ -1,5 +1,30 @@
 # Swift verification record
 
+## Buildx's silent docker-container fallback is refused (2026-11-16)
+
+**Why:** with `--privileged` accepted (`d1093ff`), a `/grpc` failure no longer stopped Buildx's fallback builder. It would start without telling anyone, with a cold cache, a growing disk, and an `unless-stopped` restart at every gateway start, while hiding why Apple's builder was down.
+
+**What Buildx creates (reproduced):** Docker CLI 29 with Buildx 0.39.0, bootstrapping against a fixture gateway whose builder is `stopping` (`/grpc` returns `503`), created:
+- `buildx_buildkit_default` from `moby/buildkit:buildx-stable-1`;
+- `Privileged: true`, `RestartPolicy: unless-stopped`;
+- a `Mounts` volume `buildx_buildkit_default_state` at `/var/lib/buildkit`.
+
+`docker buildx create --driver docker-container` names its node `buildx_buildkit_<name>0`.
+
+**Fix:**
+- Creating `buildx_buildkit_default` from a `moby/buildkit` image returns `503` before image resolution or volume creation. The message says that Buildx fell back because Apple's builder is unavailable and names the reason `BuildKitStarter` last recorded. It suggests `container builder start`, or a deliberate `docker buildx create --driver docker-container`.
+- `BuildKitStarter.lastFailure` is cleared on success.
+
+**Tests:**
+- `buildxFallbackBuilderIsRefusedWithTheReasonDockerClient` (real Buildx: the bootstrap fails with the reason `native BuildKit builder is stopping`; no container or volume exists; `buildx_buildkit_mine0` from `moby/buildkit` and `buildx_buildkit_default` from `alpine` are still created).
+- `buildKitStarterRemembersWhyTheBuilderLastFailed`.
+- With the refusal disabled, the Buildx test fails.
+
+**Native, Apple Container 1.7.1:**
+- `docker create --name buildx_buildkit_default --privileged moby/buildkit:buildx-stable-1` printed the refusal.
+- No image was pulled: 28 before and after, because the error is not a missing image. No container or volume was created.
+- `docker buildx inspect` then showed `Driver: docker`, `Status: running`, on Apple's builder.
+
 ## Image delete follows Moby's reference rules (2026-11-16)
 
 **What failed:**

@@ -85,6 +85,9 @@ extension Gateway {
         let name = request.value("name").isEmpty ? "dockair-" + newID().prefix(12) : request.value("name")
         try checkName(String(name), limit: nil)
         guard name.count >= 2 else { throw invalid("Apple Container requires a name of at least two characters") }
+        if name == "buildx_buildkit_default", imageRepository(config["Image"].string).hasSuffix("moby/buildkit") {
+            throw await buildxFallbackRefusal()
+        }
         let snapshot = store.snapshot()
         if snapshot.containers.values.contains(where: { $0.name.lowercased() == name.lowercased() }) {
             throw conflict("container name is already in use: \(name)")
