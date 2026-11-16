@@ -1,5 +1,19 @@
 # Swift verification record
 
+## docker-java exec `containerId` (2026-11-16)
+
+**What failed:** every Testcontainers for Java port wait failed after about 2.5 seconds with `Timed out waiting for container port to open`, although the external check passed in 3 ms. A logging proxy showed the internal check's exec create returning `501 does not support option containerId`.
+
+**Request:** docker-java 3.7.1 sent `{"containerId":"<path ID>","AttachStdin":null,"AttachStdout":true,"AttachStderr":true,"Tty":null,"Privileged":null,"User":null,"Cmd":[…],"Env":null,"WorkingDir":null}`.
+
+**Moby v26.1.0:** the JSON decoder ignores unknown fields.
+
+**Fix:** `containerId` is accepted when it names the path's container, by name or ID, and is removed from the stored exec. A different or unknown container returns `400`. DockAir already treated `null` fields as absent.
+
+**Tests:** `execCreateAcceptsDockerJavaContainerIdForTheSameContainer` (that exact body by ID, by name and mixed returns `201` and stores no `containerId`; another container's ID or an unknown name returns `400`). With `containerId` not allowed, it fails.
+
+**Native, Apple Container 1.7.1:** Testcontainers for Java's listening-port waits pass, including the internal `/proc/net/tcp` loop.
+
 ## Pull final status (2026-11-16)
 
 **What failed:** Testcontainers for Java failed every pull with `Could not pull image: Downloaded nginx:1.27-alpine`. docker-java 3.7.1's `PullImageResultCallback` requires the last status to contain one of these:

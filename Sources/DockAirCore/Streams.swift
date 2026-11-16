@@ -78,15 +78,15 @@ extension Gateway {
     }
 
     func execCreate(_ request: Request, ref: String) async throws -> Response {
-        let q = try request.json()
+        var q = try request.json()
         try checkFields(
             q,
             allowed: [
                 "Cmd", "Env", "User", "WorkingDir", "AttachStdin", "AttachStdout", "AttachStderr", "Tty", "Privileged",
-                "DetachKeys", "ConsoleSize",
+                "DetachKeys", "ConsoleSize", "containerId",
             ])
         try validateTypes(
-            q, strings: ["User", "WorkingDir", "DetachKeys"],
+            q, strings: ["User", "WorkingDir", "DetachKeys", "containerId"],
             bools: ["AttachStdin", "AttachStdout", "AttachStderr", "Tty", "Privileged"], arrays: ["ConsoleSize"],
             stringArrays: ["Cmd", "Env"])
         guard let command = q["Cmd"].strings.first, !command.isEmpty else { throw invalid("exec requires a command") }
@@ -95,6 +95,13 @@ extension Gateway {
         if q["ConsoleSize"] != .null { try validateConsoleSize(q["ConsoleSize"]) }
         try validateEnvironment(q["Env"].strings, workingDirectory: q["WorkingDir"].string)
         let (record, native) = try await lookup(ref)
+        // docker-java (Testcontainers for Java) repeats the path's container as `containerId`,
+        // which Moby's decoder ignores. A copy naming another container is refused.
+        let named = q["containerId"].string
+        if !named.isEmpty, named != ref, (try? await lookup(named))?.0.id != record.id {
+            throw invalid("body containerId must name the exec path's container")
+        }
+        q = .object(q.object.filter { $0.key != "containerId" })
         guard containerState(native) == "running" else { throw conflict("container is not running") }
         guard native?["configuration"]["labels"]["io.dockair.id"].string == record.id else {
             throw conflict("exec container ownership changed")
