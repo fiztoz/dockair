@@ -1,5 +1,24 @@
 # Swift verification record
 
+## Pull final status (2026-11-16)
+
+**What failed:** Testcontainers for Java failed every pull with `Could not pull image: Downloaded nginx:1.27-alpine`. docker-java 3.7.1's `PullImageResultCallback` requires the last status to contain one of these:
+- `Image is up to date`
+- `Downloaded newer image`
+- `Download complete`
+- `Already exists`, `: downloaded`, or the legacy-registry notice
+
+**Moby v26.1.0:** `daemon/containerd/image_pull.go` compares the reference's digest before and after the pull, then writes `Status: Downloaded newer image for <FamiliarString>` or `Status: Image is up to date for <FamiliarString>`. `distribution/pull_v2.go` uses the same wording.
+
+**Fix:** DockAir reads the reference's digest before and after the native pull and ends with the matching Moby line, naming the image in Docker's short form.
+
+**Tests:**
+- `pullFinalStatusDockerClient` (Docker CLI: an unchanged image is up to date, and a pull that moves the reference downloads a newer image).
+- The two existing pull tests now expect Moby's line.
+- With the old line restored, the CLI test fails.
+
+**Native, Apple Container 1.7.1:** Testcontainers for Java pulled `nginx:1.27-alpine`, the database images and both Kafka images.
+
 ## Classic build final lines (2026-11-16)
 
 **What failed:** Testcontainers for Java's `ImageFromDockerfile` reported `Could not build image`. The build succeeded and DockAir sent the `aux` image ID, but docker-java 3.7.1's `BuildResponseItem.isBuildSuccessIndicated` reads only `stream` lines: one containing `Successfully built`, or one starting with `sha256:`.

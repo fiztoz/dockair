@@ -372,7 +372,15 @@ actor FixtureRuntime: ContainerRuntime {
         await progress(.init(bytes: 250, totalBytes: 1000, blobs: 1, totalBlobs: 3))
         if holdPull { await withCheckedContinuation { pullContinuation = $0 } }
         await progress(.init(bytes: 1000, totalBytes: 1000, blobs: 3, totalBlobs: 3))
+        if pullReplacesImage {
+            var replaced = image(reference)
+            replaced["configuration"]["descriptor"]["digest"] = .string("sha256:" + String(repeating: "e", count: 64))
+            imageLookupOverrides[reference] = replaced
+        }
     }
+    /// A pull that moves the reference to a new image, for Moby's "Downloaded newer image".
+    var pullReplacesImage = false
+    func setPullReplacesImage(_ value: Bool) { pullReplacesImage = value }
     func tag(_ reference: String, target: String) throws {
         tagCalls.append((reference, target))
         imageCalls.append("tag \(target)")

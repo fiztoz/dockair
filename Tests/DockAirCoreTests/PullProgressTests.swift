@@ -49,7 +49,7 @@ import Testing
         #expect(updates.first?["progressDetail"]["current"].int == 250)
         #expect(updates.last?["progressDetail"]["current"].int == 1000)
         #expect(lines.contains { $0["status"].string == "Pull complete" })
-        #expect(lines.last?["status"].string.hasPrefix("Downloaded ") == true)
+        #expect(lines.last?["status"].string == "Status: Image is up to date for alpine:3.22")
         await server.stop()
     } catch {
         await runtime.releaseImagePull()

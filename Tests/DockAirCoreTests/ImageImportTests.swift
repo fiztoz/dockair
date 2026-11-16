@@ -737,10 +737,10 @@ func taggedImportEmitsMobysTagEventBeforeImport(repo: String, tag: String, nativ
         let pull = try await post("fromImage=alpine&tag=3.22")
         #expect(pull.status == "200")
         #expect(pull.body.contains("Pulling alpine:3.22 with Apple Container"))
-        #expect(pull.body.contains("Downloaded alpine:3.22"))
+        #expect(pull.body.contains("Status: Image is up to date for alpine:3.22"))
         // Like Moby, fromImage wins over fromSrc.
         let both = try await post("fromImage=alpine&tag=3.22&fromSrc=-")
-        #expect(both.body.contains("Downloaded alpine:3.22"))
+        #expect(both.body.contains("Status: Image is up to date for alpine:3.22"))
         #expect(await runtime.loadedImageArchives.isEmpty)
         let neither = try await post("")
         #expect(neither.status == "400")

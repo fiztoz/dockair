@@ -161,12 +161,24 @@ extension Gateway {
                 try await output.json(["status": .string("Pulling \(reference) with Apple Container")])
                 var platform = request.value("platform")
                 if platform.isEmpty { platform = try defaultPullPlatform(try await runtime.imagePlatforms(reference)) }
+                func digest() async -> String? {
+                    (try? await runtime.image(reference))?["configuration"]["descriptor"]["digest"].string
+                }
+                let before = await digest()
                 try await runtime.pull(reference, platform: platform) { progress in
                     try? await output.json(progress.docker)
                 }
                 await self.emit("image", "pull", reference)
                 try await output.json(["id": "image", "status": "Pull complete"])
-                try await output.json(["status": .string("Downloaded \(reference)")])
+                // Moby's final line (daemon/containerd/image_pull.go compares the digests too);
+                // docker-java's pull callback requires one of these two.
+                let after = await digest()
+                let newer = before == nil || before != after
+                let name = familiarImageName((try? canonicalImageReference(reference)) ?? reference)
+                try await output.json([
+                    "status": .string(
+                        "Status: " + (newer ? "Downloaded newer image" : "Image is up to date") + " for \(name)")
+                ])
             } catch {
                 try? await output.json([
                     "error": .string(String(describing: error)),
