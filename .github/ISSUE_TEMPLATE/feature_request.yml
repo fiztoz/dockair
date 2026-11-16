@@ -1,0 +1,29 @@
+name: Feature request
+description: A Docker behavior DockAir does not support yet.
+title: "[feature] "
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: behavior
+    attributes:
+      label: Docker behavior
+      description: What should work, and which client or Compose file needs it?
+    validations:
+      required: true
+  - type: textarea
+    id: moby
+    attributes:
+      label: Moby reference
+      description: File and lines in Moby v26.1.0, if you have them.
+    validations:
+      required: false
+  - type: dropdown
+    id: apple
+    attributes:
+      label: Does Apple Container 1.7.1 expose this?
+      options:
+        - "Yes"
+        - "No"
+        - "I do not know"
+    validations:
+      required: true

@@ -11,4 +11,11 @@
 *.log
 .DS_Store
 /.claude/
+/.idea/
+/.vscode/
+.env
+.env.*
+*.pem
+*.p12
+*.key
 /examples/testcontainers-java/target/

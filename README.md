@@ -2,6 +2,8 @@
 
 A working Docker Engine API gateway for **Apple Container 1.7.x** on Apple Silicon. DockAir exposes a private Unix socket, translates supported Docker operations through Apple’s public Swift/XPC clients, and brokers named volumes as shared host directories.
 
+DockAir is an independent project. It is not affiliated with Apple or Docker, and it is not a complete Docker Engine. The [compatibility contract](docs/COMPATIBILITY.md) is the support boundary. See [Contributing](CONTRIBUTING.md), [Security](SECURITY.md) and the [Apache License 2.0](LICENSE).
+
 This repository started as [research](docs/README.md). Version **0.21.0** targets Apple Container **1.7.x** only (Swift packages pinned to apple/container 1.7.1 and apple/containerization 0.54.0) and rejects 1.6.x; since 0.20.0 it adds `docker system df`, `docker image save` and `history`, container sizes, and every Docker Engine 26.1 `docker ps` filter with recency and limits. DockAir 0.20.0 remains the Apple Container 1.6.x release, and 0.19.0 the 1.3.x release. Compose container recreation and Docker-driver builds from local native images, including the Dev Containers CLI UID-derived image workflow, remain available. Dev Containers Dockerfile builds, local and selected registry Features, two official templates and a manual VS Code forwarding probe have repeatable native scenarios. Journaled Linux ext4 volumes let PostgreSQL/Redis Testcontainers modules use their default data paths. Buildx's Docker driver, Ryuk cleanup, automatic ports, multiple networks with scoped DNS, supervision and terminal recovery remain available. The research's full Docker/Compose/Buildx parity, GPU proxy, guest filesystem agent and memory ballooning remain roadmap items. The [compatibility contract](docs/COMPATIBILITY.md) is the source of truth for shipped behavior.
 
 ## Phase 2: single-gateway developer baseline
@@ -445,4 +447,4 @@ No claim of complete Docker compatibility, zero memory use, fixed boot latency o
 
 ## License
 
-DockAir is licensed under the [Apache License 2.0](LICENSE).
+DockAir is licensed under the [Apache License 2.0](LICENSE). Copyright is in [NOTICE](NOTICE).

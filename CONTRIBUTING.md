@@ -31,7 +31,7 @@ make check   # formatting, Swift tests, offline Node.js and Bun tests
 
 Include `dockair doctor` output, the Docker command or API request, what you expected and what happened. If you can, check whether the same operation fails with Apple's `container` CLI alone; several known failures are upstream defects.
 
-For security issues, follow [SECURITY.md](SECURITY.md) instead of opening a public issue.
+For security issues, follow [SECURITY.md](SECURITY.md) instead of opening a public issue. The [code of conduct](CODE_OF_CONDUCT.md) applies to issues, pull requests and discussions.
 
 ## License
 
