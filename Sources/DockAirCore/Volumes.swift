@@ -85,11 +85,17 @@ extension Store {
         for bind in config["HostConfig"]["Binds"].strings {
             let parts = bind.split(separator: ":", omittingEmptySubsequences: false).map(String.init)
             guard (2...3).contains(parts.count) else { throw invalid("mount must be SOURCE:/absolute/target[:ro|rw]") }
-            if parts.count == 3 && !["ro", "rw"].contains(parts[2]) { throw unsupported("mount option \(parts[2])") }
+            // Moby's `ParseMountRaw` takes a comma list with one of ro/rw and one SELinux relabel
+            // mode (z/Z), which Moby skips when SELinux is off, as it is in every Apple guest.
+            let options = parts.count == 3 ? parts[2].split(separator: ",", omittingEmptySubsequences: false) : []
+            guard options.allSatisfy({ ["ro", "rw", "z", "Z"].contains($0) }),
+                options.filter({ $0 == "ro" || $0 == "rw" }).count <= 1,
+                options.filter({ $0 == "z" || $0 == "Z" }).count <= 1
+            else { throw unsupported("mount option \(parts[2])") }
             let bind = parts[0].hasPrefix("/")
             var request: JSON = [
                 "Type": .string(bind ? "bind" : "volume"), "Source": .string(parts[0]),
-                "Target": .string(parts[1]), "ReadOnly": .bool(parts.count == 3 && parts[2] == "ro"),
+                "Target": .string(parts[1]), "ReadOnly": .bool(options.contains("ro")),
             ]
             // Moby creates a missing `-v` source (`ParseMountRaw` skips the existence check).
             if bind { request["BindOptions"] = ["CreateMountpoint": true] }

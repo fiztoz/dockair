@@ -1,5 +1,20 @@
 # Swift verification record
 
+## `-v` SELinux relabel modes `z` and `Z` (2026-11-16)
+
+**What failed:** Supabase's self-hosted stack (`supabase/docker` at e709326) stopped at `does not support mount option rw,Z`. It mounts its database scripts with `:Z`. DockAir accepted only a single `ro` or `rw`.
+
+**Moby v26.1.0:** `ParseMountRaw` takes a comma list of modes: one of `ro`/`rw` and one SELinux label mode (`z` shared, `Z` private), among others. The relabel runs only when SELinux is enabled.
+
+**Apple 1.7.1 guest:** `/sys/kernel/security/lsm` and `/sys/fs/selinux` are absent, so there is no SELinux to relabel for.
+
+**Fix:** the third field of a `-v` mount is parsed as Moby's comma list. At most one of `ro`/`rw` and at most one of `z`/`Z` are allowed; `z`/`Z` are accepted and ignored. Propagation and consistency modes still return `501`.
+
+**Tests:**
+- `bindOptionsAcceptSELinuxRelabelModes`: `rw,Z`, `z`, `ro,z` and `Z,ro` are accepted with the right access; `rw,ro`, `z,Z`, `rw,shared`, `cached` and an empty option are refused.
+- `bindRelabelDockerClient` (Docker CLI `-v DIR:/scripts:rw,Z`).
+- Accepting only `ro`/`rw` again fails both.
+
 ## `--ulimit` and Compose `ulimits` (2026-11-16)
 
 **What failed:** in the real-world Compose sweep, Plausible Community Edition (`community-edition` at ec6c4da) stopped at `DockAir 0.21.0 does not support option Ulimits`. Its ClickHouse service sets `ulimits: nofile: 262144`.
