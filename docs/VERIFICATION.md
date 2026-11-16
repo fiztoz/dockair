@@ -1,5 +1,19 @@
 # Swift verification record
 
+## Network labels with uppercase keys (2026-11-16)
+
+**What failed:** testcontainers-go's `network.New` returned `LabelError(code: invalid_label_key_content, key: org.testcontainers.sessionId)`.
+
+**Moby v26.1.0:** label keys are not validated beyond being map keys.
+
+**Apple 1.7.1:** `ResourceLabels.validateLabelKey` accepts only lowercase Docker or OCI keys, and DockAir passed the request's labels to the native network.
+
+**Fix:** Docker network labels already live in DockAir's network record, which inspect, list and label filters read. Nothing read them back from Apple. The native network now carries only `io.dockair.id`.
+
+**Tests:** `networkLabelKeysDockerClient` (Docker CLI: create with `org.testcontainers.sessionId`, inspect and a label filter show it, and the native network has only the ownership label). The fixture runtime now rejects uppercase network label keys, as Apple does. With the request's labels passed through again, the test fails.
+
+**Native, Apple Container 1.7.1:** testcontainers-go's network test creates its network, and two containers resolve each other by network alias.
+
 ## Exec that cannot start exits 126 (2026-11-16)
 
 **What failed:** with long names fixed, testcontainers-go's reaper still died. Recorded `docker events` showed 193 `exec_die` events with exit code 125 in 11 seconds, then the reaper's `die`.

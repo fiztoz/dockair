@@ -94,9 +94,10 @@ extension Gateway {
             throw conflict("network already exists: \(name)")
         }
         let id = newID()
-        var labels = q["Labels"].stringMap
-        labels["io.dockair.id"] = id
-        try await runtime.createNetwork(name: name, internalOnly: q["Internal"].bool, subnet: subnet, labels: labels)
+        // Docker labels live in this record. Apple accepts only lowercase network
+        // label keys (`ResourceLabels`), and testcontainers sends `org.testcontainers.sessionId`.
+        try await runtime.createNetwork(
+            name: name, internalOnly: q["Internal"].bool, subnet: subnet, labels: ["io.dockair.id": id])
         let record: JSON = [
             "ID": .string(id), "Name": .string(name), "Created": .string(nowString()),
             "Labels": q["Labels"].isEmpty ? [:] : q["Labels"], "Internal": .bool(q["Internal"].bool),

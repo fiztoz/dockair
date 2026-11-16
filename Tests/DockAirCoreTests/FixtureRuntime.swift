@@ -460,7 +460,11 @@ actor FixtureRuntime: ContainerRuntime {
         return garbageBytes
     }
     func networks() -> [JSON] { Array(networkRecords.values) }
-    func createNetwork(name: String, internalOnly: Bool, subnet: String, labels: [String: String]) {
+    func createNetwork(name: String, internalOnly: Bool, subnet: String, labels: [String: String]) throws {
+        // Apple's `ResourceLabels` accepts only lowercase keys.
+        if let key = labels.keys.first(where: { $0 != $0.lowercased() }) {
+            throw APIError(500, "LabelError(code: invalid_label_key_content, key: \(key))")
+        }
         networkRecords[name] = [
             "id": .string(name), "configuration": ["labels": .strings(labels)],
             "status": ["ipv4Subnet": "10.0.0.0/24", "ipv4Gateway": "10.0.0.1"],
