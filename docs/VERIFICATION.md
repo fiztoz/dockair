@@ -1,5 +1,18 @@
 # Swift verification record
 
+## Named volumes at the image's WORKDIR become ext4 (2026-11-16)
+
+**What failed:** Paperless-ngx's broker (`docker-compose.postgres-tika.yml` at 4610171, `valkey/valkey:9-alpine` with `redisdata:/data`) restarted forever with `chown: .: Operation not permitted`. The image declares no `VOLUME` (`Config.Volumes` is null), only `WORKDIR /data`, so the unconfigured named volume stayed a shared host directory. Its entrypoint runs `chown` on `/data`, the share's root, which VirtioFS refuses.
+
+**Decision (the user's):** keep the rule (ext4 at or under an image `VOLUME`), and also choose ext4 when the mount target is exactly the image's own `WORKDIR` (not a run-time override, and never `/`). Such a volume can be used by one running container at a time, as other ext4 volumes.
+
+**Tests:**
+- `undecidedVolumesBecomeExt4AtTheImageWorkingDirectory` (`/data` with `WORKDIR /data/` is ext4; `/data/cache` below it, or no `WORKDIR`, stays a directory).
+- `workingDirectoryVolumeDockerClient` (Docker CLI: a fixture image with `WORKDIR /data`; `docker volume inspect` then shows `{"size":"64G","type":"ext4"}`).
+- Without the rule, all three tests including the native one fail.
+
+**Native, Apple Container 1.7.1:** `nativeWorkingDirectoryVolume` ran `valkey/valkey:9-alpine` with an unconfigured named volume at `/data`. `valkey-cli ping` answered `PONG`, and `/data` is owned by `valkey`.
+
 ## `no-new-privileges` accepted with a warning (2026-11-16)
 
 **What failed:** Mattermost's compose file (`mattermost/docker` at 12bbeda) sets `security_opt: no-new-privileges:true` on both services, and DockAir returned `501 does not support option SecurityOpt`.

@@ -6,7 +6,7 @@ DockAir 0.17 creates new anonymous volumes as sparse journaled ext4 disks. This 
 
 A named volume created without options (`docker volume create NAME`, Compose's `volumes:` entries, or `-v NAME:/path` creating it) starts undecided. Its first mount chooses the backing:
 
-- **ext4**, when the mount target is at or under a path the image declares as `VOLUME` (for example `postgres` at `/var/lib/postgresql/data`, `mariadb`/`mysql` at `/var/lib/mysql`, `mongo` at `/data/db`, `redis` at `/data`), and the volume is still empty and unreferenced. The disk is sparse with a 64 GiB capacity, and `docker volume inspect` then reports `Options` `{"type":"ext4","size":"64G"}`.
+- **ext4**, when the mount target is at or under a path the image declares as `VOLUME` (for example `postgres` at `/var/lib/postgresql/data`, `mariadb`/`mysql` at `/var/lib/mysql`, `mongo` at `/data/db`, `redis` at `/data`), or exactly at the image's `WORKDIR` (Valkey 9 declares no `VOLUME` but `chown`s its working directory `/data`), and the volume is still empty and unreferenced. The disk is sparse with a 64 GiB capacity, and `docker volume inspect` then reports `Options` `{"type":"ext4","size":"64G"}`.
 - **A shared host directory** otherwise, for good.
 
 Why: Apple's shared directories (VirtioFS) cannot keep Linux owners. Inside a share, `chown` silently does nothing and every file shows as owned by root; on the share's root directory, `chown` and `chmod` fail with `Operation not permitted`. Database initializers `chown` their data directory and refuse one they do not own, so they fail on shared directories.

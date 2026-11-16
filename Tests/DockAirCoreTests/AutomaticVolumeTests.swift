@@ -118,3 +118,97 @@ func automaticVolumesDockerClient() async throws {
         throw error
     }
 }
+
+/// Valkey and Redis declare no VOLUME but `chown` their WORKDIR, `/data`, so a named volume
+/// mounted exactly there becomes ext4; one mounted below it, or without a WORKDIR, does not.
+@Test func undecidedVolumesBecomeExt4AtTheImageWorkingDirectory() throws {
+    let directory = try temporaryDirectory()
+    defer { try? FileManager.default.removeItem(atPath: directory) }
+    let store = try Store(directory: directory)
+    for name in ["redisdata", "below", "unset"] { _ = try store.createVolume(name: name) }
+    #expect(
+        try store.resolveMounts(["HostConfig": ["Binds": ["redisdata:/data"]]], imageWorkingDirectory: "/data/").0
+            .first?.filesystem == "ext4")
+    #expect(
+        try store.resolveMounts(["HostConfig": ["Binds": ["below:/data/cache"]]], imageWorkingDirectory: "/data").0
+            .first?.filesystem == nil)
+    #expect(
+        try store.resolveMounts(["HostConfig": ["Binds": ["unset:/data"]]]).0.first?.filesystem == nil)
+}
+
+@Test(.enabled(if: (try? executablePath("docker")) != nil))
+func workingDirectoryVolumeDockerClient() async throws {
+    let directory = try temporaryDirectory()
+    defer { try? FileManager.default.removeItem(atPath: directory) }
+    let runtime = FixtureRuntime()
+    await runtime.addImage([
+        "configuration": [
+            "name": "docker.io/library/valkeyish:1", "creationDate": "2026-09-08T00:00:00Z",
+            "descriptor": ["digest": .string("sha256:" + String(repeating: "7", count: 64))],
+        ],
+        "variants": [
+            [
+                "platform": ["os": "linux", "architecture": "arm64"], "size": 10,
+                "config": ["config": ["WorkingDir": "/data", "Cmd": ["valkey-server"]], "rootfs": ["type": "layers"]],
+            ]
+        ],
+    ])
+    let store = try Store(directory: directory + "/state")
+    let server = try await GatewayServer.start(
+        gateway: Gateway(store: store, runtime: runtime), socket: directory + "/docker.sock")
+    var environment = ProcessInfo.processInfo.environment.filter { !$0.key.hasPrefix("DOCKER_") }
+    environment["DOCKER_CONFIG"] = directory + "/docker-config"
+    environment["DOCKER_HOST"] = "unix://" + server.socket
+    try privateDirectory(environment["DOCKER_CONFIG"]!)
+    let docker = ProcessRunner(binary: try executablePath("docker"), environment: environment)
+    do {
+        #expect(try await docker.run(["volume", "create", "redisdata"]).code == 0)
+        let created = try await docker.run(["create", "-v", "redisdata:/data", "docker.io/library/valkeyish:1"])
+        #expect(created.code == 0, "\(String(decoding: created.stderr, as: UTF8.self))")
+        let options = try await docker.run(["volume", "inspect", "-f", "{{json .Options}}", "redisdata"])
+        #expect(String(decoding: options.stdout, as: UTF8.self) == "{\"size\":\"64G\",\"type\":\"ext4\"}\n")
+        await server.stop()
+    } catch {
+        await server.stop()
+        throw error
+    }
+}
+
+/// Paperless-ngx's broker: the official image's entrypoint `chown`s `/data` and exits when
+/// that fails, as it did on a shared host directory.
+@Test(.enabled(if: ProcessInfo.processInfo.environment["DOCKAIR_TEST_RUNTIME"] != nil))
+func nativeWorkingDirectoryVolume() async throws {
+    let directory = try temporaryDirectory()
+    defer { try? FileManager.default.removeItem(atPath: directory) }
+    let runtime = try await NativeRuntime()
+    let store = try Store(directory: directory + "/state")
+    let server = try await GatewayServer.start(
+        gateway: Gateway(store: store, runtime: runtime), socket: directory + "/docker.sock")
+    var environment = ProcessInfo.processInfo.environment.filter { !$0.key.hasPrefix("DOCKER_") }
+    environment["DOCKER_CONFIG"] = directory + "/docker-config"
+    environment["DOCKER_HOST"] = "unix://" + server.socket
+    try privateDirectory(environment["DOCKER_CONFIG"]!)
+    let docker = ProcessRunner(binary: try executablePath("docker"), environment: environment)
+    let name = "dockair-workdir-" + newID().prefix(10)
+    @Sendable func cleanup() async {
+        await server.stop()
+        for record in store.snapshot().containers.values { try? await runtime.delete(record.runtimeName, force: true) }
+    }
+    do {
+        _ = try await docker.run(["volume", "create", String(name)])
+        let started = try await docker.run(
+            ["run", "-d", "--name", String(name), "-v", String(name) + ":/data", "valkey/valkey:9-alpine"],
+            timeout: .seconds(300))
+        #expect(started.code == 0, "\(String(decoding: started.stderr, as: UTF8.self))")
+        try await eventually {
+            String(decoding: try await docker.run(["exec", String(name), "valkey-cli", "ping"]).stdout, as: UTF8.self)
+                == "PONG\n"
+        }
+        let owner = try await docker.run(["exec", String(name), "stat", "-c", "%U", "/data"])
+        #expect(String(decoding: owner.stdout, as: UTF8.self) == "valkey\n")
+        await cleanup()
+    } catch {
+        await cleanup()
+        throw error
+    }
+}

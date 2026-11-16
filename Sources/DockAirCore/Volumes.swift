@@ -77,10 +77,11 @@ extension Store {
     }
 
     func resolveMounts(
-        _ config: JSON, imageVolumes: [String] = [], engineSocket: String? = nil,
+        _ config: JSON, imageVolumes: [String] = [], imageWorkingDirectory: String = "", engineSocket: String? = nil,
         hostDockerSocket: String = "/var/run/docker.sock"
     ) throws -> ([ResolvedMount], [String]) {
         let declared = imageVolumes.map { FilePath($0).lexicallyNormalized().string }
+        let workingDirectory = FilePath(imageWorkingDirectory).lexicallyNormalized().string
         var requests = config["HostConfig"]["Mounts"].array
         for bind in config["HostConfig"]["Binds"].strings {
             let parts = bind.split(separator: ":", omittingEmptySubsequences: false).map(String.init)
@@ -173,8 +174,13 @@ extension Store {
                     if isNew { created.append(name) }
                     if snapshot().undecidedVolumes.contains(name) {
                         // Image-declared paths hold data whose owner the image sets, such as a
-                        // database directory; Apple's shared directories cannot keep owners.
-                        let data = declared.contains { target == $0 || target.hasPrefix($0 + "/") }
+                        // database directory; Apple's shared directories cannot keep owners. An
+                        // image's WORKDIR mounted as a volume is its data directory too: Redis and
+                        // Valkey declare none but `chown` their working directory.
+                        let data =
+                            declared.contains { target == $0 || target.hasPrefix($0 + "/") }
+                            || (workingDirectory.hasPrefix("/") && workingDirectory != "/"
+                                && target == workingDirectory)
                         volume = try settleVolumeBacking(
                             name, ext4: data && !resolved.contains(where: { $0.name == name }))
                     }
