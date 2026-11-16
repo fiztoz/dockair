@@ -1,5 +1,29 @@
 # Swift verification record
 
+## Manual five-stage IDE check on Apple Container 1.7.1 (2026-11-16)
+
+**Why:** the manual editor check had last passed on DockAir 0.19 with Apple Container 1.3.1. The automated API soak passed earlier the same day; this repeats the operator-confirmed check.
+
+**Setup:**
+- `node examples/devcontainers/verify-ide.mjs prepare` with the defaults: 2 GiB, one vCPU, no timer flag, no init image override.
+- Protocol 3, `bin/dockair` built from a4ae23f, stock 1.7.1 guest.
+- VS Code 1.146.0 with Dev Containers 0.473.0, launched with the printed isolated-profile arguments.
+- The operator ran each stage in the remote editor and confirmed a clean save before each `--editor-ready` checkpoint.
+
+**Result:** `devcontainers-ide-ok: terminal, repeated editor saves, window reload, gateway reconnection and settled save; unchanged guest run`.
+
+| Stage | Checkpoint (UTC) |
+| --- | --- |
+| `initial` (terminal proof plus first save) | 01:10:56 |
+| `repeat` | 01:15:39 |
+| `reload` (Developer: Reload Window) | 01:17:02 |
+| `reconnect` (private gateway restarted at 01:17:11) | 01:17:49 |
+| `settled` | 01:21:10 |
+
+Every checkpoint matched host and guest contents exactly, found `.vscode-server` running, and kept the guest's native start time (01:08:19).
+
+**One failed attempt:** the first `repeat` check (01:13:33) failed because the saved file lacked its final newline. My stage instruction had not repeated that requirement; it was not an editor or gateway fault. The operator added the newline and saved, and the same stage passed. The failure stays in the session as `lastFailure`.
+
 ## 15-minute IDE API soak on Apple Container 1.7.1 (2026-11-16)
 
 **Why:** the soak had last passed with the 0.42.0 patched guest (DockAir 0.19, Apple Container 1.3.1), and was never re-run on the stock 1.6.0 or 1.7.1 guests.
