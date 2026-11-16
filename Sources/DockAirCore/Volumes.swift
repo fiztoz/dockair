@@ -221,12 +221,49 @@ extension Store {
                 }
                 resolved[index].source = URL(fileURLWithPath: source).resolvingSymlinksInPath().path
             }
+            // Database data on a bind mount, such as `./postgres:/var/lib/postgresql/data`: VirtioFS
+            // cannot keep Linux owners, so a new or empty source folder at, under or above an image
+            // VOLUME path holds a sparse ext4 disk that is mounted instead (the user's decision).
+            for index in resolved.indices where resolved[index].type == "bind" {
+                let target = FilePath(resolved[index].destination).lexicallyNormalized().string
+                guard
+                    declared.contains(where: {
+                        target == $0 || target.hasPrefix($0 + "/") || $0.hasPrefix(target + "/")
+                    }), let disk = try bindVolumeDisk(resolved[index].source)
+                else { continue }
+                guard !resolved.contains(where: { $0.name == disk }) else {
+                    throw conflict("ext4 volume can be mounted only once per container: \(disk)")
+                }
+                resolved[index].source = disk
+                resolved[index].name = disk
+                resolved[index].filesystem = "ext4"
+            }
             return (resolved, created)
         } catch {
             for name in created { try? removeVolume(name) }
             throw error
         }
     }
+}
+
+let bindVolumeDiskName = ".dockair-volume.ext4"
+
+/// The disk backing a database bind mount: formatted when the folder is empty (Finder's
+/// `.DS_Store` aside), reused when it holds only that disk, and nil when it holds anything else,
+/// so existing files are never hidden behind a disk.
+func bindVolumeDisk(_ folder: String) throws -> String? {
+    var info = stat()
+    guard lstat(folder, &info) == 0, info.st_mode & S_IFMT == S_IFDIR else { return nil }
+    let disk = folder + "/" + bindVolumeDiskName
+    let entries = try FileManager.default.contentsOfDirectory(atPath: folder).filter { $0 != ".DS_Store" }
+    if entries.isEmpty {
+        try formatLinuxVolume(disk, size: automaticVolumeSize)
+        return disk
+    }
+    guard entries == [bindVolumeDiskName] else { return nil }
+    guard lstat(disk, &info) == 0, info.st_mode & S_IFMT == S_IFREG, info.st_uid == getuid(), info.st_nlink == 1
+    else { throw conflict("bind volume disk is not a regular file owned by this user: \(disk)") }
+    return disk
 }
 
 extension Store {

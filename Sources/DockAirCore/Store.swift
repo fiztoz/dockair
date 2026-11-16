@@ -58,8 +58,10 @@ public struct ResolvedMount: Codable, Sendable {
         case filesystem = "Filesystem"
     }
     var docker: JSON {
+        // A database bind backed by ext4 still reports its host folder, as Docker would.
+        let shown = type == "bind" && filesystem == "ext4" ? (source as NSString).deletingLastPathComponent : source
         var result: JSON = [
-            "Type": .string(type), "Source": .string(source), "Destination": .string(destination),
+            "Type": .string(type), "Source": .string(shown), "Destination": .string(destination),
             "Mode": .string(rw ? "rw" : "ro"), "RW": .bool(rw), "Propagation": "rprivate",
         ]
         if type == "volume" {

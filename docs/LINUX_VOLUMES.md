@@ -15,6 +15,19 @@ Why: Apple's shared directories (VirtioFS) cannot keep Linux owners. Inside a sh
 
 Docker Desktop, OrbStack, Colima and similar engines run every container in one Linux VM, where a volume is a directory on that VM's disk: many containers can share it and keep owners. Apple Container gives each container its own VM. Its kernel has no NFS client and no 9p transport other than virtio, and its container API mounts only block devices, VirtioFS and tmpfs, so DockAir cannot serve one Linux filesystem to several VMs at once (see apple/container #1413 and #1911). Shared host directories remain the way to share live data between running containers.
 
+## Database data on bind mounts
+
+Many official compose files keep database data in a project folder, for example Immich's `./postgres:/var/lib/postgresql/data`, Supabase's `./volumes/db/data` and Mattermost's `./volumes/db/var/lib/postgresql/data`. A bind mount is a VirtioFS share of that folder, which cannot keep Linux owners, so PostgreSQL refuses to start in it.
+
+When a bind mount's target is at, under or above a path the image declares as `VOLUME`, and its source folder is new (created by DockAir), empty (apart from Finder's `.DS_Store`) or holds only DockAir's disk, DockAir stores a sparse 64 GiB ext4 disk at `<folder>/.dockair-volume.ext4` and mounts that instead:
+- The database works and its data stays in the folder you chose, but as one disk file rather than loose files.
+- The disk is reused on later runs and survives `docker compose down -v`, as a bind mount's files would.
+- `docker inspect` still reports the folder as the bind's `Source`.
+- Like other ext4 volumes, the disk can be used by one running container at a time.
+- A folder that already holds other files is never hidden: it stays a plain bind mount.
+
+To keep the files loose instead, put anything else in the folder before the first start.
+
 ## Persistent named storage
 
 ```sh

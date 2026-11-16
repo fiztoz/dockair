@@ -1,5 +1,29 @@
 # Swift verification record
 
+## Database data on bind mounts uses an ext4 disk in the folder (2026-11-16)
+
+**What failed:** three of seven official stacks keep PostgreSQL data on a bind mount:
+- Immich v3.4.1: `${DB_DATA_LOCATION}:/var/lib/postgresql/data`, which failed with `chmod: changing permissions of '/var/lib/postgresql/data': Operation not permitted`.
+- Supabase at e709326: `./volumes/db/data:/var/lib/postgresql/data:Z`; the database restarted forever.
+- Mattermost at 12bbeda: `./volumes/db/var/lib/postgresql/data:/var/lib/postgresql`.
+
+A bind mount is a Virtualization.framework VirtioFS share. It shows files as root-owned, refuses `chown`/`chmod` on its root, and has no ownership emulation or subpath option, so PostgreSQL cannot own its data directory.
+
+**Decision (the user's):** a bind mount qualifies when its target overlaps an image `VOLUME` path (at, under or above it) and its source folder is new, empty (apart from `.DS_Store`) or holds only DockAir's disk. For such a bind, DockAir formats a sparse 64 GiB ext4 disk at `<folder>/.dockair-volume.ext4` and mounts it.
+
+**Fix:**
+- The disk is checked as named ext4 disks are: a regular file you own, with a single link and no symlink. It is reused on later runs.
+- Its path is the mount's name, so the existing check allows one running container per disk, even across two containers binding the same folder.
+- Inspect reports the folder as the bind's `Source`.
+- A folder holding any other file stays a plain bind mount, so nothing is ever hidden.
+
+**Tests:**
+- `databaseBindMountsBecomeExt4WhenTheirFolderIsNewOrEmpty`: a created folder, then the same disk reused (same inode); a target above the `VOLUME`, one below a declared parent (postgres 18), and a `.DS_Store`-only folder; a folder holding `PG_VERSION` and an `/app` bind stay plain; a disk replaced by a symlink is refused.
+- `databaseBindMountDockerClient` (Docker CLI: inspect shows `bind <folder>`, and the disk exists).
+- Without the conversion, all three tests fail. The native one times out with PostgreSQL never ready, which reproduces the original failure.
+
+**Native, Apple Container 1.7.1:** `nativeDatabaseBindMount` ran `postgres:17.6-alpine` with `-v <tmp>/postgres:/var/lib/postgresql/data`, created and filled a table, and removed the container. A second container on the same folder read the row back. The folder then held only `.dockair-volume.ext4`.
+
 ## Named volumes at the image's WORKDIR become ext4 (2026-11-16)
 
 **What failed:** Paperless-ngx's broker (`docker-compose.postgres-tika.yml` at 4610171, `valkey/valkey:9-alpine` with `redisdata:/data`) restarted forever with `chown: .: Operation not permitted`. The image declares no `VOLUME` (`Config.Volumes` is null), only `WORKDIR /data`, so the unconfigured named volume stayed a shared host directory. Its entrypoint runs `chown` on `/data`, the share's root, which VirtioFS refuses.
