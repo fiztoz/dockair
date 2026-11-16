@@ -80,7 +80,7 @@ extension Gateway {
         try validateCreate(config)
         let id = newID()
         let name = request.value("name").isEmpty ? "dockair-" + newID().prefix(12) : request.value("name")
-        try checkName(String(name))
+        try checkName(String(name), limit: nil)
         guard name.count >= 2 else { throw invalid("Apple Container requires a name of at least two characters") }
         let snapshot = store.snapshot()
         if snapshot.containers.values.contains(where: { $0.name.lowercased() == name.lowercased() }) {
@@ -119,9 +119,10 @@ extension Gateway {
         let (mounts, created) = try store.resolveMounts(
             config, imageVolumes: Array(imageConfig["Volumes"].object.keys), engineSocket: engineSocket)
         // A renamed Docker container retains its native identity. Compose can
-        // then reuse the old Docker name while both VMs still exist.
+        // then reuse the old Docker name while both VMs still exist. Apple's
+        // container IDs are at most 63 characters (`ManagedContainer.nameValid`).
         let runtimeName =
-            snapshot.containers.values.contains { $0.runtimeName.lowercased() == name.lowercased() }
+            name.count > 63 || snapshot.containers.values.contains { $0.runtimeName.lowercased() == name.lowercased() }
             ? "dockair-" + id.prefix(48) : String(name)
         var record = ContainerRecord(
             id: id, name: String(name), runtimeName: runtimeName,
@@ -211,7 +212,7 @@ extension Gateway {
         else { throw invalid("rename needs exactly one name and no body") }
         let requested = request.value("name")
         let name = requested.hasPrefix("/") ? String(requested.dropFirst()) : requested
-        try checkName(name)
+        try checkName(name, limit: nil)
         let (record, native) = try await lookup(ref)
         if let native, native["configuration"]["labels"]["io.dockair.id"].string != record.id {
             throw conflict("container ownership changed before rename")

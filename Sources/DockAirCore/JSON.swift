@@ -110,10 +110,15 @@ func conflict(_ message: String) -> APIError { APIError(409, message) }
 func unsupported(_ feature: String) -> APIError {
     APIError(501, "DockAir \(dockAirVersion) does not support \(feature); see docs/COMPATIBILITY.md")
 }
-func checkName(_ name: String) throws {
-    guard name.count <= 63, name.range(of: "^[A-Za-z0-9][A-Za-z0-9_.-]*$", options: .regularExpression) != nil else {
+/// Moby's name characters (`daemon/names`). Container names have no length limit there, so
+/// callers pass `limit: nil` for them; network and volume names keep 63.
+func checkName(_ name: String, limit: Int? = 63) throws {
+    guard name.count <= limit ?? .max,
+        name.range(of: "^[A-Za-z0-9][A-Za-z0-9_.-]*$", options: .regularExpression) != nil
+    else {
+        let length = limit.map { "1–\($0) " } ?? ""
         throw invalid(
-            "name must be 1–63 letters, digits, dots, underscores or hyphens, starting with a letter or digit")
+            "name must be \(length)letters, digits, dots, underscores or hyphens, starting with a letter or digit")
     }
 }
 func checkReference(_ ref: String) throws {

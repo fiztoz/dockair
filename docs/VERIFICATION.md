@@ -1,5 +1,21 @@
 # Swift verification record
 
+## Container names longer than 63 characters (2026-11-16)
+
+**What failed:** every testcontainers-go 0.45 test failed before its own container: creating the reaper returned `400 name must be 1–63 letters…`. testcontainers-go names it `reaper_` plus the 64-character session ID (71 characters).
+
+**Moby v26.1.0:** container names match `^/?[a-zA-Z0-9][a-zA-Z0-9_.-]+$` with no length limit.
+
+**Apple 1.7.1:** a container ID is at most 63 characters (`ManagedContainer.nameValid`), and DockAir used the Docker name as the native ID.
+
+**Fix:**
+- Container create and rename check Moby's characters without a length limit. Network and volume names keep 63.
+- A name longer than 63 gets the native ID `dockair-` plus 48 ID characters, which renamed containers already used when their old name was reused.
+
+**Tests:** `containerNamesHaveNoLengthLimitButOtherNamesKeepSixtyThree`, and `longContainerNameDockerClient` (Docker CLI: a 71-character create, a 63-character name keeping its native ID, a rename to a longer name, and a 64-character volume name still refused). With the native-ID change reverted, the CLI test fails.
+
+**Native, Apple Container 1.7.1:** the testcontainers-go reaper was created as `reaper_<session>` and started.
+
 ## Build-cache prunes return builder disk space to macOS (2026-11-16)
 
 **What was observed:** after each cleanup pruned the builder back to the user's 321 cache records, its sparse `rootfs.ext4` still grew (4.6, 6.0, 7.4, 6.3 GB). BuildKit's own accounting was consistent: `buildctl du` reported 4.04 GB = 2.8 GB snapshots + 1.0 GB content. In one measurement the VM used 2.47 GB while the host file held 6.35 GB. A later manual `fstrim` brought it to 3.13 GB.

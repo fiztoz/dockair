@@ -31,7 +31,7 @@ Target: Apple Container **1.7.x** only (signed release 1.7.1), Docker Engine API
 
 Only containers created by DockAir are exposed for Docker lifecycle operations. Image storage is shared with the selected Apple Container service. The native default network and DockAir-created networks are visible. Keep each DockAir data directory with the runtime it manages.
 
-Container rename changes the persisted Docker name while preserving the native name, guest hostname and explicit network aliases. Compose can create a replacement under the old Docker name while the renamed VM exists; the replacement receives a distinct native identity. Name uniqueness is case insensitive and persistence failures preserve the previous name.
+Container rename changes the persisted Docker name while preserving the native name, guest hostname and explicit network aliases. Compose can create a replacement under the old Docker name while the renamed VM exists; the replacement receives a distinct native identity. Name uniqueness is case insensitive and persistence failures preserve the previous name. Container names use Moby's characters with no length limit; a name longer than Apple's 63-character container ID (`testcontainers-go` names its reaper `reaper_` plus a 64-character session ID) gets a distinct native identity, `dockair-` and an ID prefix. Network and volume names stay at 63 characters.
 
 ## Deliberate limits
 
