@@ -66,7 +66,7 @@ func execOutputSurvivesPausedReader(paused: Bool, startupFailure: Bool) async th
             while True:
                 head = f.read(8)
                 if not head: break
-                channel = 2 if sys.argv[4] == '1' else 1
+                channel = 1
                 assert len(head) == 8 and head[:4] == bytes([channel, 0, 0, 0]), head
                 data = f.read(int.from_bytes(head[4:], 'big'))
                 result.extend(data)
@@ -83,7 +83,7 @@ func execOutputSurvivesPausedReader(paused: Bool, startupFailure: Bool) async th
         let inspect = await gateway.handle(try Request(method: "GET", uri: "/exec/\(id)/json"))
         let state = try JSON.decode(inspect.body)
         #expect(!state["Running"].bool)
-        #expect(state["ExitCode"].int == (startupFailure ? 125 : 0))
+        #expect(state["ExitCode"].int == (startupFailure ? 126 : 0))
         await server.stop()
     } catch {
         await server.stop()

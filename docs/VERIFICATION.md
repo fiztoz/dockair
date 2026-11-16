@@ -1,5 +1,27 @@
 # Swift verification record
 
+## Exec that cannot start exits 126 (2026-11-16)
+
+**What failed:** with long names fixed, testcontainers-go's reaper still died. Recorded `docker events` showed 193 `exec_die` events with exit code 125 in 11 seconds, then the reaper's `die`.
+- testcontainers-go's listening-port wait runs `/bin/sh -c …` inside the container. Ryuk's image has no shell.
+- The client treats 126 or 127 as "no shell, external check only" and retries on anything else.
+- Its external check meanwhile connects to Ryuk and disconnects. Ryuk counts that as a client leaving and shuts down after its 10-second reconnection timeout.
+
+**Moby v26.1.0:**
+- `ContainerExecStart` sets exit code 126 whenever the process fails to start (`daemon/exec.go`).
+- An attached `postContainerExecStart` writes the error and `\r\n` to stdout and returns success. A detached one returns the error.
+
+**Fix:**
+- A failure before the native started callback exits 126, with the diagnostic on stdout.
+- A failure after it, or a cancelled start, keeps 125 on stderr.
+- Detached starts still return the HTTP error.
+
+**Tests:**
+- `execStartFailureDockerClient` (Docker CLI: `docker exec` of a command that cannot start exits 126 with the error on stdout, and a later exec works). With 125 restored, it fails.
+- The existing startup-failure tests now expect 126 and stdout.
+
+**Native, Apple Container 1.7.1:** `docker exec` of `/bin/sh` in `testcontainers/ryuk:0.14.0` fails with Apple's `failed to find target executable`. testcontainers-go's reaper now passes its wait, and the generic suite passes with Ryuk enabled.
+
 ## Container names longer than 63 characters (2026-11-16)
 
 **What failed:** every testcontainers-go 0.45 test failed before its own container: creating the reaper returned `400 name must be 1–63 letters…`. testcontainers-go names it `reaper_` plus the 64-character session ID (71 characters).

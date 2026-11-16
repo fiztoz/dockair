@@ -1,4 +1,5 @@
 import Foundation
+import Synchronization
 
 struct ExecSession: Sendable {
     let id: String, containerID: String, runtimeName: String, request: JSON
@@ -225,11 +226,13 @@ extension Gateway {
         let startup = Task { await starts.first(where: { _ in true }) }
         let task = Task {
             defer { started.finish() }
+            let processStarted = Mutex(false)
             let code: Int32
             do {
                 code = try await runtime.execute(
                     current.runtimeName, request: current.request, stdin: current.console.stdin,
                     started: {
+                        processStarted.withLock { $0 = true }
                         await current.console.connected($0)
                         started.yield(.success(()))
                         started.finish()
@@ -243,12 +246,16 @@ extension Gateway {
                 started.yield(.failure(APIError(502, "runtime did not report exec startup")))
                 started.finish()
             } catch {
-                code = 125
+                // Moby reports 126 for a process that could not start, such as a
+                // missing executable, and writes the error to stdout (daemon/exec.go,
+                // postContainerExecStart). Later failures are the gateway's own.
+                let startupFailed = !processStarted.withLock { $0 } && !Task.isCancelled
+                code = startupFailed ? 126 : 125
                 // Release startup before an attached diagnostic can wait for
                 // the socket consumer. Detached callers receive the HTTP error.
                 started.yield(.failure(runtimeError(error)))
                 started.finish()
-                if let output { try? await output.write(2, Data("DockAir: \(error)\n".utf8)) }
+                if let output { try? await output.write(startupFailed ? 1 : 2, Data("DockAir: \(error)\n".utf8)) }
             }
             await current.console.finish()
             self.finishExec(current.id, code: code)

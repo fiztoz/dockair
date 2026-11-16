@@ -183,7 +183,7 @@ func detachedExecRetainsExactExitStatusAndEvents(code: Int32) async throws {
         #expect(await session.console.finished)
         #expect(await fixture.gateway.execs[id]?.completed == true)
         let state = try await fixture.inspect(id)
-        #expect(!state["Running"].bool && state["ExitCode"].int == 125)
+        #expect(!state["Running"].bool && state["ExitCode"].int == 126)
         #expect(await fixture.gateway.handle(try fixture.startRequest(id)).status == 409)
     }
 }
@@ -201,11 +201,11 @@ func detachedExecRetainsExactExitStatusAndEvents(code: Int32) async throws {
         try await fixture.gateway.beginExec(session, output: output)
         var frames = output.stream.makeAsyncIterator()
         let diagnostic = try #require(try await frames.next())
-        #expect(diagnostic.stream == 2)
+        #expect(diagnostic.stream == 1)
         #expect(String(decoding: diagnostic.data, as: UTF8.self).contains("fixture startup failed"))
         await output.delivered(diagnostic.delivery)
         #expect(try await frames.next() == nil)
-        #expect(try await fixture.inspect(id)["ExitCode"].int == 125)
+        #expect(try await fixture.inspect(id)["ExitCode"].int == 126)
         try await eventually { await fixture.gateway.execTasks.isEmpty }
     }
 }
