@@ -1,5 +1,26 @@
 # Swift verification record
 
+## Copy-up keeps extended attributes on ext4 volumes (2026-11-16)
+
+**Gap:** copy-up (`597c502`) skipped extended attributes, so a file capability such as `ping`'s `cap_net_raw+ep`, `user.*` attributes and ACLs were lost in a new volume. Moby's `copyExistingContents` uses continuity's `fs.CopyDir`, which copies them.
+
+**Apple 0.54.0:** `EXT4.Formatter.create(..., xattrs:)` writes attributes inline in the inode's 96 spare bytes, or in an attribute block. `EXT4Reader` decodes them only inside `export`, into `ExtendedAttribute` values whose fields are internal.
+
+**Fix:**
+- `ImageTree` parses each inode's attributes itself. Inline attributes follow the `0xEA020000` magic in `inlineXattrs`; block attributes follow the 32-byte block header.
+- Each entry is the name length, the name index (names come from Apple's public `decompressName`), the value offset and size, then the padded name. Four zero bytes end the list.
+- Bounds are checked, `system.data` is dropped, and values in a separate inode return `501`.
+- `populateLinuxVolume` passes the attributes to `Formatter.create` for directories, files and symlinks.
+- **Not covered:** the volume's top directory keeps its owner and mode but not its attributes, because the formatter's replace path for the existing root sets only mode and owners, and there is no public setter. Host-directory volumes get none.
+
+**Tests:**
+- `copyUpReadsAnImageSubtreeWithOwnersLinksAndHardlinks` reads a directory attribute, and a file's 20-byte `security.capability` with a 200-byte block-stored `user.block`.
+- `copyUpPopulatesExt4VolumesWithOwnersAndHostVolumesWithModes` reads them back from the new volume, with the root's empty set recorded.
+- `extendedAttributeParserRejectsMalformedBuffers`.
+- Dropping the file attributes fails the unit and native tests.
+
+**Native, Apple Container 1.7.1:** `nativeCopyUpKeepsExtendedAttributes` imported a root filesystem whose `/data` entries carry PAX `SCHILY.xattr` records, then created a container with an ext4 volume at `/data`. The volume disk, read on the host, has `user.dockair` on `nested`, and `user.dockair` plus the capability bytes on `nested/ping`, so Apple's unpacker and copy-up both kept them.
+
 ## Buildx's silent docker-container fallback is refused (2026-11-16)
 
 **Why:** with `--privileged` accepted (`d1093ff`), a `/grpc` failure no longer stopped Buildx's fallback builder. It would start without telling anyone, with a cold cache, a growing disk, and an `unless-stopped` restart at every gateway start, while hiding why Apple's builder was down.

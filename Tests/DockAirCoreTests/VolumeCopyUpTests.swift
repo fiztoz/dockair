@@ -5,8 +5,13 @@ import Testing
 
 @testable import DockAirCore
 
+/// File capabilities as `setcap cap_net_raw+ep` writes them (VFS_CAP_REVISION_2).
+let capabilityXattr = Data([0x01, 0x00, 0x00, 0x02, 0x00, 0x20, 0x00, 0x00] + [UInt8](repeating: 0, count: 12))
+/// Too large for the inode's 96 spare bytes, so the formatter stores it in an attribute block.
+let blockXattr = Data((0..<200).map { UInt8($0 % 251) })
+
 /// A root filesystem like an image's: a database directory owned by uid 999, a nested
-/// tree, short and long symlinks, and a hardlink pair.
+/// tree, short and long symlinks, a hardlink pair, and extended attributes inline and in a block.
 func imageRootfs(_ path: String) throws {
     FileManager.default.createFile(atPath: path, contents: nil)
     let formatter = try EXT4.Formatter(FilePath(path), minDiskSize: 64 << 20)
@@ -17,7 +22,8 @@ func imageRootfs(_ path: String) throws {
         try formatter.create(path: FilePath(directory), mode: EXT4.Inode.Mode(.S_IFDIR, 0o755))
     }
     try formatter.create(
-        path: FilePath("/var/lib/db"), mode: EXT4.Inode.Mode(.S_IFDIR, 0o700), ts: times, uid: 999, gid: 998)
+        path: FilePath("/var/lib/db"), mode: EXT4.Inode.Mode(.S_IFDIR, 0o700), ts: times, uid: 999, gid: 998,
+        xattrs: ["user.dockair": Data("directory".utf8)])
     try formatter.create(
         path: FilePath("/var/lib/db/nested"), mode: EXT4.Inode.Mode(.S_IFDIR, 0o750), uid: 999, gid: 998)
     let payload = InputStream(data: Data((0..<300_000).map { UInt8($0 % 251) }))
@@ -25,7 +31,8 @@ func imageRootfs(_ path: String) throws {
     defer { payload.close() }
     try formatter.create(
         path: FilePath("/var/lib/db/nested/data.bin"), mode: EXT4.Inode.Mode(.S_IFREG, 0o640), ts: times,
-        buf: payload, uid: 999, gid: 998)
+        buf: payload, uid: 999, gid: 998,
+        xattrs: ["security.capability": capabilityXattr, "user.block": blockXattr])
     try formatter.link(link: FilePath("/var/lib/db/hardlink.bin"), target: FilePath("/var/lib/db/nested/data.bin"))
     try formatter.create(
         path: FilePath("/var/lib/db/short"), link: FilePath("nested/data.bin"),
@@ -54,6 +61,9 @@ func imageRootfs(_ path: String) throws {
     #expect(byPath["short"]?.kind == .symlink("nested/data.bin"))
     #expect(byPath["long"]?.kind == .symlink(String(repeating: "a/", count: 40) + "target"))
     #expect(byPath["nested/data.bin"]?.times.modification.timeIntervalSince1970 == 1_700_000_000)
+    #expect(entries.first?.xattrs == ["user.dockair": Data("directory".utf8)])
+    #expect(byPath["hardlink.bin"]?.xattrs == ["security.capability": capabilityXattr, "user.block": blockXattr])
+    #expect(byPath["short"]?.xattrs.isEmpty == true)
     // Parents precede their children.
     #expect(entries.firstIndex { $0.path == "nested" }! < entries.firstIndex { $0.path == "nested/data.bin" }!)
 }
@@ -82,6 +92,10 @@ func imageRootfs(_ path: String) throws {
     #expect(copied.contains { $0.path == "long" && $0.kind == .symlink(String(repeating: "a/", count: 40) + "target") })
     #expect(copied.contains { $0.path == "short" && $0.kind == .symlink("nested/data.bin") })
     #expect(!FileManager.default.fileExists(atPath: disk + ".copy-up"))
+    let copiedByPath = Dictionary(uniqueKeysWithValues: copied.map { ($0.path, $0) })
+    // Apple's formatter keeps the root it creates and cannot give it attributes afterwards.
+    #expect(copiedByPath[""]?.xattrs == [:])
+    #expect(copiedByPath["hardlink.bin"]?.xattrs == ["security.capability": capabilityXattr, "user.block": blockXattr])
 
     let host = directory + "/_data"
     try FileManager.default.createDirectory(atPath: host, withIntermediateDirectories: false)
@@ -144,4 +158,19 @@ func copyUpDockerClient() async throws {
         await server.stop()
         throw error
     }
+}
+
+@Test func extendedAttributeParserRejectsMalformedBuffers() throws {
+    var result: [String: Data] = [:]
+    #expect(throws: APIError.self) { try parseExtendedAttributes([0, 0, 0, 0], entries: 4, values: 4, into: &result) }
+    // Header, then one entry (name "a", index 1 = "user.") whose value runs past the buffer.
+    var buffer: [UInt8] = [0x00, 0x00, 0x02, 0xEA]
+    buffer += [1, 1, 0x40, 0x00, 0, 0, 0, 0, 0x10, 0, 0, 0, 0, 0, 0, 0] + Array("a".utf8) + [0, 0, 0]
+    #expect(throws: APIError.self) { try parseExtendedAttributes(buffer, entries: 4, values: 4, into: &result) }
+    // The same entry with its value in bounds parses, and four zero bytes end the list.
+    buffer[6] = 24
+    buffer[12] = 3
+    buffer += [0, 0, 0, 0] + Array("yes".utf8)
+    try parseExtendedAttributes(buffer, entries: 4, values: 4, into: &result)
+    #expect(result == ["user.a": Data("yes".utf8)])
 }

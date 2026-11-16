@@ -25,10 +25,13 @@ struct ImageTreeEntry {
     let uid: UInt32
     let gid: UInt32
     let times: FileTimestamps
+    /// Extended attributes, such as `security.capability` file capabilities and ACLs.
+    var xattrs: [String: Data] = [:]
 }
 
 /// A subtree of an ext4 root filesystem, through Apple's public reader. Extended attributes
-/// are not copied: the reader does not expose them. Sockets, FIFOs and devices are skipped.
+/// are parsed here: Apple's reader decodes them only for export, into types without public
+/// fields. Sockets, FIFOs and devices are skipped.
 final class ImageTree {
     let reader: EXT4.EXT4Reader
     private let device: FileHandle
@@ -45,7 +48,7 @@ final class ImageTree {
     /// when the image has no directory there.
     func entries(at path: String) throws -> [ImageTreeEntry]? {
         guard let root = try? reader.stat(FilePath(path)), root.inode.mode & 0xF000 == 0x4000 else { return nil }
-        var result = [entry("", inode: root.inode, kind: .directory)]
+        var result = [try entry("", inode: root.inode, kind: .directory)]
         var firstNames: [EXT4.InodeNumber: String] = [:]
         var pending = [""]
         while let relative = pending.popLast() {
@@ -57,16 +60,16 @@ final class ImageTree {
                 let (number, inode) = try reader.stat(FilePath(join(path, child)), followSymlinks: false)
                 switch inode.mode & 0xF000 {
                 case 0x4000:
-                    result.append(entry(child, inode: inode, kind: .directory))
+                    result.append(try entry(child, inode: inode, kind: .directory))
                     pending.append(child)
                 case 0x8000:
                     if inode.linksCount > 1, let first = firstNames[number] {
-                        result.append(entry(child, inode: inode, kind: .hardlink(first)))
+                        result.append(try entry(child, inode: inode, kind: .hardlink(first)))
                     } else {
                         if inode.linksCount > 1 { firstNames[number] = child }
-                        result.append(entry(child, inode: inode, kind: .file))
+                        result.append(try entry(child, inode: inode, kind: .file))
                     }
-                case 0xA000: result.append(entry(child, inode: inode, kind: .symlink(try linkTarget(inode))))
+                case 0xA000: result.append(try entry(child, inode: inode, kind: .symlink(try linkTarget(inode))))
                 default: continue
                 }
             }
@@ -80,7 +83,7 @@ final class ImageTree {
         relative.isEmpty ? base : (base.hasSuffix("/") ? base : base + "/") + relative
     }
 
-    private func entry(_ path: String, inode: EXT4.Inode, kind: ImageTreeEntry.Kind) -> ImageTreeEntry {
+    private func entry(_ path: String, inode: EXT4.Inode, kind: ImageTreeEntry.Kind) throws -> ImageTreeEntry {
         func date(_ seconds: UInt32, _ extra: UInt32) -> Date {
             // The low two extra bits extend the signed seconds; the rest are nanoseconds.
             let whole = Int64(Int32(bitPattern: seconds)) + (Int64(extra & 3) << 32)
@@ -92,7 +95,28 @@ final class ImageTree {
             gid: UInt32(inode.gidHigh) << 16 | UInt32(inode.gid),
             times: FileTimestamps(
                 access: date(inode.atime, inode.atimeExtra), modification: date(inode.mtime, inode.mtimeExtra),
-                creation: date(inode.crtime, inode.crtimeExtra)))
+                creation: date(inode.crtime, inode.crtimeExtra)),
+            xattrs: try extendedAttributes(inode))
+    }
+
+    /// The inode's spare space holds attributes after a 4-byte magic; its attribute block holds
+    /// them after a 32-byte header. `system.data` only marks inline file data.
+    private func extendedAttributes(_ inode: EXT4.Inode) throws -> [String: Data] {
+        var result: [String: Data] = [:]
+        let inline = withUnsafeBytes(of: inode.inlineXattrs) { Array($0) }
+        if inline.contains(where: { $0 != 0 }) {
+            try parseExtendedAttributes(inline, entries: 4, values: 4, into: &result)
+        }
+        let block = UInt64(inode.xattrBlockHigh) << 32 | UInt64(inode.xattrBlockLow)
+        if block != 0 {
+            try device.seek(toOffset: block * blockSize)
+            guard let data = try device.read(upToCount: Int(blockSize)), data.count == Int(blockSize) else {
+                throw APIError(502, "image extended attributes could not be read")
+            }
+            try parseExtendedAttributes(Array(data), entries: 32, values: 0, into: &result)
+        }
+        result["system.data"] = nil
+        return result
     }
 
     /// Targets under 60 bytes are stored in the inode; longer ones in its first data block.
@@ -126,6 +150,32 @@ final class ImageTree {
     }
 }
 
+/// ext4 attribute entries: name length, name index, value offset (from `values`), value inode,
+/// value size and hash, then the name padded to four bytes. Four zero bytes end the list.
+func parseExtendedAttributes(_ buffer: [UInt8], entries: Int, values: Int, into result: inout [String: Data]) throws {
+    func le16(_ i: Int) -> Int { Int(buffer[i]) | Int(buffer[i + 1]) << 8 }
+    func le32(_ i: Int) -> Int { le16(i) | le16(i + 2) << 16 }
+    guard buffer.count >= max(entries, 4), le32(0) == 0xEA02_0000 else {
+        throw APIError(502, "image extended attributes have no header")
+    }
+    var offset = entries
+    while offset + 4 <= buffer.count, le32(offset) != 0 {
+        guard offset + 16 <= buffer.count else { throw APIError(502, "image extended attribute is truncated") }
+        let nameLength = Int(buffer[offset])
+        let valueOffset = le16(offset + 2)
+        let valueSize = le32(offset + 8)
+        let nameStart = offset + 16
+        guard le32(offset + 4) == 0 else { throw unsupported("image extended attributes stored in their own inode") }
+        guard nameStart + nameLength <= buffer.count, values + valueOffset + valueSize <= buffer.count else {
+            throw APIError(502, "image extended attribute is out of bounds")
+        }
+        let suffix = String(decoding: buffer[nameStart..<nameStart + nameLength], as: UTF8.self)
+        let name = EXT4.ExtendedAttribute.decompressName(id: Int(buffer[offset + 1]), suffix: suffix)
+        result[name] = Data(buffer[values + valueOffset..<values + valueOffset + valueSize])
+        offset = nameStart + ((nameLength + 3) & ~3)
+    }
+}
+
 /// File contents read through the ext4 reader, in the formatter's stream protocol.
 final class ImageFileStream: ReadableStream {
     private let reader: EXT4.EXT4Reader
@@ -146,7 +196,9 @@ final class ImageFileStream: ReadableStream {
     }
 }
 
-/// Replaces an empty ext4 volume disk with one holding `entries`, owners included.
+/// Replaces an empty ext4 volume disk with one holding `entries`, owners and extended
+/// attributes included. The volume's top directory gets the source's owner and mode but not
+/// its attributes: Apple's formatter creates that root itself and cannot add them later.
 func populateLinuxVolume(
     _ disk: String, size: UInt64, tree: ImageTree, source: String, entries: [ImageTreeEntry]
 ) throws {
@@ -165,15 +217,16 @@ func populateLinuxVolume(
             case .directory:
                 try formatter.create(
                     path: target, mode: EXT4.Inode.Mode(.S_IFDIR, entry.mode), ts: entry.times, uid: entry.uid,
-                    gid: entry.gid)
+                    gid: entry.gid, xattrs: entry.xattrs)
             case .file:
                 try formatter.create(
                     path: target, mode: EXT4.Inode.Mode(.S_IFREG, entry.mode), ts: entry.times,
-                    buf: tree.contents(tree.join(source, entry.path)), uid: entry.uid, gid: entry.gid)
+                    buf: tree.contents(tree.join(source, entry.path)), uid: entry.uid, gid: entry.gid,
+                    xattrs: entry.xattrs)
             case .symlink(let link):
                 try formatter.create(
                     path: target, link: FilePath(link), mode: EXT4.Inode.Mode(.S_IFLNK, 0o777), ts: entry.times,
-                    uid: entry.uid, gid: entry.gid)
+                    uid: entry.uid, gid: entry.gid, xattrs: entry.xattrs)
             case .hardlink(let first):
                 try formatter.link(link: target, target: FilePath("/" + first))
             }
@@ -190,7 +243,7 @@ func populateLinuxVolume(
 }
 
 /// Copies `entries` into an empty shared host directory. VirtioFS shares cannot keep Linux
-/// owners, and setuid, setgid and sticky bits are dropped on the host.
+/// owners or extended attributes, and setuid, setgid and sticky bits are dropped on the host.
 func populateHostVolume(_ root: String, tree: ImageTree, source: String, entries: [ImageTreeEntry]) throws {
     func fail() -> POSIXError { POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
     var directories: [(String, ImageTreeEntry)] = []
