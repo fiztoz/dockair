@@ -52,7 +52,13 @@ extension Gateway {
                         continue
                     }
                     if !request.flag("follow") { break }
-                    let native = try await runtime.container(record.runtimeName)
+                    // A removed container has stopped too. docker-py's foreground `run` follows the
+                    // log and reads it only after it has removed the container.
+                    let native: JSON?
+                    do { native = try await runtime.container(record.runtimeName) } catch {
+                        guard runtimeError(error).status == 404 else { throw error }
+                        native = nil
+                    }
                     if containerState(native) != "running" {
                         // Drain bytes written between the first EOF and the state query.
                         let remaining = try await readChunk(handle)

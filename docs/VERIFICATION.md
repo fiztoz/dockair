@@ -1,5 +1,19 @@
 # Swift verification record
 
+## Followed logs end when the container is removed (2026-11-17)
+
+**What failed:** with the Docker SDK for Python 7.2.0, `client.containers.run("alpine:3.22", "echo hello-run", remove=True)` returned `b'hello-run\nDockAir: notFound: "get failed: container dockair-9cfb49bd80a3 not found"\n'`.
+
+**Why:** a foreground `containers.run` opens `logs(stream=True, follow=True)`, waits for the exit, removes the container, and only then reads the stream. DockAir's follow loop asks the runtime for the container's state each time it reaches the end of the log. The container was gone by then, and the lookup error went into the stream as a stderr frame.
+
+**Moby v26.1.0:** a followed log ends when the container stops.
+
+**Fix:** a `404` from that state lookup counts as stopped. The loop drains what is left of the open log and ends without a diagnostic.
+
+**Tests:** `followedLogsEndQuietlyWhenTheContainerIsRemoved` (curl follows a running container's log, the container is force-removed, and curl exits 0 with the log frame alone). With the lookup error thrown again, it fails on the extra frame.
+
+**Native, Apple Container 1.7.1:** `test_foreground_run_returns_only_the_output` gets exactly `b"hello-run\n"`, and a run that exits 4 raises `ContainerError`.
+
 ## docker-py exec `Container` (2026-11-17)
 
 **What failed:** Testcontainers for Python's `container.exec(...)` returned `501 does not support option Container`.
