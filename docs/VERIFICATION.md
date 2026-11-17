@@ -1,5 +1,21 @@
 # Swift verification record
 
+## Stderr-only log requests return nothing (2026-11-17)
+
+**What failed:** every Testcontainers for Python log wait failed with `501 does not support stderr-only filtering; Apple Container logs combine stdout and stderr`.
+
+**Requests:** `DockerContainer.get_logs()` returns `(logs(stderr=False), logs(stdout=False))`, so it sends two requests. The second is `GET /containers/<id>/logs?stderr=1&stdout=0&timestamps=0&follow=0&tail=all`. `LogMessageWaitStrategy` calls it on every poll, and the MySQL, MongoDB and Kafka modules wait on logs.
+
+**Apple 1.7.1:** a container's stdout and stderr go to one `stdio.log`. DockAir frames all of it as stdout.
+
+**Decision:** a stderr-only request returns `200` with no frames. It is read to its end, or followed until the container stops, without output. Across the two requests each log byte is then reported once, as stdout, which is what a request for both streams already returned.
+
+**Limit:** stderr is still not available on its own. `LogMessageWaitStrategy(..., predicate_streams_and=True)`, which needs the text on both streams, never matches. Stderr-only attach is still refused.
+
+**Tests:** `stderrOnlyLogsAreEmptyBecauseTheWholeLogIsStdout` (through curl: three stdout or both-stream queries return the one stdout frame, and three stderr-only queries, docker-py's among them, return `200` with an empty body). With the refusal restored, it fails.
+
+**Native, Apple Container 1.7.1:** the nginx, MySQL, MongoDB and Kafka log waits pass. `test_exit_code_and_streams` finds both lines in `stdout + stderr`.
+
 ## Tar archives as Python's tarfile writes them (2026-11-17)
 
 **What failed:**

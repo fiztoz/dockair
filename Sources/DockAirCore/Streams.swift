@@ -16,9 +16,11 @@ extension Gateway {
         for key in ["since", "until"] where !["", "0", "false"].contains(request.value(key)) {
             throw unsupported("log option \(key)")
         }
-        if !request.flag("stdout") && request.flag("stderr") {
-            throw unsupported("stderr-only filtering; Apple Container logs combine stdout and stderr")
-        }
+        // Apple keeps one log for both streams, and DockAir reports all of it as stdout. A
+        // stderr-only request therefore has nothing to send: it is read to its end, or followed
+        // until the container stops, without output. Testcontainers for Python asks for each
+        // stream separately on every log wait.
+        let silent = !request.flag("stdout") && request.flag("stderr")
         let tail: Int?
         if ["", "all", "-1"].contains(request.value("tail")) {
             tail = nil
@@ -41,6 +43,7 @@ extension Gateway {
                     try Task.checkCancellation()
                     let data = try await readChunk(handle)
                     if !data.isEmpty {
+                        if silent { continue }
                         if record.config["Tty"].bool {
                             try await output.write(data)
                         } else {
@@ -54,6 +57,7 @@ extension Gateway {
                         // Drain bytes written between the first EOF and the state query.
                         let remaining = try await readChunk(handle)
                         if !remaining.isEmpty {
+                            if silent { continue }
                             if record.config["Tty"].bool {
                                 try await output.write(remaining)
                             } else {
