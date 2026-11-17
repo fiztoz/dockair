@@ -1,5 +1,24 @@
 # Swift verification record
 
+## Streamed responses are chunked (2026-11-17)
+
+**What failed:** with the Docker SDK for Python 7.2.0, `client.events(decode=True)` never yielded an event, and `client.api.pull("alpine", tag="3.22", stream=True, decode=True)` raised `JSONDecodeError: Extra data: line 2 column 1`. Decoded build and stats streams take the same path.
+
+**Why:** docker-py's `_stream_helper` reads a response piece by piece only if `response.raw._fp.chunked`. Otherwise it assumes that "we probably encountered an error immediately", waits for the whole body, and parses it as one JSON value. DockAir's streamed responses had neither `Transfer-Encoding` nor `Content-Length`; they ended when the connection closed. The encoder's automatic framing has been off since the Dockerode work, because raw exec and attach streams must carry no framing.
+
+**Moby v26.1.0:** Go's `net/http` server chunks an HTTP/1.1 response whose length it does not know.
+
+**Fix:** a streamed response to an HTTP/1.1 request other than `HEAD` now sets `Transfer-Encoding: chunked`, and SwiftNIO's encoder chunks each write and sends the final empty chunk. An HTTP/1.0 request still gets a body that ends with the connection. Responses of known size and raw exec and attach streams are unchanged, and every response still sends `Connection: close`.
+
+**Ordering:** a chunked client stops waiting at the final chunk, not at the close. The stream closure owns what a request staged, so the handler now releases it before it writes that chunk. `legacyLoadResolvesASymlinkOnlyToARegularFileInsideTheArchive` found the gap: in a debug build, a `docker load` workspace was still on disk when curl returned.
+
+**Tests:**
+- `streamedResponsesAreChunkedForHTTP11` (over a raw socket: an HTTP/1.1 log request is chunked and decodes to the one frame, an HTTP/1.0 request gets the frame and a close, and `/_ping` keeps its `Content-Length`).
+- The existing curl, Docker CLI and Node client tests read the chunked streams unchanged.
+- Without the header, the framing test fails.
+
+**Native, Apple Container 1.7.1:** `test_decoded_pull_progress` and `test_live_events_and_stats` pass. The clients that were already verified read the chunked streams unchanged: Phase 2 passed (14 native cases and both profile checks), and so did `nativeTestcontainersNode`, `nativeTestcontainersRyuk`, `nativeTestcontainersModules`, `nativeTestcontainersGo` (144 s) and `nativeTestcontainersJava` (81 s).
+
 ## Followed logs end when the container is removed (2026-11-17)
 
 **What failed:** with the Docker SDK for Python 7.2.0, `client.containers.run("alpine:3.22", "echo hello-run", remove=True)` returned `b'hello-run\nDockAir: notFound: "get failed: container dockair-9cfb49bd80a3 not found"\n'`.

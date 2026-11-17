@@ -227,7 +227,7 @@ private final class HTTPHandler: ChannelInboundHandler, RemovableChannelHandler,
                 task = connections.startRequest {
                     do {
                         try Task.checkCancellation()
-                        let response = await gateway.handle(request)
+                        var response = await gateway.handle(request)
                         try Task.checkCancellation()
                         var headers = HTTPHeaders(response.headers.map { ($0.key, $0.value) })
                         headers.add(name: "API-Version", value: dockerAPIVersion)
@@ -240,6 +240,13 @@ private final class HTTPHandler: ChannelInboundHandler, RemovableChannelHandler,
                         headers.replaceOrAdd(name: "Connection", value: response.status == 101 ? "Upgrade" : "close")
                         if response.stream == nil && response.upgrade == nil {
                             headers.add(name: "Content-Length", value: String(response.body.count))
+                        } else if response.stream != nil, head.version != .http1_0, request.method != "HEAD" {
+                            // Go's server, and so Moby, chunks an HTTP/1.1 response of unknown length.
+                            // docker-py reads a stream piece by piece only when it is chunked
+                            // (`_stream_helper`); otherwise it waits for the end of the body and
+                            // parses all of it as one JSON value. The encoder frames the body from
+                            // this header.
+                            headers.add(name: "Transfer-Encoding", value: "chunked")
                         }
                         if let upgrade = response.upgrade {
                             // Docker also supports raw streams without an Upgrade
@@ -277,7 +284,10 @@ private final class HTTPHandler: ChannelInboundHandler, RemovableChannelHandler,
                         ).get()
                         if request.method != "HEAD" {
                             let output = HTTPOutput(channel: channel)
-                            if let stream = response.stream {
+                            // The stream owns what the request staged, such as an upload's workspace.
+                            // Release it before the end of the body, which is where the client of a
+                            // chunked response stops waiting.
+                            if let stream = response.stream.take() {
                                 try await stream(output)
                             } else if !response.body.isEmpty {
                                 try await output.write(response.body)
