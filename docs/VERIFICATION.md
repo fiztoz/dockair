@@ -1,5 +1,19 @@
 # Swift verification record
 
+## A missing image is named as Moby names it (2026-11-17)
+
+**What failed:** every Testcontainers for Python test failed while creating Ryuk: `docker.errors.NotFound: 404 … ("notFound: "image testcontainers/ryuk:0.8.1 (docker.io/testcontainers/ryuk:0.8.1) not found locally; you may wish to pull it with `container image pull testcontainers/ryuk:0.8.1`"")`.
+
+**Why:** Testcontainers' `DockerClient.create` calls `images.get(image)` and pulls on `ImageNotFound`. docker-py 7.2.0 raises `ImageNotFound` only for a `404` whose message contains `no such image` or one of three registry phrases (`create_api_error_from_http_exception` in `docker/errors.py`). Any other `404` is `NotFound`, which nothing catches. `containers.run` depends on the same rule for its pull and retry. The Docker CLI pulls on any `404`, so it never showed this.
+
+**Moby v26.1.0:** `ErrImageDoesNotExist` in `daemon/images/image.go` prints `No such image: ` and the familiar name with its default tag (`reference.FamiliarString(reference.TagNameOnly(ref))`).
+
+**Fix:** the native image lookup turns Apple's `notFound` into `404 No such image: <name>`, with the name spelled the same way. Inspect, create, history and the other lookups by name share it.
+
+**Tests:** `missingImageIsNamedAsMobyNamesIt` (seven references, such as `alpine` to `alpine:latest` and `docker.io/testcontainers/ryuk` to `testcontainers/ryuk:latest`).
+
+**Native, Apple Container 1.7.1:** `test_missing_image_raises_image_not_found` gets `ImageNotFound` from both `images.get` and `containers.create`, and the client pulled Ryuk and every other image itself.
+
 ## Real-world Compose stacks (2026-11-16)
 
 **Scope:** seven official self-hosting compose files on Apple Container 1.7.1 through a scratch gateway: Immich v3.4.1, Paperless-ngx (4610171), Mattermost (12bbeda), Supabase (e709326), Plausible CE (ec6c4da), Authentik 2026.8.5 and n8n (1f1d745). Each ran with `up -d --wait`, an HTTP probe, then `down -v`. [COMPOSE.md](COMPOSE.md#real-world-stacks-2026-11-16) has the table.

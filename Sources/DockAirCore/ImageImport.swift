@@ -97,6 +97,13 @@ func familiarImageName(_ reference: String) -> String {
     return short.contains("/") ? rest : short
 }
 
+/// Moby's `ErrImageDoesNotExist` (daemon/images/image.go): the familiar name with its default
+/// tag. docker-py tells a missing image from any other 404 by the words "no such image"
+/// (docker/errors.py), and pulls only then; Apple's own text has no such phrase.
+func missingImage(_ reference: String) -> APIError {
+    missing("image", familiarImageName((try? canonicalImageReference(reference)) ?? reference))
+}
+
 /// Moby's `httputils.RepoTagReference`, before native normalization. An empty
 /// `repo` is an untagged import; `tag` replaces a tag already in `repo`.
 func importReference(repo: String, tag: String) throws -> String? {

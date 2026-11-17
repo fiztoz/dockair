@@ -390,7 +390,12 @@ public struct NativeRuntime: ContainerRuntime {
         try await retryingImageReferenceRace { try await resolvedImage(reference) }
     }
     private func resolvedImage(_ reference: String) async throws -> JSON {
-        let image = try await ClientImage.get(reference: reference, containerSystemConfig: config)
+        let image: ClientImage
+        do {
+            image = try await ClientImage.get(reference: reference, containerSystemConfig: config)
+        } catch let error as ContainerizationError where error.isCode(.notFound) {
+            throw missingImage(reference)
+        }
         let resource = try await image.toImageResource(containerSystemConfig: config)
         var result = try JSON.encode(resource)
         var variants = result["variants"].array
