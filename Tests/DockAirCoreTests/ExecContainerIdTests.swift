@@ -3,9 +3,11 @@ import Testing
 
 @testable import DockAirCore
 
-/// docker-java's exec create body, as Testcontainers for Java sends it: the path's container
-/// repeated as `containerId`, and `null` for every field it leaves unset.
-@Test func execCreateAcceptsDockerJavaContainerIdForTheSameContainer() async throws {
+/// An exec create body that repeats the path's container, with `null` for every field the
+/// client leaves unset: docker-java (Testcontainers for Java) sends it as `containerId` and
+/// docker-py (Testcontainers for Python) as `Container`.
+@Test(arguments: ["containerId", "Container"])
+func execCreateAcceptsABodyCopyOfTheSameContainer(key: String) async throws {
     let directory = try temporaryDirectory()
     defer { try? FileManager.default.removeItem(atPath: directory) }
     let runtime = FixtureRuntime()
@@ -23,21 +25,24 @@ import Testing
     }
     let web = try #require(ids["web"])
     let other = try #require(ids["other"])
-    func create(path: String, containerId: String) async throws -> Response {
+    func create(path: String, copy: String) async throws -> Response {
         let body: JSON = [
-            "containerId": .string(containerId), "AttachStdin": nil, "AttachStdout": true, "AttachStderr": true,
+            "AttachStdin": nil, "AttachStdout": true, "AttachStderr": true,
             "Tty": nil, "Privileged": nil, "User": nil, "Cmd": ["true"], "Env": nil, "WorkingDir": nil,
         ]
+        var fields = body.object
+        fields[key] = .string(copy)
         return await gateway.handle(
-            try Request(method: "POST", uri: "/v1.44/containers/\(path)/exec", body: body.data()))
+            try Request(method: "POST", uri: "/v1.44/containers/\(path)/exec", body: JSON.object(fields).data()))
     }
-    let same = try await create(path: web, containerId: web)
+    let same = try await create(path: web, copy: web)
     #expect(same.status == 201, "\(String(decoding: same.body, as: UTF8.self))")
     let id = try JSON.decode(same.body)["Id"].string
-    #expect(await gateway.execs[id]?.request["containerId"] == .null)
-    #expect(try await create(path: "web", containerId: web).status == 201)
-    #expect(try await create(path: web, containerId: "web").status == 201)
-    let mismatch = try await create(path: web, containerId: other)
+    #expect(await gateway.execs[id]?.request[key] == .null)
+    #expect(try await create(path: "web", copy: web).status == 201)
+    #expect(try await create(path: web, copy: "web").status == 201)
+    let mismatch = try await create(path: web, copy: other)
     #expect(mismatch.status == 400)
-    #expect(try await create(path: web, containerId: "missing").status == 400)
+    #expect(String(decoding: mismatch.body, as: UTF8.self).contains("body \(key) must name"))
+    #expect(try await create(path: web, copy: "missing").status == 400)
 }

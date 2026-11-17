@@ -1,5 +1,19 @@
 # Swift verification record
 
+## docker-py exec `Container` (2026-11-17)
+
+**What failed:** Testcontainers for Python's `container.exec(...)` returned `501 does not support option Container`.
+
+**Request:** docker-py 7.2.0's `exec_create` sends `{"Container":"<path ID>","User":"","Privileged":false,"Tty":false,"AttachStdin":false,"AttachStdout":true,"AttachStderr":true,"Cmd":[…],"Env":null}`.
+
+**Moby v26.1.0:** the JSON decoder ignores unknown fields.
+
+**Fix:** `Container` follows the rule docker-java's `containerId` already had. It is accepted when it names the path's container, by name or ID, and is removed from the stored exec. A different or unknown container returns `400`.
+
+**Tests:** `execCreateAcceptsABodyCopyOfTheSameContainer` runs the former `containerId` test for both keys. With `Container` not allowed, its `Container` case fails.
+
+**Native, Apple Container 1.7.1:** the nginx exec returns exit code 3 with both streams' text, and the PostgreSQL module's `psql` readiness exec passes.
+
 ## Stderr-only log requests return nothing (2026-11-17)
 
 **What failed:** every Testcontainers for Python log wait failed with `501 does not support stderr-only filtering; Apple Container logs combine stdout and stderr`.
