@@ -19,3 +19,5 @@
 *.p12
 *.key
 /examples/testcontainers-java/target/
+/examples/testcontainers-python/.venv/
+/examples/testcontainers-python/__pycache__/

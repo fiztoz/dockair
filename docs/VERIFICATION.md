@@ -1,5 +1,15 @@
 # Swift verification record
 
+## Testcontainers for Python 4.15.0 (2026-11-17)
+
+**Scope:** `examples/testcontainers-python` has 15 pytest tests, locked by `uv.lock` (Testcontainers 4.15.0, docker-py 7.2.0 and pytest 9.2.0, on CPython 3.14.7 here). Eleven use Testcontainers: a generic nginx flow, exit codes and streams, mounts, network aliases, a Dockerfile build, Ryuk's cleanup after a killed session, and the PostgreSQL, MySQL, MongoDB, Redis and Kafka modules. Four call the Docker SDK directly. Testcontainers runs with its defaults, including the Ryuk 0.8.1 it pins. The table in [TESTCONTAINERS.md](TESTCONTAINERS.md#testcontainers-for-python) lists what each checks.
+
+**Fixes it needed**, each in its own entry below: Moby's name for a missing image, Moby's boolean query values, tar archives as Python's tarfile writes them, stderr-only log requests, docker-py's exec `Container`, followed logs that end with a removed container, and chunked streams.
+
+**SDK probe:** a script of 73 common docker-py calls ran against a scratch gateway. After the fixes, ten still fail, all known limits: log `timestamps` and `since`, `top`, `diff`, a memory `update`, `pause` and `unpause`, `resize` of a container without a TTY, `get_registry_data` and `images.search`.
+
+**Native, Apple Container 1.7.1:** `nativeTestcontainersPython` passed in 61 s on a private gateway (`15 passed`), and no container, network or volume was left. In `test_ryuk_reaps_a_killed_session`, Ryuk 0.8.1 removed the killed session's container and network after its 10-second reconnection timeout, then exited and was removed itself.
+
 ## Streamed responses are chunked (2026-11-17)
 
 **What failed:** with the Docker SDK for Python 7.2.0, `client.events(decode=True)` never yielded an event, and `client.api.pull("alpine", tag="3.22", stream=True, decode=True)` raised `JSONDecodeError: Extra data: line 2 column 1`. Decoded build and stats streams take the same path.

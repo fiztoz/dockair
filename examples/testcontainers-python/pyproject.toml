@@ -1,0 +1,19 @@
+[project]
+name = "dockair-testcontainers-python"
+version = "0"
+description = "Testcontainers for Python against the gateway selected by DOCKER_HOST"
+requires-python = ">=3.11"
+dependencies = [
+    "testcontainers[mongodb,mysql,redis]==4.15.0",
+    "docker==7.2.0",
+    "kafka-python==3.0.13",
+    "pg8000==1.31.6",
+    "pytest==9.2.0",
+]
+
+[tool.uv]
+package = false
+
+[tool.pytest.ini_options]
+testpaths = ["."]
+addopts = "-p no:cacheprovider"

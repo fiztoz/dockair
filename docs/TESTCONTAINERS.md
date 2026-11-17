@@ -1,6 +1,6 @@
 # Testcontainers on DockAir
 
-DockAir 0.17 supports a verified Node.js Testcontainers slice using automatic or explicit host ports, pre-start file injection, explicit cleanup and Ryuk **0.14.0**, plus PostgreSQL and Redis modules with their default data paths on anonymous ext4 volumes. The pinned client and modules are **12.1.0**. A [Go slice](#testcontainers-go) covers testcontainers-go **0.45.0** and a [Java slice](#testcontainers-for-java) covers Testcontainers for Java **2.0.5**, both with Ryuk enabled. This does not certify arbitrary module configurations or other language clients. A separate [Dev Containers matrix](DEVCONTAINERS.md) covers an image-based CLI workflow.
+DockAir 0.17 supports a verified Node.js Testcontainers slice using automatic or explicit host ports, pre-start file injection, explicit cleanup and Ryuk **0.14.0**, plus PostgreSQL and Redis modules with their default data paths on anonymous ext4 volumes. The pinned client and modules are **12.1.0**. A [Go slice](#testcontainers-go) covers testcontainers-go **0.45.0**, a [Java slice](#testcontainers-for-java) covers Testcontainers for Java **2.0.5** and a [Python slice](#testcontainers-for-python) covers Testcontainers for Python **4.15.0**, all with Ryuk enabled. This does not certify arbitrary module configurations or other language clients. A separate [Dev Containers matrix](DEVCONTAINERS.md) covers an image-based CLI workflow.
 
 ## Verified workflow
 
@@ -89,6 +89,53 @@ DOCKAIR_TEST_RUNTIME="$(command -v container)" DOCKAIR_TEST_TESTCONTAINERS=1 \
 ```
 
 The example's `mvnw` downloads Maven 3.9.16 (checked against its SHA-256) and the pinned dependencies on first use, and the images total about 3 GB. The Swift test starts a private gateway, runs `mvnw test`, and waits for Ryuk to remove every container and network the session created. To use your own gateway instead, run `./mvnw test` in the example directory after `eval "$(./bin/dockair env)"` and `export TESTCONTAINERS_REUSE_ENABLE=true`.
+
+## Testcontainers for Python
+
+The [Python example](../examples/testcontainers-python) runs Testcontainers for Python **4.15.0** on the Docker SDK for Python (docker-py) **7.2.0** with its defaults, including the Ryuk **0.8.1** reaper it pins, against the gateway selected by `DOCKER_HOST`. No `TESTCONTAINERS_*` setting is needed.
+
+| Test | Image | Verified operations |
+| --- | --- | --- |
+| `test_nginx_lifecycle` | `nginx:1.27-alpine` | Port, HTTP-body and log waits together; environment and labels; `with_copy_into_container` before start; host HTTP; exec exit code 3 with both streams' text; copying bytes (mode `600`) and a directory in after start and a file back out; logs; parsed inspect data; stop and start with the port read again |
+| `test_exit_code_and_streams` | `alpine:3.22` | `wait()` returns exit code 7; both output lines are in the logs |
+| `test_mounts` | `alpine:3.22` | `with_volume_mapping` (a writable bind mount) and `with_tmpfs_mount` |
+| `test_network_aliases` | `nginx:1.27-alpine`, `alpine:3.22` | `Network()` with `with_network_aliases`; a second container reaches the first by alias |
+| `test_dockerfile_build` | `alpine:3.22` | `DockerImage` with a build argument (docker-py's classic build); the image is run, then removed |
+| `test_ryuk_reaps_a_killed_session` | `alpine:3.22` | A child session with a container and a network kills itself with SIGKILL; Ryuk removes both, then itself |
+| `test_postgres` | `postgres:17-alpine` | The module's `psql` readiness exec; a SQLAlchemy query through pg8000 |
+| `test_mysql` | `mysql:8.4` | Log readiness; a SQLAlchemy query through PyMySQL |
+| `test_mongodb` | `mongo:7` | Log readiness; PyMongo `ping` |
+| `test_redis` | `redis:7.4-alpine` | Ping readiness; `SET`/`GET` on the mapped port |
+| `test_kafka` | `confluentinc/cp-kafka:7.9.2` | KRaft mode; the start script copied into the started container; kafka-python produces and consumes from the host |
+| `test_missing_image_raises_image_not_found` | none | `images.get` and `containers.create` raise `ImageNotFound` |
+| `test_foreground_run_returns_only_the_output` | `alpine:3.22` | `containers.run(…, remove=True)` returns the output alone; a failing run raises `ContainerError` |
+| `test_decoded_pull_progress` | `alpine:3.22` | `api.pull(stream=True, decode=True)` ends with Moby's status line |
+| `test_live_events_and_stats` | `alpine:3.22` | `events(decode=True)` delivers `start` as it happens; `stats(decode=True)` delivers a sample |
+
+The last four call the SDK directly, as code that uses `get_docker_client()` or `get_wrapped_container()` does.
+
+Seven gateway fixes came out of this client:
+- A missing image returns Moby's `No such image`, which is how docker-py knows to pull.
+- Boolean query values are read as Moby reads them; docker-py sends `True` and `False`.
+- Tar archives may name entries with a leading `/` and end without end-of-archive blocks, as Python's tarfile writes them.
+- A stderr-only log request returns nothing instead of `501`; the client reads each stream with its own request.
+- Exec create bodies repeat the container as `Container`.
+- A followed log ends quietly when its container is removed.
+- Streamed responses are chunked, which docker-py needs to read them piece by piece.
+
+See [VERIFICATION.md](VERIFICATION.md).
+
+**Logs:** DockAir reports Apple's single log as stdout. `get_logs()` therefore returns everything in its first element and `b""` in its second. Log waits work, because they search both; `predicate_streams_and=True` cannot match.
+
+Repeat it with [uv](https://docs.astral.sh/uv/) on `PATH`:
+
+```sh
+container system start
+DOCKAIR_TEST_RUNTIME="$(command -v container)" DOCKAIR_TEST_TESTCONTAINERS=1 \
+  make test FILTER=nativeTestcontainersPython
+```
+
+uv builds the example's `.venv` from `uv.lock` on first use, with Python 3.11 or later, and the first run downloads about 1.3 GB of images. The Swift test starts a private gateway, runs `uv run --locked pytest`, and checks that the session left no container, network or volume. To use your own gateway instead, run `uv run --locked pytest` in the example directory after `eval "$(./bin/dockair env)"`.
 
 ## Database module recipes
 
