@@ -60,14 +60,16 @@ extension Gateway {
     func listImages(_ request: Request) async throws -> Response {
         let filters: [String: [String]]
         do {
-            filters = try request.filters(["reference", "label", "dangling"])
+            filters = try request.filters(["reference", "label", "dangling", "before", "since", "until"])
         } catch is DecodingError {
             throw invalid("invalid filters JSON")
         }
         let dangling = try imageListDangling(filters["dangling"])
         let references = filters["reference"] ?? []
+        let times = try ImageListTimeOptions(filters: filters, normalize: runtime.normalizeImageReference)
         let images = try await runtime.images()
         let groups = try imageIdentityGroups(images)
+        let window = try times.resolve(groups)
         var summaries: [JSON] = []
         for group in groups.values {
             // Keep metadata independent of reference projection and native list order.
@@ -86,6 +88,7 @@ extension Gateway {
                 if dangling && !tags.isEmpty { continue }
                 if !dangling && tags.isEmpty && digests.isEmpty { continue }
             }
+            guard try window.matches(group) else { continue }
             var summary = imageSummary(representative)
             summary["RepoTags"] = .strings(tags)
             summary["RepoDigests"] = .strings(digests)

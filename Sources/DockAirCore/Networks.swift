@@ -36,7 +36,7 @@ extension Gateway {
         return try Response(json: ["Volumes": .array(volumes), "Warnings": []])
     }
     func listNetworks(_ request: Request) async throws -> Response {
-        let filters = try request.filters(["id", "name", "label", "driver", "type"])
+        let filters = try request.filters(["id", "name", "label", "driver", "type", "scope"])
         let snapshot = store.snapshot()
         let native = try await runtime.networks()
         let result: [JSON] = native.compactMap { native in
@@ -46,6 +46,7 @@ extension Gateway {
             guard matches(filters["name"], { result["Name"].string.contains($0) }),
                 matches(filters["id"], { result["Id"].string.hasPrefix($0) }),
                 matchesLabels(result["Labels"], filters["label"]), matches(filters["driver"], { $0 == "bridge" }),
+                matches(filters["scope"], { $0 == result["Scope"].string }),
                 matches(filters["type"], { record == nil ? $0 == "builtin" : $0 == "custom" })
             else { return nil }
             return result

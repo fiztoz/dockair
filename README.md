@@ -173,6 +173,16 @@ docker export -o rootfs.tar my-container
 
 `docker stats` reads Apple's per-container statistics once per second: memory usage and limit, guest CPU time, process count, block I/O and network bytes. CPU% is guest CPU time over wall time, so 100% is one fully used vCPU and a two-vCPU container can reach 200%, as in Docker. Memory is shown without a cache subtraction; packet counters, throttling and per-CPU figures are zero. A named container that is not running reports zeroed values, and `--no-stream` waits about a second to prime its CPU delta. `docker export` writes the root filesystem of a running or stopped container as a tar; running containers are snapshotted first, so the archive is crash-consistent rather than quiesced. It is staged under the DockAir data directory first, which needs free space equal to the archive size, and excludes bind and volume mounts and tmpfs. See the [compatibility contract](docs/COMPATIBILITY.md).
 
+## Image creation-time filters
+
+```sh
+docker image ls --filter before=my/app:latest
+docker image ls --filter since=my/app:previous --filter label=team=backend
+docker image ls --filter until=24h
+```
+
+`before` and `since` select images strictly older/newer than a **cached image reference or ID**, not a date. `until` accepts a timestamp or age. Repeated values are ANDed, and anchors resolve from one unfiltered cached catalog even when other filters hide them. No image is pulled and no VM is started. Creation times follow Apple's earliest-variant image-index convention, retaining original OCI nanoseconds for comparison; unknown dates are not invented as epoch observations. See the [exact contract and limits](docs/COMPATIBILITY.md#image-creation-time-filters).
+
 ## Image history
 
 ```sh

@@ -491,10 +491,14 @@ func imageRepoReferences(_ name: String) -> (tags: JSON, digests: JSON) {
 func imageSummary(_ image: JSON) -> JSON {
     let variant = imageVariant(image) ?? .null
     let references = imageRepoReferences(image["configuration"]["name"].string)
+    // Keep summaries consistent with time filtering, including floor seconds before the epoch.
+    // Preserve legacy unfiltered fallback behavior if creation metadata cannot be established.
+    let created =
+        (try? imageListCreationTime(image))?.seconds ?? unixDate(image["configuration"]["creationDate"].string)
     return [
         "Id": image["configuration"]["descriptor"]["digest"], "ParentId": "",
         "RepoTags": references.tags,
-        "RepoDigests": references.digests, "Created": .integer(unixDate(image["configuration"]["creationDate"].string)),
+        "RepoDigests": references.digests, "Created": .integer(created),
         "Size": variant["size"], "SharedSize": -1, "VirtualSize": variant["size"],
         "Labels": variant["config"]["config"]["Labels"].isEmpty ? [:] : variant["config"]["config"]["Labels"],
         "Containers": -1,
