@@ -103,6 +103,26 @@ func archiveFixture(_ directory: String) async throws -> (Gateway, FixtureRuntim
     #expect(try FileManager.default.contentsOfDirectory(atPath: directory).allSatisfy { !$0.hasPrefix("archive-") })
 }
 
+/// Python's tarfile, as Testcontainers for Python uses it: an absolute entry name under
+/// `path=/`, sent by the Kafka module before the end-of-archive blocks are written.
+@Test func archiveUploadAcceptsPythonTarfileArchives() async throws {
+    let directory = try temporaryDirectory()
+    defer { try? FileManager.default.removeItem(atPath: directory) }
+    let (gateway, runtime) = try await archiveFixture(directory)
+    let response = await gateway.handle(
+        try Request(
+            method: "PUT", uri: "/containers/archive/archive?path=/",
+            body: tarEntry(name: "/usr/local/tc-start.sh", content: "echo started\n", end: false)))
+    #expect(response.status == 200, "\(String(decoding: response.body, as: UTF8.self))")
+    let uploads = await runtime.archiveUploads
+    try #require(uploads.count == 2)
+    #expect(String(decoding: uploads[0], as: UTF8.self) == "f:./usr/local/tc-start.sh\n")
+    let unpacked = directory + "/unpacked"
+    try privateDirectory(unpacked)
+    try extractBuild(uploads[1], to: unpacked)
+    #expect(try String(contentsOfFile: unpacked + "/usr/local/tc-start.sh", encoding: .utf8) == "echo started\n")
+}
+
 /// `tarEntry` with an explicit mode, for directory entries the staging must be
 /// able to traverse.
 func tarEntryWithMode(name: String, content: String, type: UInt8, mode: String, end: Bool = true) -> Data {

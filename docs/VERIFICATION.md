@@ -1,5 +1,29 @@
 # Swift verification record
 
+## Tar archives as Python's tarfile writes them (2026-11-17)
+
+**What failed:**
+- `with_copy_into_container(b"…", "/usr/share/nginx/html/proof.txt")` returned `400 archive paths must be relative`. Testcontainers builds `tarfile.TarInfo(name=destination)` and uploads it to `path=/`. tarfile keeps the leading slash of a name given to `TarInfo`; only `add` and `gettarinfo` strip it.
+- The Kafka module's start script returned `400 truncated tar archive`. Its `create_file` calls `put_archive` inside the `with tarfile.TarFile(…)` block, before closing the archive writes the two end-of-archive blocks. The body is a PAX header (the modification time is a float), the file's header and its data.
+
+**Moby v26.1.0:**
+- `pkg/archive`'s `Unpack` cleans each name and joins it under the destination (`filepath.Join(dest, hdr.Name)`), and refuses only a result outside it.
+- Go's `archive/tar` `readHeader` treats a stream that ends on a header boundary as the end of the archive ("EOF is okay here").
+
+**Fix:** the tar reader behind container uploads, build contexts and image loads now does both:
+- Leading slashes are dropped from entry names, so the entry lands under the destination.
+- An archive that ends exactly on an entry boundary is complete, if it has at least one entry.
+
+**Still refused (`400`):** an empty body, an entry cut short, and trailing bytes that are not a whole block. `..` is refused in every position; Moby would accept `/../name` as `name`.
+
+**Tests:**
+- `tarEntriesWithAbsoluteNamesStayInsideTheDestination` and `tarWithoutEndOfArchiveBlocksIsComplete` (the reader, with five truncated bodies).
+- `archiveUploadAcceptsPythonTarfileArchives` (an upload of `/usr/local/tc-start.sh` to `path=/` with no end blocks is staged as `./usr/local/tc-start.sh`).
+- `tarRejectsTraversalLinksDuplicatesAndOversize` now lists `/../escape` in place of `/escape`.
+- Undoing either part fails its reader test and the upload test.
+
+**Native, Apple Container 1.7.1:** nginx serves the file copied in before start, bytes and a directory are copied in afterwards, and Kafka's start script reaches `confluentinc/cp-kafka:7.9.2`.
+
 ## Boolean query values as Moby reads them (2026-11-17)
 
 **What failed:** when the Python interpreter exits, Testcontainers removes Ryuk with `container.remove(force=True, v=True)`. It failed with `409 … container testcontainers-ryuk-<session> is running and can not be deleted`.

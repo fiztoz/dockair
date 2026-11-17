@@ -196,7 +196,7 @@ func ensureNativeImage(_ runtime: NativeRuntime, _ reference: String, platform: 
 @Test func tarRejectsTraversalLinksDuplicatesAndOversize() throws {
     let directory = try temporaryDirectory()
     defer { try? FileManager.default.removeItem(atPath: directory) }
-    for name in ["../escape", "/escape", "dir/../../escape", "dir\\escape"] {
+    for name in ["../escape", "/../escape", "dir/../../escape", "dir\\escape"] {
         #expect(throws: (any Error).self) { try extractBuild(tarEntry(name: name, content: "x"), to: directory) }
     }
     #expect(throws: (any Error).self) { try extractBuild(tarEntry(name: "link", content: "", type: 50), to: directory) }
@@ -209,6 +209,40 @@ func ensureNativeImage(_ runtime: NativeRuntime, _ reference: String, platform: 
     #expect(try String(contentsOfFile: directory + "/same", encoding: .utf8) == "first")
     try extractBuild(tarEntry(name: "nested/Dockerfile", content: "FROM scratch\n"), to: directory)
     #expect(try String(contentsOfFile: directory + "/nested/Dockerfile", encoding: .utf8) == "FROM scratch\n")
+}
+
+/// Moby joins every entry name under the destination (`filepath.Join` in pkg/archive's `Unpack`).
+/// Python's tarfile keeps the slash of `TarInfo("/usr/share/proof.txt")`, which is how
+/// Testcontainers for Python names what it copies in.
+@Test func tarEntriesWithAbsoluteNamesStayInsideTheDestination() throws {
+    let directory = try temporaryDirectory()
+    defer { try? FileManager.default.removeItem(atPath: directory) }
+    let staged = directory + "/staged"
+    try privateDirectory(staged)
+    try extractBuild(
+        tarEntry(name: "/usr/share/proof.txt", content: "inside", end: false)
+            + tarEntry(name: "//tmp/twice", content: "also"), to: staged)
+    #expect(try String(contentsOfFile: staged + "/usr/share/proof.txt", encoding: .utf8) == "inside")
+    #expect(try String(contentsOfFile: staged + "/tmp/twice", encoding: .utf8) == "also")
+    #expect(try FileManager.default.contentsOfDirectory(atPath: directory) == ["staged"])
+}
+
+/// Go's tar reader, and so Moby, takes an archive that stops on an entry boundary as complete.
+/// Testcontainers for Python's Kafka module uploads one before tarfile has written the
+/// end-of-archive blocks.
+@Test func tarWithoutEndOfArchiveBlocksIsComplete() throws {
+    let directory = try temporaryDirectory()
+    defer { try? FileManager.default.removeItem(atPath: directory) }
+    try extractBuild(tarEntry(name: "tc-start.sh", content: "echo started\n", end: false), to: directory)
+    #expect(try String(contentsOfFile: directory + "/tc-start.sh", encoding: .utf8) == "echo started\n")
+    // 600 bytes of content are padded to 1,024, so the whole entry is 1,536 bytes.
+    let entry = tarEntry(name: "cut", content: String(repeating: "x", count: 600), end: false)
+    let truncated = [
+        Data(), entry.prefix(512), entry.prefix(700), entry.prefix(1500), entry + Data(repeating: 0, count: 100),
+    ]
+    for body in truncated {
+        #expect(throws: APIError.self, "\(body.count) bytes") { try extractBuild(body, to: directory) }
+    }
 }
 
 @Test func logTailUsesLineBoundaries() throws {

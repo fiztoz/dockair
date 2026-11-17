@@ -194,8 +194,13 @@ func extractBuild(
         try FileManager.default.createDirectory(
             atPath: target, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o755])
     }
-    func extraction() -> ArchiveExtraction {
-        ArchiveExtraction(
+    func extraction() throws -> ArchiveExtraction {
+        // Apply directory metadata last so read-only directories can contain files.
+        for (path, mode, modified) in directories.reversed() {
+            try FileManager.default.setAttributes(
+                [.posixPermissions: mode, .modificationDate: modified], ofItemAtPath: path)
+        }
+        return ArchiveExtraction(
             owners: collectOwnership ? owners : [:], impliedDirectories: synthesized.subtracting(declared),
             symlinks: symlinks)
     }
@@ -203,14 +208,7 @@ func extractBuild(
         try Task.checkCancellation()
         let header = data.subdata(in: offset..<offset + 512)
         offset += 512
-        if header.allSatisfy({ $0 == 0 }) {
-            // Apply directory metadata last so read-only directories can contain files.
-            for (path, mode, modified) in directories.reversed() {
-                try FileManager.default.setAttributes(
-                    [.posixPermissions: mode, .modificationDate: modified], ofItemAtPath: path)
-            }
-            return extraction()
-        }
+        if header.allSatisfy({ $0 == 0 }) { return try extraction() }
         entries += 1
         guard entries <= 100_000 else { throw invalid("build context exceeds entry limit") }
         func string(_ range: Range<Int>) throws -> String {
@@ -252,7 +250,11 @@ func extractBuild(
         if type == 103 { throw unsupported("global PAX archive metadata") }
         let prefix = try string(345..<500)
         let filename = try string(0..<100)
-        let path = try archivePath(pax["path"] ?? (prefix.isEmpty ? filename : prefix + "/" + filename))
+        // Moby joins every entry name under the destination (`filepath.Join` in pkg/archive's
+        // `Unpack`), so a leading slash changes nothing. Python's tarfile keeps the slash of an
+        // absolute name, which is how Testcontainers for Python names the files it copies in.
+        let name = pax["path"] ?? (prefix.isEmpty ? filename : prefix + "/" + filename)
+        let path = try archivePath(String(name.drop { $0 == "/" }))
         let mode = try octal(100..<108) & 0o777
         let owner: ArchiveOwner?
         if collectOwnership, !path.isEmpty {
@@ -316,7 +318,12 @@ func extractBuild(
         default: throw unsupported("archive links and special files (entry type \(type))")
         }
     }
-    throw invalid("truncated tar archive")
+    // Go's reader, and so Moby, takes an archive that stops on an entry boundary as complete
+    // (`readHeader` in archive/tar: "EOF is okay here"). Testcontainers for Python's Kafka module
+    // uploads its start script before Python has written the end-of-archive blocks. A body with
+    // no entry at all is still refused, although Go would read it as an empty archive.
+    guard offset == data.count, entries > 0 else { throw invalid("truncated tar archive") }
+    return try extraction()
 }
 
 /// What an upload staged, besides the files themselves.
