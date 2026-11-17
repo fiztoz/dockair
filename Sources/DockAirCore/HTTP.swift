@@ -27,7 +27,12 @@ public struct Request: Sendable {
         }
     }
     func value(_ key: String) -> String { query[key]?.first ?? "" }
-    func flag(_ key: String) -> Bool { ["true", "1"].contains(value(key)) }
+    /// Moby's `httputils.BoolValue`: empty, `0`, `no`, `false` and `none` are false after trimming
+    /// and case-folding, and every other value is true. docker-py sends `True` and `False`.
+    func flag(_ key: String) -> Bool {
+        let text = value(key).trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        return !["", "0", "no", "false", "none"].contains(text)
+    }
     func json() throws -> JSON {
         guard body.count <= 1 << 20 else { throw APIError(413, "JSON request exceeds 1 MiB") }
         do {

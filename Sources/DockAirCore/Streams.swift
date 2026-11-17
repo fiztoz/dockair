@@ -12,7 +12,8 @@ extension Gateway {
     func logs(_ request: Request, ref: String) async throws -> Response {
         let (record, native) = try await lookup(ref)
         guard native != nil else { throw missing("container", ref) }
-        for key in ["since", "until", "timestamps", "details"] where !["", "0", "false"].contains(request.value(key)) {
+        for key in ["timestamps", "details"] where request.flag(key) { throw unsupported("log option \(key)") }
+        for key in ["since", "until"] where !["", "0", "false"].contains(request.value(key)) {
             throw unsupported("log option \(key)")
         }
         if !request.flag("stdout") && request.flag("stderr") {

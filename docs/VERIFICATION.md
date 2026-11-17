@@ -1,5 +1,22 @@
 # Swift verification record
 
+## Boolean query values as Moby reads them (2026-11-17)
+
+**What failed:** when the Python interpreter exits, Testcontainers removes Ryuk with `container.remove(force=True, v=True)`. It failed with `409 … container testcontainers-ryuk-<session> is running and can not be deleted`.
+
+**Request:** `DELETE /containers/<id>?v=True&link=False&force=True`. docker-py passes Python booleans to `requests`, which writes them as `True` and `False`. It does so for container removal (`v`, `link`, `force`), image removal (`force`, `noprune`) and classic builds (`q`, `nocache`, `rm`, `forcerm`, `pull`). DockAir read only `true` and `1` as true, so `force=True` and `v=True` were both false.
+
+**Moby v26.1.0:** `httputils.BoolValue` (`api/server/httputils/form.go`) trims and lowercases the value. Empty, `0`, `no`, `false` and `none` are false; anything else is true.
+
+**Fix:** `Request.flag` follows `BoolValue`. It reads `all` for container lists, `force`, `v` and `link` for container removal, `force` for image removal, the attach and log stream selectors, `follow`, and `q`, `nocache` and `pull` for classic builds. The unsupported log options `timestamps` and `details` are read the same way, so `timestamps=False` is no longer refused. Values such as `yes` or `2` were false before and are now true, as in Moby.
+
+**Tests:**
+- `queryFlagsFollowMobysBoolValue` (eight true and nine false spellings).
+- `dockerPyBooleansForceTheRemovalOfARunningContainer` (`force=False` on a running container returns `409` without a forced delete; docker-py's `v=True&link=False&force=True` returns `204` with one; logs accept `timestamps=False&details=False` and still return `501` for `timestamps=True`).
+- With the old rule, both fail.
+
+**Native, Apple Container 1.7.1:** `nativeTestcontainersPython` ends with no container, network or volume left in its gateway.
+
 ## A missing image is named as Moby names it (2026-11-17)
 
 **What failed:** every Testcontainers for Python test failed while creating Ryuk: `docker.errors.NotFound: 404 … ("notFound: "image testcontainers/ryuk:0.8.1 (docker.io/testcontainers/ryuk:0.8.1) not found locally; you may wish to pull it with `container image pull testcontainers/ryuk:0.8.1`"")`.
