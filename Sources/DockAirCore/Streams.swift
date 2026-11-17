@@ -13,9 +13,8 @@ extension Gateway {
         let (record, native) = try await lookup(ref)
         guard native != nil else { throw missing("container", ref) }
         for key in ["timestamps", "details"] where request.flag(key) { throw unsupported("log option \(key)") }
-        for key in ["since", "until"] where !["", "0", "false"].contains(request.value(key)) {
-            throw unsupported("log option \(key)")
-        }
+        try validateLogSince(request.value("since"), created: record.created)
+        if !["", "0", "false"].contains(request.value("until")) { throw unsupported("log option until") }
         // Apple keeps one log for both streams, and DockAir reports all of it as stdout. A
         // stderr-only request therefore has nothing to send: it is read to its end, or followed
         // until the container stops, without output. Testcontainers for Python asks for each
@@ -138,12 +137,14 @@ extension Gateway {
         return try Response(json: [
             "ID": .string(id), "ContainerID": .string(session.containerID),
             "Running": .bool(session.running), "ExitCode": .integer(Int64(session.exitCode)), "Pid": 0,
-            "OpenStdin": session.request["AttachStdin"], "OpenStdout": session.request["AttachStdout"],
-            "OpenStderr": session.request["AttachStderr"],
+            "OpenStdin": .bool(session.request["AttachStdin"].bool),
+            "OpenStdout": .bool(session.request["AttachStdout"].bool),
+            "OpenStderr": .bool(session.request["AttachStderr"].bool),
             "ProcessConfig": [
                 "entrypoint": session.request["Cmd"].array.first ?? "",
                 "arguments": .array(Array(session.request["Cmd"].array.dropFirst())),
-                "tty": session.request["Tty"], "privileged": false, "user": session.request["User"],
+                "tty": .bool(session.request["Tty"].bool), "privileged": false,
+                "user": .string(session.request["User"].string),
             ],
         ])
     }

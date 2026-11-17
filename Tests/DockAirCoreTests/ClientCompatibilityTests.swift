@@ -25,6 +25,41 @@ import Testing
     }
 }
 
+@Test func dotnetCreateQueryEchoesAreValidatedAndRemoved() async throws {
+    let directory = try temporaryDirectory()
+    defer { try? FileManager.default.removeItem(atPath: directory) }
+    let runtime = FixtureRuntime()
+    let store = try Store(directory: directory)
+    let gateway = Gateway(store: store, runtime: runtime)
+    let response = await gateway.handle(
+        try Request(
+            method: "POST", uri: "/containers/create?name=dotnet&platform=linux/arm64",
+            body: JSON.object([
+                "Image": "alpine:3.22", "Name": "dotnet", "Platform": "linux/arm64",
+                "name": "dotnet", "platform": "linux/arm64",
+            ]).data()))
+    #expect(response.status == 201, "\(String(decoding: response.body, as: UTF8.self))")
+    let record = store.snapshot().containers.values.first { $0.name == "dotnet" }
+    #expect(record?.platform == "linux/arm64")
+    for key in ["Name", "Platform", "name", "platform"] { #expect(record?.config[key] == .null) }
+
+    for (query, fields) in [
+        ("?name=expected", JSON.object(["Name": "different"])),
+        ("", JSON.object(["Name": "body-only"])),
+        ("?name=expected", JSON.object(["Name": 123])),
+        ("?platform=linux/arm64", JSON.object(["Platform": "linux/amd64"])),
+        ("?platform=linux/arm64", JSON.object(["Platform": ["linux/arm64"]])),
+        ("?name=expected", JSON.object(["name": "expected", "Name": "different"])),
+    ] {
+        var config = fields
+        config["Image"] = "alpine:3.22"
+        let rejected = await gateway.handle(
+            try Request(method: "POST", uri: "/containers/create" + query, body: config.data()))
+        #expect(rejected.status == 400, "\(String(decoding: rejected.body, as: UTF8.self))")
+    }
+    #expect(await runtime.createCount == 1)
+}
+
 @Test func dockerodeExecTransportHintsDoNotChangeStdinAttachment() async throws {
     let directory = try temporaryDirectory()
     defer { try? FileManager.default.removeItem(atPath: directory) }
@@ -57,6 +92,40 @@ import Testing
         #expect(response.status == status, "\(String(decoding: response.body, as: UTF8.self))")
         #expect(await gateway.execs[id]?.request["AttachStdin"].bool == false)
         if status == 200 { #expect(response.upgrade == nil && response.body.isEmpty) }
+    }
+    await gateway.closeStreams()
+}
+
+@Test func execInspectUsesTypedDefaultsWhenCreateOmitsOptionalFields() async throws {
+    let directory = try temporaryDirectory()
+    defer { try? FileManager.default.removeItem(atPath: directory) }
+    let runtime = FixtureRuntime()
+    let gateway = Gateway(store: try Store(directory: directory), runtime: runtime)
+    #expect(
+        await gateway.handle(
+            try Request(
+                method: "POST", uri: "/containers/create?name=exec-defaults",
+                body: JSON.object(["Image": "alpine:3.22"]).data())
+        ).status == 201)
+    #expect(await gateway.handle(try Request(method: "POST", uri: "/containers/exec-defaults/start")).status == 204)
+    for explicit in [false, true] {
+        var body: JSON = ["Cmd": ["echo", "ready"]]
+        if explicit {
+            body["Tty"] = true
+            body["AttachStdout"] = true
+            body["AttachStderr"] = true
+            body["AttachStdin"] = true
+            body["User"] = "1000"
+        }
+        let created = await gateway.handle(
+            try Request(method: "POST", uri: "/containers/exec-defaults/exec", body: body.data()))
+        let id = try JSON.decode(created.body)["Id"].string
+        let inspected = await gateway.handle(try Request(method: "GET", uri: "/exec/\(id)/json"))
+        #expect(inspected.status == 200)
+        let json = try JSON.decode(inspected.body)
+        for key in ["OpenStdin", "OpenStdout", "OpenStderr"] { #expect(json[key] == .bool(explicit)) }
+        #expect(json["ProcessConfig"]["tty"] == .bool(explicit))
+        #expect(json["ProcessConfig"]["user"] == .string(explicit ? "1000" : ""))
     }
     await gateway.closeStreams()
 }

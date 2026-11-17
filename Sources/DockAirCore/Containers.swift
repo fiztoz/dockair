@@ -72,10 +72,12 @@ extension Gateway {
 
     func createContainer(_ request: Request) async throws -> Response {
         var config = try request.json()
-        // Dockerode serializes create options into both the query and JSON body.
-        // Accept matching echoes, then keep these HTTP options out of Config.
-        for key in ["name", "platform"] where config[key] != .null {
-            guard case .string(let value) = config[key], value == request.value(key) else {
+        // Dockerode and Docker.DotNet.Enhanced serialize query options into the JSON body,
+        // using lower- and upper-case initial letters respectively. Validate every echo
+        // against the query (including mixed aliases), then keep these out of Config.
+        for (key, query) in [("name", "name"), ("platform", "platform"), ("Name", "name"), ("Platform", "platform")]
+        where config[key] != .null {
+            guard case .string(let value) = config[key], value == request.value(query) else {
                 throw invalid("body \(key) must match the container-create query option")
             }
             config = .object(config.object.filter { $0.key != key })

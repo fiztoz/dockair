@@ -35,7 +35,7 @@ final class ArchiveDiskClone: Sendable {
     private let descriptor: Int32
     private let identity: ArchiveDiskIdentity
 
-    init(original: String, cloned: String) throws {
+    init(original: String, cloned: String, operation: String = "stopped-container archives") throws {
         self.original = original
         self.cloned = cloned
         let fd = open(original, O_RDONLY | O_NOFOLLOW | O_CLOEXEC)
@@ -46,7 +46,7 @@ final class ArchiveDiskClone: Sendable {
                 info.st_uid == getuid(), info.st_nlink == 1
             else { throw conflict("archive root filesystem must be an owned regular file with one link") }
             guard fclonefileat(fd, AT_FDCWD, cloned, 0) == 0 else {
-                throw unsupported("stopped-container archives without same-volume APFS cloning")
+                throw unsupported("\(operation) without same-volume APFS cloning")
             }
             self.identity = ArchiveDiskIdentity(info)
             self.descriptor = fd

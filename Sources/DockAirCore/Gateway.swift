@@ -72,11 +72,15 @@ public actor Gateway {
         for probe in probes { await probe.value }
     }
     public func handle(_ request: Request) async -> Response {
-        // Archive reads also launch guest processes. Keep the container identity
-        // stable until the transfer has finished, before releasing its response.
+        // Archive and top reads also launch guest processes. Keep container identity
+        // stable until their bounded guest work has finished.
+        // Match the route's split semantics, including accepted trailing/repeated slashes.
+        // Request.path excludes its query, so read options never affect this classification.
+        let guestRead =
+            ["GET", "HEAD"].contains(request.method)
+            && ["top", "changes", "archive"].contains(String(request.path.split(separator: "/").last ?? ""))
         let mutation =
-            request.method == "POST" || request.method == "DELETE" || request.method == "PUT"
-            || request.path.hasSuffix("/archive")
+            request.method == "POST" || request.method == "DELETE" || request.method == "PUT" || guestRead
         // Counted before the gate, so a listing also waits for creates queued behind another.
         let create = request.method == "POST" && request.path.hasSuffix("/containers/create")
         if create { pendingCreates += 1 }
@@ -192,6 +196,8 @@ public actor Gateway {
                 case "POST update": return try await updateContainer(request, ref: parts[1])
                 case "GET logs": return try await logs(request, ref: parts[1])
                 case "GET stats": return try await containerStats(request, ref: parts[1])
+                case "GET top": return try await containerTop(request, ref: parts[1])
+                case "GET changes": return try await containerChanges(request, ref: parts[1])
                 case "GET export": return try await exportContainer(request, ref: parts[1])
                 case "POST exec": return try await execCreate(request, ref: parts[1])
                 case "POST wait": return try await waitContainer(request, ref: parts[1])

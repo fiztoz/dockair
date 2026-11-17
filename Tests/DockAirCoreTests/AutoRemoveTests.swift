@@ -171,7 +171,8 @@ private func autoRemoveFixture(_ directory: String, legacyAnonymous: Bool = fals
                 .status == 400)
     }
     #expect(
-        await gateway.handle(try Request(method: "GET", uri: "/containers/automatic/logs?stdout=1&since=123")).status
+        await gateway.handle(try Request(method: "GET", uri: "/containers/automatic/logs?stdout=1&since=253402300799"))
+            .status
             == 501)
     await gateway.closeStreams()
 }

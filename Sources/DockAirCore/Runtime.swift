@@ -64,6 +64,8 @@ public protocol ContainerRuntime: Sendable {
     func stats(_ name: String) async throws -> JSON
     /// Flatten a running or stopped container's root filesystem into a tar.
     func export(_ name: String, to archive: String) async throws
+    /// Compare a consistent rootfs snapshot against the original native image descriptor.
+    func containerChanges(_ record: ContainerRecord, excluding: [String], directory: String) async throws -> [JSON]
     /// Exact store references of the configured init and builder images.
     func infrastructureImages() async throws -> Set<String>
     /// Remove one exact native store reference without normalizing it.
@@ -122,6 +124,11 @@ extension ContainerRuntime {
     public func stats(_ name: String) async throws -> JSON { throw unsupported("container statistics in this runtime") }
     public func export(_ name: String, to archive: String) async throws {
         throw unsupported("container export in this runtime")
+    }
+    public func containerChanges(_ record: ContainerRecord, excluding: [String], directory: String) async throws
+        -> [JSON]
+    {
+        throw unsupported("filesystem diff in this runtime")
     }
     public func infrastructureImages() async throws -> Set<String> {
         throw unsupported("image pruning in this runtime")
@@ -274,6 +281,28 @@ public struct NativeRuntime: ContainerRuntime {
                 configuration: native, options: .init(autoRemove: archiveFilesystem != nil), kernel: kernel,
                 initImage: initImage)
         }
+    }
+
+    /// Preflight before taking a target snapshot, and again before helper creation. Upstream
+    /// may still refetch the init image if another client removes it after this check.
+    func verifyDiffHelperPrerequisites() async throws {
+        let initReference = initImage ?? config.vminit.image
+        do {
+            let image = try await ClientImage.get(reference: initReference, containerSystemConfig: config)
+            _ = try await image.getSnapshot(platform: .current)
+        } catch let error as ContainerizationError where error.isCode(.notFound) {
+            throw unsupported("filesystem diff without a cached guest init image and snapshot")
+        }
+        _ = try await ClientKernel.getDefaultKernel(for: .current)
+    }
+
+    /// The helper image is descriptor-pinned, with no CLI pull fallback.
+    func createDiffHelper(_ configuration: ContainerConfiguration) async throws {
+        try await verifyDiffHelperPrerequisites()
+        let kernel = try await ClientKernel.getDefaultKernel(for: .current)
+        try await client.create(
+            configuration: configuration, options: .init(autoRemove: true), kernel: kernel,
+            initImage: initImage ?? config.vminit.image)
     }
 
     public func start(_ name: String, stdin: FileHandle?) async throws -> any RuntimeProcess {

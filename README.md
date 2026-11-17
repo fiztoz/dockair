@@ -126,6 +126,8 @@ docker ps --all --filter publish=8080
 docker ps --all --filter expose=8000-8100/tcp
 ```
 
+For a running container with `/bin/sh` and `ps`, `docker top my-container` returns its guest process table; `docker top my-container -o pid,ppid,user,args` selects columns where the image's `ps` supports them. The inspection process is excluded. These are **guest PIDs**, not macOS/host PIDs; custom output must retain an unmodified `PID` column, and header remapping is unsupported. See [the process-table limits](docs/COMPATIBILITY.md#deliberate-limits).
+
 Container lists are newest-first. Positive limits include stopped containers and apply after filters but before optional size scans. Zero/negative limits mean no limit; without `--all` or an active `status` filter, the normal running/restarting-only view remains. New records keep millisecond creation times. Equal timestamps (including older whole-second records) use ascending IDs as a stable tie-break, not a reconstruction of lost creation order.
 
 `before` selects entries older than its anchor in that order, and `since` selects newer entries; anchors themselves are excluded. Names, full IDs and unique prefixes resolve against one managed-metadata snapshot, even if the anchor's native container is missing. Bounds run before other filters, limits and size scans, and do not imply `--all`. One effective anchor per direction is supported; aliases for the same record are allowed, but competing anchors return `400`. Combined bounds are an intersection, so equal/crossed bounds return an empty list. Legacy `before`/`since` query parameters are aliases of the filter form.
@@ -148,6 +150,18 @@ docker inspect --size my-container
 ```
 
 Size is measured only when requested, and list filters are applied before measurement. `SizeRw` and `SizeRootFs` both report Apple's allocated container-bundle bytes (root disk and logs), matching `docker system df`; these are **not separate writable-layer and root-filesystem measurements**, and APFS-cloned blocks can overstate exclusive disk use. Missing/replaced native containers and failed measurements report zero, not proof of an empty filesystem. Plain list/inspect calls omit these fields and perform no size scan.
+
+## Filesystem changes
+
+`docker diff <container>` and docker-py's `Container.diff()` compare a consistent native rootfs snapshot with the container's **original image descriptor**, even if its tag has moved. Added/changed/deleted paths use Moby's generic metadata comparison, not content hashes. Never-started, running and cleanly stopped owned containers are supported; mount contents are excluded.
+
+The isolated inspector requires a cached, unpacked ARM64 Python image. Prepare it explicitly once (this command downloads from the registry):
+
+```sh
+container image pull --platform linux/arm64 docker.io/library/python:3.12-alpine
+```
+
+Inspection uses private APFS clones, read-only mounts and a network-disabled helper; it never executes target-image files. Running snapshots briefly freeze/thaw the guest filesystem through Apple's native API. Dirty/recovery-required snapshots are refused, not repaired. See [the exact limits and cooperative timeout caveat](docs/COMPATIBILITY.md#filesystem-changes).
 
 ## Resource usage and filesystem export
 
@@ -393,6 +407,8 @@ For private registries, use `container registry login`. Forwarding Docker's save
 Containers created with `--rm` are removed after exit and native VM teardown, along with unused anonymous volumes. Named volumes remain. Removal runs on the gateway's reconciliation loop; if the gateway is offline, it resumes when the same data directory is reopened. Restart policies cannot be combined with `--rm`.
 
 ## Testcontainers
+
+The [.NET 4.17.0 slice](docs/TESTCONTAINERS.md#testcontainers-for-net) verifies generic lifecycle, file copying, exec, network aliases, one-shot exit, PostgreSQL/Redis modules and default privileged Ryuk 0.14.0 cleanup. It requires .NET 10 and uses untimestamped log reads; arbitrary log time filtering and all-module compatibility are not implied. The same matrix documents the verified Go, Java and Python slices.
 
 Node.js Testcontainers **12.1.0** has native coverage for a `GenericContainer` HTTP service with explicit and automatic TCP/UDP host ports, concurrent services, environment/resource settings, exec streams/exit codes, file injection before startup, running-container copies and explicit stop/removal. Ryuk **0.14.0** also has native coverage for cleanup after client exit or SIGKILL. Select DockAir with `dockair env`, set `TESTCONTAINERS_HOST_OVERRIDE=127.0.0.1`, and leave `TESTCONTAINERS_RYUK_DISABLED` and `TESTCONTAINERS_RYUK_PRIVILEGED` unset. Use `.withExposedPorts(8080)` for an automatically assigned host port. The gateway must remain available while Ryuk cleans up.
 

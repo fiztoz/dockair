@@ -1,6 +1,6 @@
 # Testcontainers on DockAir
 
-DockAir 0.17 supports a verified Node.js Testcontainers slice using automatic or explicit host ports, pre-start file injection, explicit cleanup and Ryuk **0.14.0**, plus PostgreSQL and Redis modules with their default data paths on anonymous ext4 volumes. The pinned client and modules are **12.1.0**. A [Go slice](#testcontainers-go) covers testcontainers-go **0.45.0**, a [Java slice](#testcontainers-for-java) covers Testcontainers for Java **2.0.5** and a [Python slice](#testcontainers-for-python) covers Testcontainers for Python **4.15.0**, all with Ryuk enabled. This does not certify arbitrary module configurations or other language clients. A separate [Dev Containers matrix](DEVCONTAINERS.md) covers an image-based CLI workflow.
+DockAir 0.17 supports a verified Node.js Testcontainers slice using automatic or explicit host ports, pre-start file injection, explicit cleanup and Ryuk **0.14.0**, plus PostgreSQL and Redis modules with their default data paths on anonymous ext4 volumes. The pinned client and modules are **12.1.0**. A [Go slice](#testcontainers-go) covers testcontainers-go **0.45.0**, a [Java slice](#testcontainers-for-java) covers Testcontainers for Java **2.0.5**, a [Python slice](#testcontainers-for-python) covers Testcontainers for Python **4.15.0**, and a [.NET slice](#testcontainers-for-net) covers Testcontainers for .NET **4.17.0**, all with Ryuk enabled. This does not certify arbitrary module configurations or other language clients. A separate [Dev Containers matrix](DEVCONTAINERS.md) covers an image-based CLI workflow.
 
 ## Verified workflow
 
@@ -111,8 +111,10 @@ The [Python example](../examples/testcontainers-python) runs Testcontainers for 
 | `test_foreground_run_returns_only_the_output` | `alpine:3.22` | `containers.run(…, remove=True)` returns the output alone; a failing run raises `ContainerError` |
 | `test_decoded_pull_progress` | `alpine:3.22` | `api.pull(stream=True, decode=True)` ends with Moby's status line |
 | `test_live_events_and_stats` | `alpine:3.22` | `events(decode=True)` delivers `start` as it happens; `stats(decode=True)` delivers a sample |
+| `test_top_returns_guest_pids_without_the_inspection_process` | `alpine:3.22` | Default and custom-column `Container.top()` return only the workload (`PID=1`, `sleep 300`); stopped-container top returns `409`; 256 MiB/one vCPU with no networking |
+| `test_diff_compares_the_original_image_and_excludes_mounts` | `alpine:3.22` plus cached `python:3.12-alpine` inspector | Never-started, running and cleanly stopped `Container.diff()`; added/changed/deleted paths, nested parents, FIFO/hardlink/symlink metadata, no symlink traversal, and exclusion of an owned bind mount; target 256 MiB/one vCPU with no networking |
 
-The last four call the SDK directly, as code that uses `get_docker_client()` or `get_wrapped_container()` does.
+The example runs **17 pytest tests**. The last six call the SDK directly, as code that uses `get_docker_client()` or `get_wrapped_container()` does.
 
 Seven gateway fixes came out of this client:
 - A missing image returns Moby's `No such image`, which is how docker-py knows to pull.
@@ -125,6 +127,10 @@ Seven gateway fixes came out of this client:
 
 See [VERIFICATION.md](VERIFICATION.md).
 
+**Process tables:** `top()` uses the image's own `ps`, requires `/bin/sh` and `ps`, and reports guest-namespace PIDs/columns rather than Docker's host PIDs. The inspection process is excluded. Custom `ps_args` is whitespace-separated argv, not shell syntax, and must retain one unmodified `PID` header; header remapping/equals-form options are unsupported. `diff()` compares read-only cloned snapshots against the native container's original image descriptor, not its mutable tag or a tar export. It uses Moby-style metadata changes, not payload hashes, and excludes mount contents. See [the exact limits](COMPATIBILITY.md#deliberate-limits).
+
+**Filesystem changes prerequisite:** prepare the cached, unpacked ARM64 inspector explicitly before running the example: `container image pull --platform linux/arm64 docker.io/library/python:3.12-alpine` (downloads from the registry). Original image and configured guest-init snapshots must remain cached. Running snapshots briefly freeze/thaw the guest filesystem; dirty/recovery-required snapshots are refused rather than repaired. Inspectors use 512 MiB and no networking. The 180-second cancellation deadline is cooperative across native RPCs. See [the complete diff contract](COMPATIBILITY.md#filesystem-changes).
+
 **Logs:** DockAir reports Apple's single log as stdout. `get_logs()` therefore returns everything in its first element and `b""` in its second. Log waits work, because they search both; `predicate_streams_and=True` cannot match.
 
 Repeat it with [uv](https://docs.astral.sh/uv/) on `PATH`:
@@ -136,6 +142,35 @@ DOCKAIR_TEST_RUNTIME="$(command -v container)" DOCKAIR_TEST_TESTCONTAINERS=1 \
 ```
 
 uv builds the example's `.venv` from `uv.lock` on first use, with Python 3.11 or later, and the first run downloads about 1.3 GB of images. The Swift test starts a private gateway, runs `uv run --locked pytest`, and checks that the session left no container, network or volume. To use your own gateway instead, run `uv run --locked pytest` in the example directory after `eval "$(./bin/dockair env)"`.
+
+## Testcontainers for .NET
+
+The [.NET example](../examples/testcontainers-dotnet) runs Testcontainers for .NET **4.17.0** (Docker.DotNet.Enhanced **4.3.3**, Npgsql **10.0.0**) against the gateway selected by `DOCKER_HOST`, with default privileged Ryuk **0.14.0**. NuGet dependencies and their hashes are locked in `packages.lock.json`; no `TESTCONTAINERS_*` setting is needed.
+
+| Scenario | Image | Verified operations |
+| --- | --- | --- |
+| Generic lifecycle | `nginx:1.27-alpine` | Internal-port, HTTP and log waits; automatic host port; environment, labels, 256 MiB/one-vCPU limits; pre-start byte injection; exact host HTTP body; separate exec stdout/stderr and exit code 3; post-start file round-trip and mode `600`; logs; stop/start with the mapped port read again |
+| Network aliases | `nginx:1.27-alpine`, `alpine:3.22` | `NetworkBuilder`, `WithNetwork` and `WithNetworkAliases`; a second guest reaches nginx by alias |
+| One-shot exit | `alpine:3.22` | `WaitStrategyMode.OneShot`, `GetExitCodeAsync` returns 7, both output lines in the logs |
+| PostgreSQL module | `postgres:17-alpine` | Custom database/user; module readiness; Npgsql query through `GetConnectionString()` |
+| Redis module | `redis:7.4-alpine` | Module readiness; host RESP PING on the mapped port |
+| Ryuk-owned resources | `alpine:3.22` | A deliberately undisposed container, network and mounted volume; after process exit the Swift harness verifies their removal, Ryuk's removal, and the exact pre-test native container identities |
+
+Three gateway fixes came out of this client:
+- Docker.DotNet.Enhanced repeats the create query's `name`/`platform` as PascalCase `Name`/`Platform` in JSON. Matching echoes are accepted and stripped; malformed or conflicting copies return `400`.
+- .NET's log waits send a nonnegative numeric `since` at or before container creation. That boundary cannot exclude any guest output and is accepted as a no-op. Later boundaries remain unsupported; Apple supplies no per-line timestamps.
+- Exec inspection now returns typed `false`/empty-string defaults instead of `null` when exec creation omitted optional fields; the .NET decoder requires the boolean types.
+
+**Logs:** explicit `GetLogsAsync` calls use `timestampsEnabled: false`. Apple supplies a single combined log, reported as stdout; timestamped logs, arbitrary `since`/`until` filtering and strict stream fidelity are not supported. The example does not verify .NET Dockerfile builds, reuse, other modules or the .NET client's SIGKILL cleanup. See [VERIFICATION.md](VERIFICATION.md).
+
+Repeat it with the **.NET 10 SDK** on `PATH` and Apple Container already started:
+
+```sh
+DOCKAIR_TEST_RUNTIME="$(command -v container)" DOCKAIR_TEST_TESTCONTAINERS=1 \
+  make test FILTER=nativeTestcontainersDotNet
+```
+
+The Swift harness starts a private gateway, strips inherited Docker/Testcontainers settings, isolates HOME and Docker configuration, and runs `dotnet run -p:RestoreLockedMode=true`. The first run restores NuGet dependencies and pulls missing images; these caches remain afterward. The program checks that its selected runtime is DockAir before mutations, and the harness checks all six success markers and resource cleanup. To run against your own gateway, follow the [example README](../examples/testcontainers-dotnet/README.md).
 
 ## Database module recipes
 

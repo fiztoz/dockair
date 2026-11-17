@@ -18,6 +18,8 @@ func nativeTestcontainersPython() async throws {
     let example = root + "/examples/testcontainers-python"
     let uv = try executablePath("uv")
     let runtime = try await NativeRuntime()
+    _ = try await runtime.image(containerDiffHelperImage)
+    try await runtime.verifyDiffHelperPrerequisites()
     let store = try Store(directory: directory + "/state")
     let gateway = Gateway(store: store, runtime: runtime)
     let server = try await GatewayServer.start(gateway: gateway, socket: directory + "/docker.sock")
@@ -39,7 +41,7 @@ func nativeTestcontainersPython() async throws {
             timeout: .seconds(1200))
         let output = String(decoding: result.stdout + result.stderr, as: UTF8.self)
         #expect(result.code == 0, "\(output.suffix(20000))")
-        #expect(output.contains("15 passed") && !output.contains("failed"), "\(output.suffix(20000))")
+        #expect(output.contains("17 passed") && !output.contains("failed"), "\(output.suffix(20000))")
         // Each test removes what it started, and Python removes its own Ryuk on exit.
         let deadline = ContinuousClock.now + .seconds(60)
         while !store.snapshot().containers.isEmpty || !store.snapshot().networks.isEmpty,

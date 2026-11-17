@@ -45,6 +45,24 @@ actor FixtureRuntime: ContainerRuntime {
     var healthDelay: Duration = .zero
     var healthStartDelay: Duration = .zero
     var cancelledExecutions = 0
+    var filesystemChanges: [JSON] = []
+    var changeRequests: [(record: ContainerRecord, excluded: [String], directory: String)] = []
+    private var holdChanges = false
+    private var changesContinuation: CheckedContinuation<Void, Never>?
+    var changesPending: Bool { changesContinuation != nil }
+    func useContainerChanges(_ changes: [JSON]) { filesystemChanges = changes }
+    func pauseContainerChanges() { holdChanges = true }
+    func releaseContainerChanges() {
+        holdChanges = false
+        changesContinuation?.resume()
+        changesContinuation = nil
+    }
+    func containerChanges(_ record: ContainerRecord, excluding: [String], directory: String) async throws -> [JSON] {
+        changeRequests.append((record, excluding, directory))
+        if holdChanges { await withCheckedContinuation { changesContinuation = $0 } }
+        try Task.checkCancellation()
+        return filesystemChanges
+    }
     var stoppedArchiveSession: FixtureArchiveSession?
     var stoppedArchiveCount = 0
     func useStoppedArchive(_ session: FixtureArchiveSession) { stoppedArchiveSession = session }
@@ -269,6 +287,7 @@ actor FixtureRuntime: ContainerRuntime {
     {
         let command = request["Cmd"].strings
         executedCommands.append(command)
+        executedRequests.append(request)
         if command == ["fixture-start-failure"] { throw APIError(500, "fixture startup failed") }
         if command == ["fixture-no-start-notification"] { return 0 }
         if command == ["fixture-burst"] {
@@ -359,6 +378,7 @@ actor FixtureRuntime: ContainerRuntime {
     var remotePlatforms = ["linux/arm64"]
     var rootFilesystemPath: String?
     var executedCommands: [[String]] = []
+    var executedRequests: [JSON] = []
     func setRootFilesystem(_ path: String?) { rootFilesystemPath = path }
     func rootFilesystem(_ record: ContainerRecord) -> String? { rootFilesystemPath }
     var pullPlatforms: [String] = []

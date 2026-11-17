@@ -21,3 +21,5 @@
 /examples/testcontainers-java/target/
 /examples/testcontainers-python/.venv/
 /examples/testcontainers-python/__pycache__/
+/examples/testcontainers-dotnet/bin/
+/examples/testcontainers-dotnet/obj/
