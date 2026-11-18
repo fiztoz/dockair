@@ -63,7 +63,7 @@ private func withDetachedExecFixture(_ body: (DetachedExecFixture) async throws 
 extension Gateway {
     fileprivate func detachedExecTestEvents() -> AsyncStream<JSON> {
         let (events, continuation) = AsyncStream<JSON>.makeStream(bufferingPolicy: .bufferingOldest(16))
-        subscribers[newID()] = continuation
+        subscribers[newID()] = EventSubscriber(include: { _ in true }, continuation: continuation)
         return events
     }
 }

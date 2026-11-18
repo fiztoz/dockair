@@ -28,7 +28,7 @@ public actor Gateway {
     var anchorRetryAfter: Date?
     var anchorError: String?
     var anchorRetired = false
-    var subscribers: [String: AsyncStream<JSON>.Continuation] = [:]
+    var subscribers: [String: EventSubscriber] = [:]
     var eventHistory = EventHistory()
     var consoles: [String: ConsoleSession] = [:]
     var execTasks: [String: Task<Void, Never>] = [:]

@@ -233,7 +233,7 @@ docker events --filter type=volume --filter volume=cache- --filter scope=local
 
 Use `event=health_status` to watch all health transitions, or `--filter 'event=health_status: unhealthy'` for just the unhealthy transition.
 
-Resource selectors match prefixes of the actor ID or its recorded name. Add `type=network` or `type=volume` when you want only that event type; different resource types can share a name. `--since` replays matching events still in the gateway’s 256-event history before following live events.
+Resource selectors match prefixes of the actor ID or its recorded name. Add `type=network` or `type=volume` when you want only that event type; different resource types can share a name. `--since` replays matching events still in the gateway’s 256-event history before following live events. Only matching live events use your listener’s 64-event buffer; a busy, unrelated workload cannot fill it.
 
 ## Container cleanup
 

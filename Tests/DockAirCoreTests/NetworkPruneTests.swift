@@ -80,11 +80,13 @@ extension Gateway {
     fileprivate func networkPruneEvents() -> (String, AsyncStream<JSON>) {
         let id = newID()
         let (stream, continuation) = AsyncStream<JSON>.makeStream(bufferingPolicy: .bufferingOldest(32))
-        subscribers[id] = continuation
+        subscribers[id] = EventSubscriber(include: { _ in true }, continuation: continuation)
         return (id, stream)
     }
 
-    fileprivate func finishNetworkPruneEvents(_ id: String) { subscribers.removeValue(forKey: id)?.finish() }
+    fileprivate func finishNetworkPruneEvents(_ id: String) {
+        subscribers.removeValue(forKey: id)?.continuation.finish()
+    }
 }
 
 @Test(arguments: ["", "/v1.41", "/v1.45"])

@@ -69,11 +69,11 @@ extension Gateway {
     fileprivate func pruneTestEvents() -> (String, AsyncStream<JSON>) {
         let id = newID()
         let (stream, continuation) = AsyncStream<JSON>.makeStream(bufferingPolicy: .bufferingOldest(32))
-        subscribers[id] = continuation
+        subscribers[id] = EventSubscriber(include: { _ in true }, continuation: continuation)
         return (id, stream)
     }
 
-    fileprivate func finishPruneTestEvents(_ id: String) { subscribers.removeValue(forKey: id)?.finish() }
+    fileprivate func finishPruneTestEvents(_ id: String) { subscribers.removeValue(forKey: id)?.continuation.finish() }
 
     fileprivate func pruneTestWaiter(_ id: String) -> ExitObservations.Waiter {
         observedExits.wait(container: id)

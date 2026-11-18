@@ -427,7 +427,7 @@ private let loading = "Loading image archive with Apple Container\n"
 extension Gateway {
     fileprivate func legacyTestEvents() -> AsyncStream<JSON> {
         let (events, continuation) = AsyncStream<JSON>.makeStream(bufferingPolicy: .bufferingOldest(16))
-        subscribers[newID()] = continuation
+        subscribers[newID()] = EventSubscriber(include: { _ in true }, continuation: continuation)
         return events
     }
 }

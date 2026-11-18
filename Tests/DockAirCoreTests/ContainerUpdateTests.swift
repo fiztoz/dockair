@@ -86,11 +86,11 @@ extension Gateway {
     fileprivate func updateTestEvents() -> (String, AsyncStream<JSON>) {
         let id = newID()
         let (events, continuation) = AsyncStream<JSON>.makeStream(bufferingPolicy: .bufferingOldest(32))
-        subscribers[id] = continuation
+        subscribers[id] = EventSubscriber(include: { _ in true }, continuation: continuation)
         return (id, events)
     }
 
-    fileprivate func finishUpdateTestEvents(_ id: String) { subscribers.removeValue(forKey: id)?.finish() }
+    fileprivate func finishUpdateTestEvents(_ id: String) { subscribers.removeValue(forKey: id)?.continuation.finish() }
 }
 
 private func updateEvents(_ stream: AsyncStream<JSON>) async -> [JSON] {

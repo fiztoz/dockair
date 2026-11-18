@@ -628,7 +628,7 @@ func importRejectsUnsafeEntriesBeforeNativeWork(name: String, entries: [Data]) a
 extension Gateway {
     fileprivate func importTestEvents() -> AsyncStream<JSON> {
         let (events, continuation) = AsyncStream<JSON>.makeStream(bufferingPolicy: .bufferingOldest(16))
-        subscribers[newID()] = continuation
+        subscribers[newID()] = EventSubscriber(include: { _ in true }, continuation: continuation)
         return events
     }
 }

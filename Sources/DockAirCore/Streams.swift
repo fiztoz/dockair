@@ -350,9 +350,9 @@ extension Gateway {
             "status": .string(action), "id": .string(id),
         ]
         eventHistory.record(event)
-        for (id, continuation) in subscribers {
-            if case .dropped = continuation.yield(event) {
-                continuation.finish()
+        for (id, subscriber) in subscribers where subscriber.include(event) {
+            if case .dropped = subscriber.continuation.yield(event) {
+                subscriber.continuation.finish()
                 subscribers.removeValue(forKey: id)
             }
         }
@@ -392,14 +392,14 @@ extension Gateway {
         }
         let replay = eventHistory.replay(window, where: include)
         let instant = EventTimestamp(now)
-        if window.endsInPast(instant) { return EventFeed(replay: replay, live: nil, deadline: nil, include: include) }
+        if window.endsInPast(instant) { return EventFeed(replay: replay, live: nil, deadline: nil) }
         let id = newID()
         let (stream, continuation) = AsyncStream.makeStream(of: JSON.self, bufferingPolicy: .bufferingOldest(64))
-        subscribers[id] = continuation
+        subscribers[id] = EventSubscriber(include: include, continuation: continuation)
         continuation.onTermination = { _ in Task { await self.unsubscribe(id) } }
         return EventFeed(
             replay: replay, live: .init(stream: stream, finish: { continuation.finish() }),
-            deadline: window.remaining(instant), include: include)
+            deadline: window.remaining(instant))
     }
     private func unsubscribe(_ id: String) { subscribers.removeValue(forKey: id) }
 }

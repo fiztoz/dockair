@@ -320,6 +320,33 @@ func eventsWithAnUntilFarInTheFutureStayOpenUntilTheClientLeaves(until: String) 
     }
 }
 
+@Test func liveEventBufferCountsOnlyMatchesForEachSubscriber() async throws {
+    try await withEventGateway { gateway in
+        // Don't start either reader: queue pressure is deterministic, independent of socket speed.
+        await gateway.emit("container", "health_status: unhealthy", "replayed")
+        let health = try await gateway.openEvents(
+            try eventsRequest("since=0&" + encoded(#"{"event":["health_status"]}"#)))
+        let starts = try await gateway.openEvents(try eventsRequest(encoded(#"{"event":["start"]}"#)))
+        await gateway.emit("container", "health_status: healthy", "live-1")
+        for i in 0..<64 { await gateway.emit("container", "start", "s\(i)") }
+        #expect(await gateway.subscribers.count == 2)
+        await gateway.emit("container", "start", "overflow")
+        #expect(await gateway.subscribers.count == 1)
+        await gateway.emit("container", "health_status: unhealthy", "live-2")
+        health.live?.finish()
+        starts.live?.finish()
+
+        let healthLog = EventLog()
+        try await health.run { healthLog.append($0) }
+        #expect(ids(healthLog.events) == ["replayed", "live-1", "live-2"])
+        let startLog = EventLog()
+        try await starts.run { startLog.append($0) }
+        #expect(ids(startLog.events) == (0..<64).map { "s\($0)" })
+        #expect(await gateway.eventHistory.events.count == 68)
+        try await eventually { await gateway.subscribers.isEmpty }
+    }
+}
+
 @Test func liveSubscribersThatFallBehindAreStillDisconnected() async throws {
     try await withEventGateway { gateway in
         let feed = try await gateway.openEvents(try eventsRequest("since=0"))

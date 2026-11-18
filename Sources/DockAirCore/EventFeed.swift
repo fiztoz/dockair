@@ -1,3 +1,9 @@
+/// Gateway-side admission: only matching events may consume this subscriber's live buffer.
+struct EventSubscriber: Sendable {
+    let include: @Sendable (JSON) -> Bool
+    let continuation: AsyncStream<JSON>.Continuation
+}
+
 /// One `/events` response: the replayed history, then the live stream if the
 /// window is still open. History is selected and the subscription made in the
 /// same gateway turn, so nothing is lost or repeated between them. Replay is
@@ -11,7 +17,6 @@ struct EventFeed: Sendable {
     let replay: [JSON]
     let live: Subscription?
     let deadline: Duration?
-    let include: @Sendable (JSON) -> Bool
 
     /// Moby sends no live event after `until`: a timer ends the response.
     func run(_ write: (JSON) async throws -> Void) async throws {
@@ -30,7 +35,6 @@ struct EventFeed: Sendable {
         defer { timer?.cancel() }
         for await event in live.stream {
             try Task.checkCancellation()
-            guard include(event) else { continue }
             try await write(event)
         }
     }

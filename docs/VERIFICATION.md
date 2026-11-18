@@ -1,5 +1,13 @@
 # Swift verification record
 
+## Events: unrelated traffic does not exhaust a filtered live subscription
+
+Previously `Gateway.emit` enqueued every event for every subscriber, and `EventFeed.run` filtered only after dequeue. Two paused subscribers with disjoint filters both disconnected during a burst of start events, losing a subsequent health transition. The deterministic before-fix regression failed four assertions (`/tmp/dockair-event-buffer.7bKhrA/before.log`). Filtering now occurs before enqueue, as in Moby 26.1.0’s [event subscription](https://raw.githubusercontent.com/moby/moby/v26.1.0/daemon/events/events.go) and [publisher topic check](https://raw.githubusercontent.com/moby/moby/v26.1.0/vendor/github.com/moby/pubsub/publisher.go). The 64-entry buffer and disconnect-on-overflow policy remain DockAir-specific.
+
+The fixture pauses both readers without sleeps. One subscriber receives a replayed health transition and both matching live transitions across 65 unrelated starts; the other queues 64 starts and disconnects on the 65th. All 68 emitted events enter global history, including the event that overflowed the start listener. Five focused cases passed unskipped, including full-ring replay, replay/live handoff, unfiltered overflow, and the existing real Docker CLI replay/follow check. Buffer pressure was verified in-process, not inferred from socket timing. No native resources were needed or changed.
+
+`make check` passed: 166 Node, 15 Bun and 682 reported Swift tests (82 skipped opt-ins). Evidence: `/tmp/dockair-event-buffer.7bKhrA/final-swift-testing.xml` and `/tmp/dockair-event-buffer.7bKhrA/check.log`. No live Docker-daemon comparison, throughput benchmark or full native matrix was run.
+
 ## Events: action filters for health transitions and exec actions
 
 Moby 26.1.0’s [`matchEvent`](https://raw.githubusercontent.com/moby/moby/v26.1.0/daemon/events/filter.go) switches from exact matching to `FuzzyMatch` (literal prefix) for the entire `event` value set when it includes bare `health_status`, `exec_create`, or `exec_start`. This change affects selection only: no additional events, command strings, health probes or native operations.
