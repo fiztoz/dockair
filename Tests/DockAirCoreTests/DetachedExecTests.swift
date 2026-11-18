@@ -27,6 +27,10 @@ private struct DetachedExecFixture: Sendable {
             body: JSON.object(["Detach": true, "Tty": .bool(tty), "ConsoleSize": size]).data())
     }
 
+    func events(for id: String) async -> [JSON] {
+        await gateway.eventHistory.events.filter { $0["Actor"]["Attributes"]["execID"].string == id }
+    }
+
     func inspect(_ id: String) async throws -> JSON {
         let response = await gateway.handle(try Request(method: "GET", uri: "/exec/\(id)/json"))
         try #require(response.status == 200)
@@ -34,7 +38,9 @@ private struct DetachedExecFixture: Sendable {
     }
 }
 
-private func withDetachedExecFixture(_ body: (DetachedExecFixture) async throws -> Void) async throws {
+private func withDetachedExecFixture(labels: JSON = [:], _ body: (DetachedExecFixture) async throws -> Void)
+    async throws
+{
     let directory = try temporaryDirectory()
     defer { try? FileManager.default.removeItem(atPath: directory) }
     let runtime = FixtureRuntime()
@@ -45,7 +51,7 @@ private func withDetachedExecFixture(_ body: (DetachedExecFixture) async throws 
         let created = await gateway.handle(
             try Request(
                 method: "POST", uri: "/containers/create?name=detached",
-                body: JSON.object(["Image": "alpine:3.22"]).data()))
+                body: JSON.object(["Image": "alpine:3.22", "Labels": labels]).data()))
         try #require(created.status == 201)
         try #require(await gateway.handle(try Request(method: "POST", uri: "/containers/detached/start")).status == 204)
         try await body(DetachedExecFixture(runtime: runtime, gateway: gateway))
@@ -106,7 +112,10 @@ extension Gateway {
 
 @Test(arguments: [Int32(0), Int32(23), Int32(137)])
 func detachedExecRetainsExactExitStatusAndEvents(code: Int32) async throws {
-    try await withDetachedExecFixture { fixture in
+    try await withDetachedExecFixture(labels: [
+        "name": "not-the-name", "image": "not-the-image", "execID": "not-the-session", "exitCode": "not-an-exit",
+        "team": "ci",
+    ]) { fixture in
         await fixture.runtime.probe(code: code, delay: .milliseconds(50))
         let events = await fixture.gateway.detachedExecTestEvents()
         let captured = Mutex<[JSON]>([])
@@ -123,11 +132,79 @@ func detachedExecRetainsExactExitStatusAndEvents(code: Int32) async throws {
         #expect(state["ExitCode"].int == Int64(code))
         #expect(await session.console.finished)
         try await eventually { await fixture.gateway.execTasks.isEmpty }
-        try await eventually { captured.withLock { $0.count == 2 } }
+        try await eventually { captured.withLock { $0.last?["Action"] == "exec_die" } }
         let emitted = captured.withLock { $0 }
-        #expect(emitted.map { $0["Action"].string } == ["exec_start", "exec_die"])
+        #expect(emitted.map { $0["Action"].string } == ["exec_create", "exec_start", "exec_die"])
         #expect(emitted.allSatisfy { $0["Actor"]["ID"].string == session.containerID })
-        #expect(emitted.last?["Actor"]["Attributes"]["exitCode"].string == String(code))
+        for event in emitted {
+            var expected: JSON = ["name": "detached", "image": "alpine:3.22", "execID": .string(id), "team": "ci"]
+            if event["Action"] == "exec_die" { expected["exitCode"] = .string(String(code)) }
+            #expect(event["Actor"]["Attributes"] == expected)
+        }
+    }
+}
+
+@Test func execLifecycleEventsCaptureTheNameAtEachTransition() async throws {
+    try await withDetachedExecFixture { fixture in
+        let rejected = await fixture.gateway.handle(
+            try Request(method: "POST", uri: "/containers/detached/exec", body: JSON.object(["Cmd": []]).data()))
+        #expect(rejected.status == 400)
+        let id = try await fixture.createExec()
+        let renamed = await fixture.gateway.handle(
+            try Request(method: "POST", uri: "/containers/detached/rename?name=renamed"))
+        try #require(renamed.status == 204)
+        try #require(await fixture.gateway.handle(try fixture.startRequest(id)).status == 200)
+        try await eventually { await fixture.gateway.execs[id]?.completed == true }
+        let events = await fixture.gateway.eventHistory.events.filter { $0["Action"].string.hasPrefix("exec_") }
+        #expect(events.map { $0["Action"].string } == ["exec_create", "exec_start", "exec_die"])
+        #expect(events.map { $0["Actor"]["Attributes"]["name"].string } == ["detached", "renamed", "renamed"])
+        #expect(events.allSatisfy { $0["Actor"]["Attributes"]["execID"].string == id })
+    }
+}
+
+@Test(.enabled(if: (try? executablePath("docker")) != nil))
+func execLifecycleEventsDockerClient() async throws {
+    try await withDetachedExecFixture { fixture in
+        let directory = try temporaryDirectory()
+        defer { try? FileManager.default.removeItem(atPath: directory) }
+        var env = ProcessInfo.processInfo.environment.filter { !$0.key.hasPrefix("DOCKER_") }
+        env["DOCKER_CONFIG"] = directory + "/config"
+        try privateDirectory(directory + "/config")
+        let docker = try ProcessRunner(binary: executablePath("docker"), environment: env)
+        let server = try await GatewayServer.start(gateway: fixture.gateway, socket: directory + "/docker.sock")
+        do {
+            let host = ["--host", "unix://" + server.socket]
+            for flags in [[], ["-d"]] {
+                let result = try await docker.run(
+                    host + ["exec"] + flags + [
+                        "-e", "EVENT_MARKER=fixture-env-value", "detached", "true", "fixture-arg-value",
+                    ], timeout: .seconds(15))
+                try #require(result.code == 0, "\(String(decoding: result.stderr, as: UTF8.self))")
+            }
+            try await eventually { await fixture.gateway.execTasks.isEmpty }
+            let result = try await docker.run(
+                host + [
+                    "events", "--since", "1", "--until", String(format: "%.6f", Date().timeIntervalSince1970),
+                    "--filter", "container=detached", "--filter", "event=exec_create", "--filter", "event=exec_start",
+                    "--filter", "event=exec_die", "--format", "{{json .}}",
+                ], timeout: .seconds(15))
+            try #require(result.code == 0, "\(String(decoding: result.stderr, as: UTF8.self))")
+            let rows = try result.stdout.split(separator: 10).map { try JSON.decode(Data($0)) }
+            let groups = Dictionary(grouping: rows) { $0["Actor"]["Attributes"]["execID"].string }
+            try #require(groups.count == 2)
+            for (id, events) in groups {
+                let inspect = try await fixture.inspect(id)
+                #expect(events.map { $0["Action"].string } == ["exec_create", "exec_start", "exec_die"])
+                #expect(events.allSatisfy { $0["Actor"]["ID"] == inspect["ContainerID"] })
+                #expect(events.last?["Actor"]["Attributes"]["exitCode"] == "0")
+            }
+            let wire = String(decoding: result.stdout, as: UTF8.self)
+            #expect(!wire.contains("fixture-env-value") && !wire.contains("fixture-arg-value"))
+            await server.stop()
+        } catch {
+            await server.stop()
+            throw error
+        }
     }
 }
 
@@ -185,6 +262,11 @@ func detachedExecRetainsExactExitStatusAndEvents(code: Int32) async throws {
         let state = try await fixture.inspect(id)
         #expect(!state["Running"].bool && state["ExitCode"].int == 126)
         #expect(await fixture.gateway.handle(try fixture.startRequest(id)).status == 409)
+        let events = await fixture.gateway.eventHistory.events.filter {
+            $0["Actor"]["Attributes"]["execID"].string == id
+        }
+        #expect(events.map { $0["Action"].string } == ["exec_create", "exec_start", "exec_die"])
+        #expect(events.last?["Actor"]["Attributes"]["exitCode"] == "126")
     }
 }
 
@@ -236,6 +318,9 @@ func detachedExecRejectsOpenStdinWithoutConsumingSession(tty: Bool) async throws
         #expect(await fixture.gateway.execs[id]?.started == false)
         #expect(await fixture.runtime.executionCount == 0)
         #expect(await fixture.gateway.execTasks.isEmpty)
+        let emitted = await fixture.gateway.eventHistory.events.filter { $0["Action"].string.hasPrefix("exec_") }
+        #expect(emitted.map { $0["Action"].string } == ["exec_create"])
+        #expect(emitted.first?["Actor"]["Attributes"]["execID"].string == id)
         // An attached start remains available, including its stdin transport.
         let attached = await fixture.gateway.handle(
             try Request(
@@ -290,6 +375,7 @@ func detachedExecRevalidatesContainerBeforeLaunching(change: String) async throw
             expected = 503
         }
         #expect(await fixture.gateway.handle(try fixture.startRequest(id)).status == expected)
+        #expect(await fixture.events(for: id).map { $0["Action"].string } == ["exec_create"])
         #expect(await fixture.runtime.executionCount == 0)
         #expect(await fixture.gateway.execTasks.isEmpty)
     }
@@ -309,6 +395,7 @@ func detachedExecRevalidatesContainerBeforeLaunching(change: String) async throw
         #expect(await fixture.gateway.execs.isEmpty)
         #expect(await session.console.finished)
         #expect(await fixture.gateway.handle(try fixture.startRequest(id)).status == 404)
+        #expect(await fixture.events(for: id).map { $0["Action"].string } == ["exec_create", "exec_start"])
     }
 }
 
@@ -324,6 +411,7 @@ func detachedExecRevalidatesContainerBeforeLaunching(change: String) async throw
         #expect(await session.console.finished)
         #expect(await fixture.gateway.execs[id]?.completed == true)
         #expect(await fixture.gateway.execs[id]?.exitCode == 125)
+        #expect(await fixture.events(for: id).last?["Actor"]["Attributes"]["exitCode"] == "125")
     }
 }
 

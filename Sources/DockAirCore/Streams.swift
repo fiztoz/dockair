@@ -129,6 +129,7 @@ extension Gateway {
             id: id, containerID: record.id, runtimeName: record.runtimeName, request: q,
             console: try ConsoleSession(
                 openStdin: q["AttachStdin"].bool, size: q["Tty"].bool ? q["ConsoleSize"] : .null))
+        emitExec("exec_create", containerID: record.id, execID: id)
         return try Response(201, json: ["Id": .string(id)])
     }
 
@@ -242,7 +243,7 @@ extension Gateway {
         try Task.checkCancellation()
         guard !closing else { throw APIError(503, "gateway is stopping") }
         execs[current.id]?.running = true
-        emit("container", "exec_start", current.containerID)
+        emitExec("exec_start", containerID: current.containerID, execID: current.id)
         let runtime = runtime
         let (starts, started) = AsyncStream<Result<Void, APIError>>.makeStream(bufferingPolicy: .bufferingOldest(1))
         // This task retains the startup wait even if the HTTP client disconnects.
@@ -335,10 +336,19 @@ extension Gateway {
         execs[id]?.running = false
         execs[id]?.completed = true
         execs[id]?.exitCode = code
-        var labels = store.snapshot().containers[session.containerID]?.config["Labels"] ?? [:]
-        labels["exitCode"] = .string(String(code))
-        if let name = store.snapshot().containers[session.containerID]?.name { labels["name"] = .string(name) }
-        emit("container", "exec_die", session.containerID, labels: labels)
+        emitExec("exec_die", containerID: session.containerID, execID: id, exitCode: code)
+    }
+
+    /// Actor.ID identifies the container; execID distinguishes sessions within it.
+    /// Deliberately omit the command and environment from the action and attributes.
+    private func emitExec(_ action: String, containerID: String, execID: String, exitCode: Int32? = nil) {
+        let record = store.snapshot().containers[containerID]
+        var attributes = record?.config["Labels"].object ?? [:]
+        attributes["name"] = record.map { .string($0.name) }
+        attributes["image"] = record?.config["Image"].optionalString.map(JSON.string)
+        attributes["execID"] = .string(execID)
+        attributes["exitCode"] = exitCode.map { .string(String($0)) }
+        emit("container", action, containerID, labels: .object(attributes))
     }
 
     func emit(_ kind: String, _ action: String, _ id: String, labels: JSON = [:]) {

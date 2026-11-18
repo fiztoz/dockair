@@ -225,6 +225,8 @@ DockAir resumes observation of runs that remain alive after a gateway restart. A
 
 ## Watching resource events
 
+To follow exec sessions on one container, use `docker events --filter container=my-app --filter event=exec_create --filter event=exec_start --filter event=exec_die --format '{{json .}}'`. `Actor.ID` is the container ID; `Actor.Attributes.execID` identifies the individual session. A completed session reports its exit code on `exec_die`. The event publisher does not copy the exec command or environment into the stream.
+
 ```sh
 docker events --since 5m --filter event=health_status --filter container=my-app
 docker events --since 5m --filter type=network --filter network=my-project
