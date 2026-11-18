@@ -1,5 +1,13 @@
 # Swift verification record
 
+## Volume events: stored driver and completed prune totals
+
+Pinned Moby 26.1.0 sources: [`VolumeStore` create/destroy](https://raw.githubusercontent.com/moby/moby/v26.1.0/volume/service/store.go) and [`VolumesService.Prune`](https://raw.githubusercontent.com/moby/moby/v26.1.0/volume/service/service.go). Explicit creates and explicit/prune destroys identify the volume by name and report the stored driver. DockAir retains existing create-event labels, with `driver` reserved. Completed prunes publish an empty-ID `prune` event with the API response’s byte total encoded as a decimal string. A partial failure retains already-emitted destroy events but emits no completion summary. No selection, deletion or accounting rules changed.
+
+Four focused tests first reproduced the missing metadata and summary, then passed unskipped. Fixtures covered a label collision, duplicate create, repeated removal, partial failure, live destroy-before-prune ordering on unversioned/1.42/1.45 routes, nonzero ext4 allocation and zero-result completion. The real Docker CLI replayed the history of a private fixture store after two removing prunes, a no-op, and rejected requests; exactly two destroy and three completion events appeared. No shared volume, VM or native service was touched; no live Docker-daemon comparison was run.
+
+`make check` passed: 166 Node, 15 Bun, and 686 reported Swift tests including 82 opt-in skips. Evidence: `/tmp/dockair-volume-events.VOO77I/before.log`, `final-swift-testing.xml` and `check.log` in the same directory.
+
 ## Engine exec events: correlate create, start and exit
 
 Moby 26.1.0 publishes [`execID` at create and start](https://raw.githubusercontent.com/moby/moby/v26.1.0/daemon/exec.go), [container actor/name/image metadata](https://raw.githubusercontent.com/moby/moby/v26.1.0/daemon/events.go), and [`execID` plus string `exitCode` at exit](https://raw.githubusercontent.com/moby/moby/v26.1.0/daemon/monitor.go). DockAir publishes bare actions rather than Moby's command-suffixed create/start: exec argv and environment are not copied into the event stream. Start describes an attempt, not confirmed native startup. Removal may discard a running session before its completion can be recorded.

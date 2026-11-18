@@ -30,9 +30,17 @@ extension Gateway {
         try validateTypes(q, strings: ["Name", "Driver"], stringMaps: ["DriverOpts", "Labels"])
         let (volume, created) = try store.createVolume(
             name: q["Name"].string, labels: q["Labels"], options: q["DriverOpts"], driver: q["Driver"].string)
-        if created { emit("volume", "create", volume["Name"].string, labels: volume["Labels"]) }
+        if created { emitVolumeEvent("create", volume: volume) }
         return try Response(201, json: volume)
     }
+
+    /// Create retains DockAir's label attributes; the stored driver wins over a like-named label.
+    func emitVolumeEvent(_ action: String, volume: JSON) {
+        var attributes: JSON = action == "create" ? volume["Labels"] : [:]
+        attributes["driver"] = volume["Driver"]
+        emit("volume", action, volume["Name"].string, labels: attributes)
+    }
+
     func listVolumes(_ request: Request) throws -> Response {
         let filters = try request.filters(["name", "label", "driver", "dangling"])
         let dangling = try volumeListDangling(filters["dangling"])

@@ -136,9 +136,14 @@ func volumePruneDefaultsToUnusedAnonymousVolumes(prefix: String) async throws {
         for await event in stream { events.append(event) }
         #expect(
             events.map { [$0["Type"].string, $0["Action"].string, $0["Actor"]["ID"].string] } == [
-                ["volume", "destroy", orphaned]
+                ["volume", "destroy", orphaned], ["volume", "prune", ""],
             ])
-        #expect(try volumesDeleted(try await f.prune(prefix: prefix)).names.isEmpty)
+        #expect(events.first?["Actor"]["Attributes"] == ["driver": "local"])
+        #expect(events.last?["Actor"]["Attributes"] == ["reclaimed": .string(String(result.reclaimed))])
+        let noop = try volumesDeleted(try await f.prune(prefix: prefix))
+        #expect(noop.names.isEmpty && noop.reclaimed == 0)
+        let last = await f.gateway.eventHistory.events.last
+        #expect(last?["Action"] == "prune" && last?["Actor"] == ["ID": "", "Attributes": ["reclaimed": "0"]])
     }
 }
 
@@ -199,6 +204,37 @@ func volumePruneRejectsInvalidFiltersBeforeDeletion(filters: JSON, status: Int) 
         let before = f.names
         #expect(try await f.prune(filters).status == status)
         #expect(f.names == before)
+    }
+}
+
+@Test func explicitVolumeLifecycleEventsUseTheActualDriver() async throws {
+    try await withVolumePruneFixture { f in
+        try await f.volume("observed", labels: ["driver": "not-the-driver", "team": "ci"])
+        try await f.volume("observed")  // Idempotent create: no second event.
+        #expect(f.store.snapshot().volumes["observed"]?["Labels"]["driver"] == "not-the-driver")
+        let remove = try Request(method: "DELETE", uri: "/volumes/observed")
+        #expect(await f.gateway.handle(remove).status == 204)
+        #expect(await f.gateway.handle(remove).status == 404)
+        let events = await f.gateway.eventHistory.events.filter { $0["Type"] == "volume" }
+        #expect(events.map { $0["Action"].string } == ["create", "destroy"])
+        #expect(events.allSatisfy { $0["Actor"]["ID"] == "observed" })
+        #expect(events.first?["Actor"]["Attributes"] == ["driver": "local", "team": "ci"])
+        #expect(events.last?["Actor"]["Attributes"] == ["driver": "local"])
+    }
+}
+
+@Test func partialVolumePruneEmitsOnlyCompletedDestructions() async throws {
+    try await withVolumePruneFixture { f in
+        try await f.volume("a-removed")
+        try await f.volume("b-retained")
+        // An inconsistent fixture record makes the second removal return 404 after the first succeeds.
+        try f.store.update { $0.volumes["b-retained"]?["Name"] = "z-missing" }
+        let failure = try await f.prune(["all": ["true"]])
+        #expect(failure.status == 404)
+        #expect(f.names == ["b-retained"])
+        let events = await f.gateway.eventHistory.events.filter { $0["Type"] == "volume" && $0["Action"] != "create" }
+        #expect(events.map { $0["Action"].string } == ["destroy"])
+        #expect(events.first?["Actor"] == ["ID": "a-removed", "Attributes": ["driver": "local"]])
     }
 }
 

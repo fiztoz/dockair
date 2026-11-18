@@ -58,4 +58,14 @@ assert.deepEqual(await present(orphan, usedAnonymous, target, protectedVolume, o
 assert.deepEqual(await http("POST", prunePath(filters)), {
   status: 200, body: { VolumesDeleted: [], SpaceReclaimed: 0 },
 });
+// Replay the three successful calls (two deletions plus the no-op), but not the rejected requests.
+const replay = await cli("events", "--since", "1", "--until", String((Date.now() + 1000) / 1000),
+  "--filter", "type=volume", "--filter", "event=destroy", "--filter", "event=prune", "--format", "{{json .}}");
+const events = replay.stdout.trim().split("\n").filter(Boolean).map(line => JSON.parse(line));
+assert.deepEqual(events.map(e => [e.Action, e.Actor.ID]), [
+  ["destroy", orphan], ["prune", ""], ["destroy", target], ["prune", ""], ["prune", ""],
+]);
+for (const e of events.filter(e => e.Action === "destroy")) assert.deepEqual(e.Actor.Attributes, { driver: "local" });
+for (const e of events.filter(e => e.Action === "prune")) assert.match(e.Actor.Attributes.reclaimed, /^\d+$/);
+assert.equal(events.at(-1).Actor.Attributes.reclaimed, "0");
 console.log("volume-prune-client-ok");

@@ -221,7 +221,7 @@ public actor Gateway {
             if request.method == "GET" { return try Response(json: volume) }
             if request.method == "DELETE" {
                 try store.removeVolume(parts[1])
-                emit("volume", "destroy", parts[1])
+                emitVolumeEvent("destroy", volume: volume)
                 return Response()
             }
         }

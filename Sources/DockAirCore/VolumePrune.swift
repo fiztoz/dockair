@@ -39,10 +39,11 @@ extension Gateway {
                     failure.status, "volume prune stopped after \(deleted.count) completed removals: \(failure.message)"
                 )
             }
-            emit("volume", "destroy", name)
+            emitVolumeEvent("destroy", volume: volume)
             deleted.append(name)
             reclaimed += bytes
         }
+        emit("volume", "prune", "", labels: ["reclaimed": .string(String(reclaimed))])
         return try Response(json: ["VolumesDeleted": .strings(deleted), "SpaceReclaimed": .integer(reclaimed)])
     }
 }

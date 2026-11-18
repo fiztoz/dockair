@@ -249,6 +249,8 @@ Running/transitional containers, pending restarts, active exit observations and 
 
 ## Volume cleanup
 
+To monitor cleanup without removing anything, run `docker events --filter type=volume --filter event=prune --format '{{.Actor.Attributes.reclaimed}}'`. Each completed volume prune reports the same byte count as its API response, including `0` when nothing was removed.
+
 Use `docker volume ls --filter dangling=true` to list unreferenced volumes without removing them, including both named and anonymous volumes. `dangling=false` lists volumes referenced by at least one container; a stopped container still counts. Listing is not a preview of default prune, which also checks whether the volume is anonymous.
 
 `docker volume prune` removes DockAir-brokered volumes that no container record references, including created, stopped and never-started containers. Prefer a label selector and retain Docker's confirmation prompt:
