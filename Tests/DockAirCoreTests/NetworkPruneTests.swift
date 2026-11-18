@@ -104,7 +104,8 @@ func networkPruneRemovesOnlyUnusedCustomNetworks(prefix: String) async throws {
         await f.gateway.finishNetworkPruneEvents(subscription)
         var events: [JSON] = []
         for await event in stream { events.append(event) }
-        #expect(events.map { $0["Action"].string } == ["destroy", "destroy"])
+        #expect(events.map { $0["Action"].string } == ["destroy", "destroy", "prune"])
+        #expect(events.last?["Actor"] == ["ID": "", "Attributes": ["reclaimed": "0"]])
         #expect(events[1]["Actor"]["ID"].string == unusedID)
         #expect(events[0]["Actor"]["Attributes"] == ["name": "a-unused", "type": "bridge"])
         #expect(events[1]["Actor"]["Attributes"] == ["name": "b-unused", "type": "bridge", "team": "blue"])
@@ -219,5 +220,6 @@ func networkPruneRejectsInvalidFiltersBeforeDeletion(filters: JSON, status: Int)
         #expect(try JSON.decode(response.body)["message"].string.contains("after 1 completed removals"))
         #expect(f.names == ["b", "c"])
         #expect(await f.nativeNames == ["b", "c"])
+        #expect(await f.gateway.eventHistory.events.filter { $0["Action"] == "prune" }.isEmpty)
     }
 }

@@ -35,6 +35,7 @@ extension Gateway {
             }
             deleted.append(record["Name"].string)
         }
+        emitPruneCompletion("network", reclaimed: 0)
         return try Response(json: ["NetworksDeleted": .strings(deleted)])
     }
 }

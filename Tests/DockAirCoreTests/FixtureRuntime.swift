@@ -474,6 +474,8 @@ actor FixtureRuntime: ContainerRuntime {
     var infrastructure: Set<String> = []
     var untagged: [String] = []
     var garbageCollections = 0
+    private var garbageCollectionFails = false
+    func failGarbageCollection() { garbageCollectionFails = true }
     var garbageBytes: Int64 = 0
     func setInfrastructure(_ references: Set<String>) { infrastructure = references }
     func setGarbageBytes(_ bytes: Int64) { garbageBytes = bytes }
@@ -486,8 +488,9 @@ actor FixtureRuntime: ContainerRuntime {
         listedImages.remove(at: index)
         untagged.append(storeReference)
     }
-    func collectImageGarbage() -> Int64 {
+    func collectImageGarbage() throws -> Int64 {
         garbageCollections += 1
+        if garbageCollectionFails { throw APIError(502, "image collection unavailable") }
         defer { garbageBytes = 0 }
         return garbageBytes
     }

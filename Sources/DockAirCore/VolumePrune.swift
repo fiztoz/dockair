@@ -43,7 +43,7 @@ extension Gateway {
             deleted.append(name)
             reclaimed += bytes
         }
-        emit("volume", "prune", "", labels: ["reclaimed": .string(String(reclaimed))])
+        emitPruneCompletion("volume", reclaimed: reclaimed)
         return try Response(json: ["VolumesDeleted": .strings(deleted), "SpaceReclaimed": .integer(reclaimed)])
     }
 }

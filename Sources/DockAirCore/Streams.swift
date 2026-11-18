@@ -351,6 +351,11 @@ extension Gateway {
         emit("container", action, containerID, labels: .object(attributes))
     }
 
+    /// A completion describes the batch, not an individual resource. Emit only on the normal return path.
+    func emitPruneCompletion(_ kind: String, reclaimed: Int64) {
+        emit(kind, "prune", "", labels: ["reclaimed": .string(String(reclaimed))])
+    }
+
     func emit(_ kind: String, _ action: String, _ id: String, labels: JSON = [:]) {
         let now = Date().timeIntervalSince1970
         let event: JSON = [

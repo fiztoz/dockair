@@ -1,5 +1,13 @@
 # Swift verification record
 
+## Completion events for container, network and image prune
+
+Moby 26.1.0 publishes empty-ID `prune` events for [containers and networks](https://raw.githubusercontent.com/moby/moby/v26.1.0/daemon/prune.go) and [images](https://raw.githubusercontent.com/moby/moby/v26.1.0/daemon/images/image_prune.go). DockAir now reports a normal completion once, after all individual `destroy` or `untag`/`delete` events. Container `reclaimed` is `"0"` because DockAir’s response does not measure container savings; network `reclaimed` is `"0"` by contract (no `SpaceReclaimed` response field). Image `reclaimed` comes from the final successful store-wide collection, not from summing image sizes. No removal, accounting, cancellation or failure policies changed.
+
+Four selected regressions failed before implementation. Twelve focused tests then passed unskipped: ordered live events, empty/legacy/versioned calls, save failure and retry, cancellation, partial untag/deletion, failure to collect image garbage, and a collection that freed bytes without deleting any current image. The real Docker CLI issued label-filtered container, network, image and volume prune requests against a private fixture gateway, then replayed `event=prune`. It saw one summary per request with values `0`, `0`, `8192` (fixture collection), and `0`. No shared resources or native store were pruned. No live Docker-daemon comparison or opt-in native matrix was run.
+
+`make check` passed: 166 Node, 15 Bun and 688 reported Swift tests (82 opt-in skips). Evidence: `/tmp/dockair-prune-events.UQNrmr/before.log`, `final-swift-testing.xml`, and `check.log` in the same directory.
+
 ## Volume events: stored driver and completed prune totals
 
 Pinned Moby 26.1.0 sources: [`VolumeStore` create/destroy](https://raw.githubusercontent.com/moby/moby/v26.1.0/volume/service/store.go) and [`VolumesService.Prune`](https://raw.githubusercontent.com/moby/moby/v26.1.0/volume/service/service.go). Explicit creates and explicit/prune destroys identify the volume by name and report the stored driver. DockAir retains existing create-event labels, with `driver` reserved. Completed prunes publish an empty-ID `prune` event with the API response’s byte total encoded as a decimal string. A partial failure retains already-emitted destroy events but emits no completion summary. No selection, deletion or accounting rules changed.

@@ -49,6 +49,7 @@ extension Gateway {
         }
         // Native writable-layer accounting is unavailable. Zero is an
         // unmeasured compatibility value, not a claim that no space was freed.
+        emitPruneCompletion("container", reclaimed: 0)
         return try Response(json: ["ContainersDeleted": .strings(deleted), "SpaceReclaimed": 0])
     }
 }

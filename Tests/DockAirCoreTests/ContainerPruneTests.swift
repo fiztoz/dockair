@@ -98,6 +98,11 @@ func containerPruneSupportedRoutesAreIdempotent(prefix: String) async throws {
         #expect(try pruneDeleted(try await f.prune(prefix: prefix)) == [id])
         #expect(f.store.snapshot().containers.isEmpty)
         #expect(try pruneDeleted(try await f.prune(prefix: prefix)).isEmpty)
+        let summaries = await f.gateway.eventHistory.events.filter {
+            $0["Type"] == "container" && $0["Action"] == "prune"
+        }
+        #expect(summaries.count == 2)
+        #expect(summaries.allSatisfy { $0["Actor"] == ["ID": "", "Attributes": ["reclaimed": "0"]] })
         #expect(await f.runtime.forcedDeletes.isEmpty)
         #expect(await f.runtime.startCount == 0)
     }
@@ -369,8 +374,8 @@ func containerPruneFailedSaveRetainsMetadataAndWaiterUntilRetry(replacementRun: 
         #expect(waiter.removal.code == (replacementRun ? nil : 0))
         await f.gateway.finishPruneTestEvents(retrySubscription)
         let events = await pruneEvents(retryStream)
-        #expect(events.map { $0["Action"].string } == ["destroy"])
-        #expect(events.map { $0["Actor"]["ID"].string } == [id])
+        #expect(events.map { $0["Action"].string } == ["destroy", "prune"])
+        #expect(events.map { $0["Actor"]["ID"].string } == [id, ""])
     }
 }
 
@@ -439,6 +444,7 @@ func containerPruneFailedSaveRetainsMetadataAndWaiterUntilRetry(replacementRun: 
             #expect(response.status != 200)
             #expect(Set(f.store.snapshot().containers.keys) == Set(ids.dropFirst()))
             #expect(await f.runtime.deleteAttempts == [firstName])
+            #expect(await f.gateway.eventHistory.events.filter { $0["Action"] == "prune" }.isEmpty)
             #expect(await f.runtime.forcedDeletes.isEmpty)
         } catch {
             task.cancel()
@@ -476,7 +482,8 @@ func containerPruneFailedSaveRetainsMetadataAndWaiterUntilRetry(replacementRun: 
         #expect(inspect.status == 404)
         await f.gateway.finishPruneTestEvents(subscription)
         let events = await pruneEvents(stream)
-        try #require(events.count == 1)
+        try #require(events.count == 2)
+        #expect(events[1]["Action"] == "prune" && events[1]["Actor"] == ["ID": "", "Attributes": ["reclaimed": "0"]])
         #expect(events[0]["Type"].string == "container")
         #expect(events[0]["Action"].string == "destroy")
         #expect(events[0]["Actor"]["ID"].string == id)

@@ -116,7 +116,8 @@ func imagePruneDefaultsToUnusedDanglingImages(prefix: String) async throws {
             ])
         var events: [JSON] = []
         for await event in stream { events.append(event) }
-        #expect(events.map { $0["Action"].string } == ["untag", "delete", "untag", "delete"])
+        #expect(events.map { $0["Action"].string } == ["untag", "delete", "untag", "delete", "prune"])
+        #expect(events.last?["Actor"] == ["ID": "", "Attributes": ["reclaimed": .string(String(result.reclaimed))]])
         #expect(events[0]["Actor"]["ID"].string == danglingDigest)
         #expect(events[0]["Actor"]["Attributes"]["name"].string == danglingDigest)
         #expect(try imagesDeleted(try await f.prune(prefix: prefix)).entries.isEmpty)
@@ -238,6 +239,17 @@ func imagePruneRejectsInvalidFiltersBeforeAnyEffect(filters: JSON, status: Int) 
         #expect(await f.runtime.untagged == ["example.com/a:1"])
         #expect(await f.runtime.garbageCollections == 1)
         #expect(await f.names == ["docker.io/library/alpine:3.22", "example.com/b:1", "example.com/c:1"])
+        #expect(await f.gateway.eventHistory.events.filter { $0["Action"] == "prune" }.isEmpty)
+    }
+}
+
+@Test func imagePruneFailedFinalCollectionDoesNotReportCompletion() async throws {
+    try await withImagePruneFixture { (f) async throws in
+        await f.add(storeImage(danglingDigest, digest: danglingDigest))
+        await f.runtime.failGarbageCollection()
+        #expect(try await f.prune().status == 502)
+        let events = await f.gateway.eventHistory.events.filter { $0["Type"] == "image" }
+        #expect(events.map { $0["Action"].string } == ["untag", "delete"])
     }
 }
 
@@ -247,6 +259,8 @@ func imagePruneRejectsInvalidFiltersBeforeAnyEffect(filters: JSON, status: Int) 
         let result = try imagesDeleted(try await f.prune())
         #expect(result.entries.isEmpty)
         #expect(result.reclaimed == 1_048_576)
+        let summaries = await f.gateway.eventHistory.events.filter { $0["Type"] == "image" && $0["Action"] == "prune" }
+        #expect(summaries.map { $0["Actor"] } == [["ID": "", "Attributes": ["reclaimed": "1048576"]]])
     }
 }
 

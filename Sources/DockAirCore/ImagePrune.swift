@@ -72,6 +72,7 @@ extension Gateway {
         // Collection is store-wide, so it also reclaims content orphaned by
         // earlier `docker rmi` calls, which untag without collecting.
         let reclaimed = try await runtime.collectImageGarbage()
+        emitPruneCompletion("image", reclaimed: reclaimed)
         return try Response(json: ["ImagesDeleted": .array(deleted), "SpaceReclaimed": .integer(reclaimed)])
     }
 }
