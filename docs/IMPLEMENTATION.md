@@ -61,6 +61,7 @@ DockAir targets macOS and Apple's container stack. Swift lets it use public nati
 | ContainerSize.swift | Optional size parsing and container inspection; shared ownership-checked bundle accounting for list, inspect and system df, with zero-on-unavailable fallback and cancellation between measurements |
 | ContainerUpdate.swift | Store-only restart-policy updates, request validation and pending-retry reassessment |
 | ContainerPrune.swift | Validated label/age selection and sequential non-forcing removal of quiescent managed containers |
+| Networks.swift (`listVolumes`) | Validates the volume-specific `dangling` boolean before reading the store. Only when active, indexes the snapshot’s persisted mount names, independent of container state, to select referenced or unreferenced volumes. No storage accounting or native inventory call. |
 | VolumePrune.swift | Validated label/`all` selection, Moby anonymous-volume label, measured sequential removal of unreferenced volumes |
 | NetworkListUse.swift | Validates the single dangling filter spelling and classifies visible custom networks by persisted primary/secondary memberships and native status/configuration attachments. Listing checks network ownership and batches one native container inventory only when a custom candidate survives the other filters; the builtin bridge needs no attachment scan. Separate snapshots are not a deletion preflight. |
 | NetworkPrune.swift | Validated label/age selection of unused custom networks and sequential removal through the shared ownership-checked `removeNetwork` |

@@ -1,5 +1,13 @@
 # Swift verification record
 
+## Volume list: dangling boolean and container references
+
+Moby 26.1.0’s [`filtersToBy`](https://raw.githubusercontent.com/moby/moby/v26.1.0/volume/service/convert.go) maps `dangling` to `ByReferenced(!dangling)` using [`GetBoolOrDefault`](https://raw.githubusercontent.com/moby/moby/v26.1.0/api/types/filters/parse.go), not the network-list single-spelling rule. Before the change invalid values could silently select referenced volumes, and conflicts could select every volume. All three new tests reproduced the gap on the original code (`/tmp/dockair-volume-list.jlz3LZ/before.log`).
+
+`make test FILTER=volumeListDangling` covers validation on an empty catalog, array and boolean-set forms, unknown values alone or mixed with recognized values, aliases, conflicts, composition, named and anonymous volumes, stopped owner records and release only after the last reference. Four real Docker CLI calls against a private fixture gateway checked both successful output and errors. All three focused tests passed unskipped (`/tmp/dockair-volume-list.jlz3LZ/final-swift-testing.xml`). Listing needs no native service: all volumes/container records were in a disposable store, no VM was started, and no shared volume was touched. No live Docker-daemon comparison or opt-in native suite was run.
+
+`make check` passed: 166 Node, 15 Bun and 678 reported Swift tests including 82 skipped opt-ins (`/tmp/dockair-volume-list.jlz3LZ/check.log`). Volume prune/removal behavior is unchanged.
+
 ## Network list: dangling filter
 
 Moby 26.1.0’s [`FilterNetworks`](https://raw.githubusercontent.com/moby/moby/v26.1.0/daemon/network/filter.go) accepts one distinct `0`/`false`/`1`/`true` value and never treats a predefined network as dangling. DockAir maps use to local workload memberships, not the list row’s empty `Containers` map. No Swarm service support or live Docker-daemon comparison is implied.

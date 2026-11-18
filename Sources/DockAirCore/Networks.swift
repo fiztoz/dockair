@@ -1,5 +1,15 @@
 import Foundation
 
+/// Volume list uses Moby's GetBoolOrDefault, not the network-list single-spelling rule.
+/// A present key must select one recognized polarity; unrelated spellings do not select one.
+private func volumeListDangling(_ values: [String]?) throws -> Bool? {
+    guard let values else { return nil }
+    let unused = values.contains { $0 == "true" || $0 == "1" }
+    let referenced = values.contains { $0 == "false" || $0 == "0" }
+    guard unused != referenced else { throw invalid("invalid filter 'dangling'") }
+    return unused
+}
+
 extension Gateway {
     /// Secondary attachments need the same ownership check as the DNS-serving primary.
     func verifyMultipleNetworkOwnership(_ names: Set<String>) async throws {
@@ -25,13 +35,16 @@ extension Gateway {
     }
     func listVolumes(_ request: Request) throws -> Response {
         let filters = try request.filters(["name", "label", "driver", "dangling"])
+        let dangling = try volumeListDangling(filters["dangling"])
         let snapshot = store.snapshot()
-        let used = Set(snapshot.containers.values.flatMap { $0.mounts.map(\.name) })
+        let used = dangling == nil ? [] : Set(snapshot.containers.values.flatMap { $0.mounts.map(\.name) })
         let volumes = snapshot.volumes.values.sorted { $0["Name"].string < $1["Name"].string }.filter { volume in
-            matches(filters["name"], { volume["Name"].string.contains($0) })
+            if let dangling {
+                let isUnused = !used.contains(volume["Name"].string)
+                guard isUnused == dangling else { return false }
+            }
+            return matches(filters["name"], { volume["Name"].string.contains($0) })
                 && matches(filters["driver"], { $0 == "local" }) && matchesLabels(volume["Labels"], filters["label"])
-                && matches(
-                    filters["dangling"], { ["1", "true"].contains($0) == !used.contains(volume["Name"].string) })
         }
         return try Response(json: ["Volumes": .array(volumes), "Warnings": []])
     }
