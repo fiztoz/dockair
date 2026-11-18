@@ -223,6 +223,15 @@ docker rm exit-demo
 
 DockAir resumes observation of runs that remain alive after a gateway restart. A run whose exit was missed (for example, one that finishes while DockAir is stopped) still has an unknown exit code. DockAir reports this explicitly; it does not reconstruct historical native events.
 
+## Watching resource events
+
+```sh
+docker events --since 5m --filter type=network --filter network=my-project
+docker events --filter type=volume --filter volume=cache- --filter scope=local
+```
+
+Resource selectors match prefixes of the actor ID or its recorded name. Add `type=network` or `type=volume` when you want only that event type; different resource types can share a name. `--since` replays matching events still in the gateway’s 256-event history before following live events.
+
 ## Container cleanup
 
 `docker container prune` removes quiescent created, stopped and stale/missing-native containers managed by DockAir. Prefer a label selector and retain Docker's confirmation prompt:

@@ -74,6 +74,71 @@ func eventsRejectMalformedWindowsBeforeSubscribing(query: String, message: Strin
     }
 }
 
+@Test func eventResourceSelectorsMatchActorPrefixesAndScope() async throws {
+    try await withEventGateway { gateway async throws in
+        await gateway.recordEvent("network", "create", "n-123", at: 100, labels: ["name": "shared-net", "team": "ci"])
+        await gateway.recordEvent("volume", "create", "shared-data", at: 101, labels: ["team": "ci"])
+        await gateway.recordEvent("container", "start", "c-456", at: 102, labels: ["name": "shared-app"])
+        let all = ["n-123", "shared-data", "c-456"]
+        let cases: [(JSON, [String])] = [
+            (["network": ["absent", "n-1"]], ["n-123"]), (["volume": ["shared-d"]], ["shared-data"]),
+            (["network": ["shared"]], all), (["container": ["shared-a"]], ["c-456"]),
+            (
+                [
+                    "type": ["network"], "network": ["shared"], "volume": ["n-"], "label": ["team=ci"],
+                    "event": ["create"],
+                ], ["n-123"]
+            ),
+            (["volume": ["shared-d"], "network": ["shared-net"]], []), (["network": ["-net"]], []),
+            (["scope": ["swarm", "local"], "volume": ["": true]], all), (["scope": ["LOCAL"]], []),
+            (["scope": ["swarm"]], []), (["network": ["absent": false], "volume": []], all),
+        ]
+        for (filters, expected) in cases {
+            let json = String(decoding: try filters.data(), as: UTF8.self)
+            let feed = try await gateway.openEvents(try eventsRequest("since=1&until=200&" + encoded(json)))
+            #expect(ids(feed.replay) == expected, "filters: \(json)")
+        }
+    }
+}
+
+@Test func eventResourceSelectorsUseActualNetworkNameAcrossReplayAndLiveRemoval() async throws {
+    try await withEventGateway { gateway async throws in
+        let created = await gateway.handle(
+            try Request(
+                method: "POST", uri: "/networks/create",
+                body: JSON.object([
+                    "Name": "fixture-net", "Labels": ["name": "not-the-actor", "type": "not-the-driver", "team": "ci"],
+                ]).data()))
+        try #require(created.status == 201)
+        let id = try JSON.decode(created.body)["Id"].string
+        let feed = try await gateway.openEvents(
+            try eventsRequest("since=0&" + encoded(#"{"network":["fixture-"],"scope":["local"],"type":["network"]}"#)))
+        try #require(feed.live != nil)
+        await gateway.emit("volume", "create", "fixture-net")
+        let removed = await gateway.handle(try Request(method: "DELETE", uri: "/networks/" + id))
+        try #require(removed.status == 204)
+        feed.live?.finish()
+        let written = EventLog()
+        try await feed.run { written.append($0) }
+        #expect(written.events.map { $0["Action"].string } == ["create", "destroy"])
+        #expect(ids(written.events) == [id, id])
+        for event in written.events {
+            #expect(event["Actor"]["Attributes"] == ["name": "fixture-net", "type": "bridge", "team": "ci"])
+        }
+        for (labels, expected) in [
+            (["name=fixture-net", "type=bridge"], [id, id]), (["name=not-the-actor"], []),
+            (["type=not-the-driver"], []),
+        ] {
+            let filters: JSON = ["type": ["network"], "label": .strings(labels)]
+            let query = encoded(String(decoding: try filters.data(), as: UTF8.self))
+            let replay = try await gateway.openEvents(try eventsRequest("since=0&" + query))
+            replay.live?.finish()
+            #expect(ids(replay.replay) == expected)
+        }
+        try await eventually { await gateway.subscribers.isEmpty }
+    }
+}
+
 @Test func eventsWithoutABoundAreLiveOnly() async throws {
     try await withEventGateway { gateway in
         await gateway.recordEvent("container", "start", "old", at: 100)

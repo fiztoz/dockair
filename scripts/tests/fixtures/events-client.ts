@@ -38,14 +38,23 @@ assert.deepEqual(lines(filtered.stdout), ["container die c1"]);
 const labelled = await cli(
   "events", "--since", "1577836800", "--until", "1577836830", "--filter", "label=tier=front", "--format", format);
 assert.deepEqual(lines(labelled.stdout), ["container create c1", "container die c1", "container start c1"]);
+const network = await cli("events", "--since", base, "--until", "1577836830", "--filter", "network=fixture-",
+  "--filter", "type=network", "--filter", "scope=local", "--format", format);
+assert.deepEqual(lines(network.stdout), ["network create n1"]);
+// A resource selector alone matches an actor, not a type: these container actors are named web.
+const actorOnly = await cli("events", "--since", base, "--until", "1577836830", "--filter", "network=we", "--format", format);
+assert.deepEqual(lines(actorOnly.stdout), lines(labelled.stdout));
+const otherScope = await cli("events", "--since", base, "--until", "1577836830", "--filter", "scope=swarm", "--format", format);
+assert.deepEqual(lines(otherScope.stdout), []);
 const none = await cli("events", "--since", "1577836700", "--until", "1577836750", "--format", format);
 assert.equal(none.stdout.trim(), "");
 
 // A duration `until` in the future replays what is buffered, streams new events, then ends by itself.
 await cli("volume", "create", "events-before");
 const started = Date.now();
-const following = cli("events", "--since", "1m", "--until=-2s", "--filter", "type=volume", "--format", format);
+const following = cli("events", "--since", "1m", "--until=-2s", "--filter", "type=volume", "--filter", "volume=events-", "--format", format);
 await new Promise(resolve => setTimeout(resolve, 500));
+await cli("volume", "create", "other-volume");
 await cli("volume", "create", "events-during");
 const followed = await following;
 const elapsed = Date.now() - started;

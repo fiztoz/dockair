@@ -14,7 +14,7 @@ func eventsSinceUntilDockerClient() async throws {
     let front: JSON = ["name": "web", "tier": "front"]
     await gateway.recordEvent("container", "create", "c1", at: base, labels: front)
     await gateway.recordEvent("container", "die", "c1", at: base + 10, labels: front)
-    await gateway.recordEvent("network", "create", "n1", at: base + 20)
+    await gateway.recordEvent("network", "create", "n1", at: base + 20, labels: ["name": "fixture-network"])
     await gateway.recordEvent("container", "start", "c1", at: base + 30, labels: front)
     let server = try await GatewayServer.start(gateway: gateway, socket: directory + "/docker.sock")
     var environment = ProcessInfo.processInfo.environment.filter { entry in

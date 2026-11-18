@@ -139,7 +139,7 @@ extension Gateway {
             }
             throw error
         }
-        emit("network", "create", id, labels: q["Labels"])
+        emitNetwork("create", record: record)
         return try Response(
             201,
             json: [
@@ -209,7 +209,15 @@ extension Gateway {
             let directory = try serviceDNSDirectory(id)
             try? FileManager.default.removeItem(atPath: directory)
         }
-        emit("network", "destroy", id, labels: record["Labels"])
+        emitNetwork("destroy", record: record)
+    }
+
+    /// Preserve the actor identity at publication; a replay can outlive the network.
+    private func emitNetwork(_ action: String, record: JSON) {
+        var attributes = record["Labels"]
+        attributes["name"] = record["Name"]
+        attributes["type"] = "bridge"
+        emit("network", action, record["ID"].string, labels: attributes)
     }
 
     /// Any DockAir container record, including stopped ones: Apple attaches

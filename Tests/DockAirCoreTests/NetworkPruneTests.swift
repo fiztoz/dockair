@@ -104,7 +104,8 @@ func networkPruneRemovesOnlyUnusedCustomNetworks(prefix: String) async throws {
         for await event in stream { events.append(event) }
         #expect(events.map { $0["Action"].string } == ["destroy", "destroy"])
         #expect(events[1]["Actor"]["ID"].string == unusedID)
-        #expect(events[1]["Actor"]["Attributes"] == ["team": "blue"])
+        #expect(events[0]["Actor"]["Attributes"] == ["name": "a-unused", "type": "bridge"])
+        #expect(events[1]["Actor"]["Attributes"] == ["name": "b-unused", "type": "bridge", "team": "blue"])
         #expect(f.names == ["stopped-user", "foreign-user"])
         #expect(await f.nativeNames == ["stopped-user", "foreign-user"])
         #expect(try networksDeleted(try await f.prune(prefix: prefix)).isEmpty)

@@ -1,5 +1,13 @@
 # Swift verification record
 
+## Events: network, volume and scope selectors
+
+Pinned contracts: Moby 26.1.0 [`Filter.Include` / `fuzzyMatchName`](https://raw.githubusercontent.com/moby/moby/v26.1.0/daemon/events/filter.go), [`FuzzyMatch` / `ExactMatch`](https://raw.githubusercontent.com/moby/moby/v26.1.0/api/types/filters/parse.go) and [network event attributes](https://raw.githubusercontent.com/moby/moby/v26.1.0/daemon/events.go). Selection uses the published actor ID or `name`; `type` is an independent filter. No native inventory or resource lookup is needed on replay. Scope selects only among published scopes (currently `local`); this does not implement Swarm events or add a persistent log.
+
+The original code rejected the new selectors, including through the real Docker CLI (`/tmp/dockair-event-select.yQNfU6/before.log`). Two focused Swift tests cover prefix and scope semantics, value alternatives, composition across keys and cross-type collisions. A fixture-backed network create and removal confirm that replay and live destroy carry the real name/driver even when user labels collide, with other labels preserved; filtering those historical attributes still works after removal. The real Docker CLI fixture checks a network-name prefix, the same selector without a type restriction, an unmatched scope, and a volume prefix across history and live delivery. All three focused tests passed unskipped (`/tmp/dockair-event-select.yQNfU6/final-swift-testing.xml`). Only private fixture resources were used; no shared network, volume, or native service was modified. No live Docker daemon comparison or full native matrix was run.
+
+The initial full gate exposed one obsolete prune-event expectation across all three route versions: it expected just `team=blue`; the payload now also has `name=b-unused` and `type=bridge`. The assertion now checks the complete metadata on both removed networks. The selected prune regression and final `make check` passed: 166 Node, 15 Bun, 680 reported Swift tests (82 opt-in skips). Full log: `/tmp/dockair-event-select.yQNfU6/final-check.log`.
+
 ## Volume list: dangling boolean and container references
 
 Moby 26.1.0’s [`filtersToBy`](https://raw.githubusercontent.com/moby/moby/v26.1.0/volume/service/convert.go) maps `dangling` to `ByReferenced(!dangling)` using [`GetBoolOrDefault`](https://raw.githubusercontent.com/moby/moby/v26.1.0/api/types/filters/parse.go), not the network-list single-spelling rule. Before the change invalid values could silently select referenced volumes, and conflicts could select every volume. All three new tests reproduced the gap on the original code (`/tmp/dockair-volume-list.jlz3LZ/before.log`).

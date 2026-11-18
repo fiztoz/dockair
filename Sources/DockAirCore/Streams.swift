@@ -367,16 +367,20 @@ extension Gateway {
     /// history and subscribing for the live stream.
     func openEvents(_ request: Request, now: Date = Date()) throws -> EventFeed {
         let window = try EventWindow(since: request.value("since"), until: request.value("until"))
-        let filters = try request.filters(["type", "event", "container", "label"])
+        let filters = try request.filters(["type", "event", "container", "network", "volume", "label", "scope"])
+        // Moby's resource selectors test the actor, not the event type. Each active key must match.
+        let actorSelectors = ["container", "network", "volume"].compactMap { filters[$0] }.filter { !$0.isEmpty }
         let include: @Sendable (JSON) -> Bool = { event in
             matches(filters["type"], { $0 == event["Type"].string })
                 && matches(filters["event"], { $0 == event["Action"].string })
-                && matches(
-                    filters["container"],
-                    {
-                        $0 == event["Actor"]["ID"].string || $0 == event["Actor"]["Attributes"]["name"].string
-                            || event["Actor"]["ID"].string.hasPrefix($0)
-                    })
+                && matches(filters["scope"], { $0 == event["scope"].string })
+                && actorSelectors.allSatisfy { values in
+                    let actor = event["Actor"]
+                    return values.contains { prefix in
+                        actor["ID"].string.utf8.starts(with: prefix.utf8)
+                            || actor["Attributes"]["name"].string.utf8.starts(with: prefix.utf8)
+                    }
+                }
                 && matchesLabels(event["Actor"]["Attributes"], filters["label"])
         }
         let replay = eventHistory.replay(window, where: include)
