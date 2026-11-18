@@ -1,5 +1,5 @@
 // Docker is always directed to the private socket supplied by the Swift fixture.
-// The gateway holds four events at 2020-01-01T00:00:00Z + 0, 10, 20 and 30 s.
+// The gateway holds six events at ten-second intervals starting at 2020-01-01T00:00:00Z.
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import { request } from "node:http";
@@ -46,6 +46,11 @@ const actorOnly = await cli("events", "--since", base, "--until", "1577836830", 
 assert.deepEqual(lines(actorOnly.stdout), lines(labelled.stdout));
 const otherScope = await cli("events", "--since", base, "--until", "1577836830", "--filter", "scope=swarm", "--format", format);
 assert.deepEqual(lines(otherScope.stdout), []);
+const healthWindow = ["events", "--since", base, "--until", "1577836850", "--format", format];
+const health = await cli(...healthWindow, "--filter", "event=health_status", "--filter", "container=c1");
+assert.deepEqual(lines(health.stdout), ["container health_status: healthy c1", "container health_status: unhealthy c1"]);
+const exactHealth = await cli(...healthWindow, "--filter", "event=health_status: healthy");
+assert.deepEqual(lines(exactHealth.stdout), ["container health_status: healthy c1"]);
 const none = await cli("events", "--since", "1577836700", "--until", "1577836750", "--format", format);
 assert.equal(none.stdout.trim(), "");
 

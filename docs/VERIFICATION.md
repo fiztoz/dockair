@@ -1,5 +1,13 @@
 # Swift verification record
 
+## Events: action filters for health transitions and exec actions
+
+Moby 26.1.0’s [`matchEvent`](https://raw.githubusercontent.com/moby/moby/v26.1.0/daemon/events/filter.go) switches from exact matching to `FuzzyMatch` (literal prefix) for the entire `event` value set when it includes bare `health_status`, `exec_create`, or `exec_start`. This change affects selection only: no additional events, command strings, health probes or native operations.
+
+Before the fix all three focused tests failed: a bare health selector lost both transition events, and bare exec selectors failed to select extended actions. Afterward all three passed unskipped. Table cases cover each trigger, exact and partial action strings, case sensitivity, mixed values and inactive set entries. The fixture supervision path replays an actual `unhealthy` transition and follows its live `healthy` recovery; the real Docker CLI distinguishes bare and fully qualified health selectors against a private gateway. The extended exec action strings are test inputs, not evidence that DockAir emits command-suffixed exec actions. No live Docker-daemon comparison or opt-in native matrix was run.
+
+`make check` passed: 166 Node, 15 Bun and 681 reported Swift tests (82 skipped opt-ins). Evidence: `/tmp/dockair-event-action.67HPBV/before.log`, `/tmp/dockair-event-action.67HPBV/final-swift-testing.xml`, `/tmp/dockair-event-action.67HPBV/check.log`.
+
 ## Events: network, volume and scope selectors
 
 Pinned contracts: Moby 26.1.0 [`Filter.Include` / `fuzzyMatchName`](https://raw.githubusercontent.com/moby/moby/v26.1.0/daemon/events/filter.go), [`FuzzyMatch` / `ExactMatch`](https://raw.githubusercontent.com/moby/moby/v26.1.0/api/types/filters/parse.go) and [network event attributes](https://raw.githubusercontent.com/moby/moby/v26.1.0/daemon/events.go). Selection uses the published actor ID or `name`; `type` is an independent filter. No native inventory or resource lookup is needed on replay. Scope selects only among published scopes (currently `local`); this does not implement Swarm events or add a persistent log.

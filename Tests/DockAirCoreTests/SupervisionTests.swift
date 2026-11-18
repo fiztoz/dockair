@@ -365,8 +365,16 @@ extension Gateway {
     let listed = await gateway.handle(
         try Request(method: "GET", uri: "/containers/json?filters=%7B%22health%22:%5B%22unhealthy%22%5D%7D"))
     #expect(try JSON.decode(listed.body).array.count == 1)
+    // Replay the first transition, then follow the same filter through recovery.
+    let feed = try await gateway.openEvents(
+        try Request(method: "GET", uri: "/events?since=0&filters=%7B%22event%22:%5B%22health_status%22%5D%7D"))
+    #expect(feed.replay.map { $0["Action"].string } == ["health_status: unhealthy"])
     await runtime.probe(code: 0)
     try await eventually { await gateway.healthStates[id]?.status == "healthy" }
+    feed.live?.finish()
+    var actions: [String] = []
+    try await feed.run { actions.append($0["Action"].string) }
+    #expect(actions == ["health_status: unhealthy", "health_status: healthy"])
     await gateway.closeStreams()
     let recovered = Gateway(store: store, runtime: runtime)
     await runtime.probe(code: 1, delay: .seconds(30))

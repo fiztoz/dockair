@@ -368,11 +368,18 @@ extension Gateway {
     func openEvents(_ request: Request, now: Date = Date()) throws -> EventFeed {
         let window = try EventWindow(since: request.value("since"), until: request.value("until"))
         let filters = try request.filters(["type", "event", "container", "network", "volume", "label", "scope"])
+        let actions = filters["event"]
+        // Moby switches the entire event filter to prefix matching for these bare selectors.
+        let prefixActions =
+            actions?.contains { $0 == "health_status" || $0 == "exec_create" || $0 == "exec_start" } == true
         // Moby's resource selectors test the actor, not the event type. Each active key must match.
         let actorSelectors = ["container", "network", "volume"].compactMap { filters[$0] }.filter { !$0.isEmpty }
         let include: @Sendable (JSON) -> Bool = { event in
             matches(filters["type"], { $0 == event["Type"].string })
-                && matches(filters["event"], { $0 == event["Action"].string })
+                && matches(actions) { value in
+                    let action = event["Action"].string.utf8
+                    return prefixActions ? action.starts(with: value.utf8) : action.elementsEqual(value.utf8)
+                }
                 && matches(filters["scope"], { $0 == event["scope"].string })
                 && actorSelectors.allSatisfy { values in
                     let actor = event["Actor"]

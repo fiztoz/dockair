@@ -16,6 +16,8 @@ func eventsSinceUntilDockerClient() async throws {
     await gateway.recordEvent("container", "die", "c1", at: base + 10, labels: front)
     await gateway.recordEvent("network", "create", "n1", at: base + 20, labels: ["name": "fixture-network"])
     await gateway.recordEvent("container", "start", "c1", at: base + 30, labels: front)
+    await gateway.recordEvent("container", "health_status: healthy", "c1", at: base + 40, labels: front)
+    await gateway.recordEvent("container", "health_status: unhealthy", "c1", at: base + 50, labels: front)
     let server = try await GatewayServer.start(gateway: gateway, socket: directory + "/docker.sock")
     var environment = ProcessInfo.processInfo.environment.filter { entry in
         !["DOCKER", "COMPOSE", "BUILDX", "BUILDKIT", "DOCKAIR"].contains { entry.key.hasPrefix($0) }

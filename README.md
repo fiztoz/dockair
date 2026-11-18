@@ -226,9 +226,12 @@ DockAir resumes observation of runs that remain alive after a gateway restart. A
 ## Watching resource events
 
 ```sh
+docker events --since 5m --filter event=health_status --filter container=my-app
 docker events --since 5m --filter type=network --filter network=my-project
 docker events --filter type=volume --filter volume=cache- --filter scope=local
 ```
+
+Use `event=health_status` to watch all health transitions, or `--filter 'event=health_status: unhealthy'` for just the unhealthy transition.
 
 Resource selectors match prefixes of the actor ID or its recorded name. Add `type=network` or `type=volume` when you want only that event type; different resource types can share a name. `--since` replays matching events still in the gateway’s 256-event history before following live events.
 

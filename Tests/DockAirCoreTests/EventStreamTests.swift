@@ -74,6 +74,30 @@ func eventsRejectMalformedWindowsBeforeSubscribing(query: String, message: Strin
     }
 }
 
+@Test func eventActionFilterSwitchesTheWholeValueSetToPrefixesOnlyForBareFamilies() async throws {
+    try await withEventGateway { gateway async throws in
+        let all = [
+            "start", "health_status: healthy", "health_status: unhealthy", "exec_create: sh", "exec_start",
+            "exec_start: sh", "exec_die",
+        ]
+        for action in all { await gateway.recordEvent("container", action, "c1", at: 100) }
+        let cases: [(JSON, [String])] = [
+            (["health_status"], ["health_status: healthy", "health_status: unhealthy"]),
+            (["exec_create"], ["exec_create: sh"]), (["exec_start"], ["exec_start", "exec_start: sh"]),
+            (["health_status: healthy"], ["health_status: healthy"]), (["health_status: heal"], []),
+            (["exec_start: sh"], ["exec_start: sh"]), (["exec", "sta", "HEALTH_STATUS"], []),
+            (["sta", "exec_create"], ["start", "exec_create: sh"]),
+            (["sta": true, "exec_create": false], []), (["exec_start": false], all),
+        ]
+        for (values, expected) in cases {
+            let filters: JSON = ["event": values]
+            let query = encoded(String(decoding: try filters.data(), as: UTF8.self))
+            let feed = try await gateway.openEvents(try eventsRequest("until=200&" + query))
+            #expect(feed.replay.map { $0["Action"].string } == expected, "event filter: \(values)")
+        }
+    }
+}
+
 @Test func eventResourceSelectorsMatchActorPrefixesAndScope() async throws {
     try await withEventGateway { gateway async throws in
         await gateway.recordEvent("network", "create", "n-123", at: 100, labels: ["name": "shared-net", "team": "ci"])
