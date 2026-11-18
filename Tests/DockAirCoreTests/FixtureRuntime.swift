@@ -188,9 +188,13 @@ actor FixtureRuntime: ContainerRuntime {
     func replaceNetwork(_ name: String, with snapshot: JSON) { networkRecords[name] = snapshot }
     func useLog(_ path: String) { logPath = path }
     func health() -> JSON { ["apiServerVersion": "1.7.1"] }
+    enum InventoryFailure { case networks, containers }
+    private var inventoryFailure: InventoryFailure?
+    func failInventory(_ failure: InventoryFailure) { inventoryFailure = failure }
     var containerListingCalls = 0
-    func containers() -> [JSON] {
+    func containers() throws -> [JSON] {
         containerListingCalls += 1
+        if inventoryFailure == .containers { throw APIError(503, "container inventory unavailable") }
         return Array(records.values)
     }
     func container(_ name: String) throws -> JSON {
@@ -487,7 +491,10 @@ actor FixtureRuntime: ContainerRuntime {
         defer { garbageBytes = 0 }
         return garbageBytes
     }
-    func networks() -> [JSON] { Array(networkRecords.values) }
+    func networks() throws -> [JSON] {
+        if inventoryFailure == .networks { throw APIError(503, "network inventory unavailable") }
+        return Array(networkRecords.values)
+    }
     func createNetwork(name: String, internalOnly: Bool, subnet: String, labels: [String: String]) throws {
         // Apple's `ResourceLabels` accepts only lowercase keys.
         if let key = labels.keys.first(where: { $0 != $0.lowercased() }) {

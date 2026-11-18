@@ -1,5 +1,13 @@
 # Swift verification record
 
+## Network list: dangling filter
+
+Moby 26.1.0’s [`FilterNetworks`](https://raw.githubusercontent.com/moby/moby/v26.1.0/daemon/network/filter.go) accepts one distinct `0`/`false`/`1`/`true` value and never treats a predefined network as dangling. DockAir maps use to local workload memberships, not the list row’s empty `Containers` map. No Swarm service support or live Docker-daemon comparison is implied.
+
+Four focused tests passed unskipped. API fixtures covered idle and used custom networks, a stopped record with primary and secondary memberships, foreign configured/live endpoints, an owned DNS helper versus a name collision, bridge classification, hidden foreign networks, value validation, scope/type/label composition, batched reads, ownership changes, and inventory failures (`503`, no partial rows). The real Docker CLI selected both used and unused custom networks against those fixtures. The native case (`DOCKAIR_TEST_RUNTIME="$(command -v container)" DOCKAIR_TEST_NETWORK_LIST=1 make test FILTER=nativeNetworkListScopeDockerClient`) verified `dangling=false` returns the existing bridge and `dangling=true` excludes it through a private store/socket; native network IDs were unchanged. Custom endpoint classification was fixture-tested, not exercised on a live workload. No native resources were created, pruned or removed.
+
+`make check`: 166 Node, 15 Bun, and 675 reported Swift tests (82 skipped opt-ins). Focused xUnit: `/tmp/dockair-network-dangling.P7ZCVi/final-swift-testing.xml`; full gate: `/tmp/dockair-network-dangling.P7ZCVi/final-check.log`. The full opt-in native matrix was not run.
+
 ## Network list: scope filtering
 
 `GET /networks` now applies `scope` to the same `Scope` value it returns, without another native lookup. The contract follows Moby 26.1.0's [`FilterNetworks`](https://raw.githubusercontent.com/moby/moby/v26.1.0/daemon/network/filter.go): scope uses exact matching, not name-pattern matching. The fixture test `networkListScopeFiltersVisibleRowsOnly` covers the default bridge, a managed network and a foreign native network, repeated values, combinations, inactive sets, nonmatches and malformed filter shape.

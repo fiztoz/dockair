@@ -164,7 +164,7 @@ private func portConfig(_ bindings: JSON, publishAll: Bool = false) -> JSON {
         let result = try await task.value
         #expect((result.status == 201) == (mode == "success"))
         #expect(store.snapshot().containers.count == (mode == "success" ? 1 : 0))
-        #expect(await runtime.containers().count == (mode == "success" ? 1 : 0))
+        #expect(try await runtime.containers().count == (mode == "success" ? 1 : 0))
         // Parallel ProcessRunner tests can briefly inherit a socket between
         // fork and exec; CLOEXEC releases that copy when exec completes.
         var released = false

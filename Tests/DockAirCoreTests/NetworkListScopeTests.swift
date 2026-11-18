@@ -62,6 +62,8 @@ func nativeNetworkListScopeDockerClient() async throws {
             (["scope=local"], ["bridge local"]), (["scope=swarm"], []),
             (["scope=swarm", "scope=local", "type=builtin"], ["bridge local"]),
             (["scope=local", "type=custom"], []),
+            (["scope=local", "dangling=false"], ["bridge local"]),
+            (["scope=local", "dangling=true"], []),
         ]
         for (filters, expected) in cases {
             let args =

@@ -246,6 +246,8 @@ With API 1.42+ (and unversioned paths), the default removes only anonymous volum
 
 ## Network cleanup
 
+Use `docker network ls --filter dangling=true` to list unused visible custom networks without removing anything. Created or stopped workloads retain their memberships. This is a point-in-time observation, not a guarantee that a later prune will remove those networks.
+
 `docker network prune` removes DockAir-created custom networks that nothing uses. Prefer a label selector and retain Docker's confirmation prompt:
 
 ```sh

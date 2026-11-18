@@ -36,10 +36,12 @@ extension Gateway {
         return try Response(json: ["Volumes": .array(volumes), "Warnings": []])
     }
     func listNetworks(_ request: Request) async throws -> Response {
-        let filters = try request.filters(["id", "name", "label", "driver", "type", "scope"])
+        let filters = try request.filters(["id", "name", "label", "driver", "type", "scope", "dangling"])
+        let dangling = try networkListDangling(filters["dangling"])
         let snapshot = store.snapshot()
         let native = try await runtime.networks()
-        let result: [JSON] = native.compactMap { native in
+        var customIDs: [String: String] = [:]
+        let result: [JSON] = try native.compactMap { native in
             let record = snapshot.networks.values.first { $0["Name"].string == native["id"].string }
             guard record != nil || native["id"].string == "default" else { return nil }
             let result = networkObject(native, record: record)
@@ -49,9 +51,24 @@ extension Gateway {
                 matches(filters["scope"], { $0 == result["Scope"].string }),
                 matches(filters["type"], { record == nil ? $0 == "builtin" : $0 == "custom" })
             else { return nil }
+            if dangling != nil, let record {
+                let id = record["ID"].string
+                guard !id.isEmpty, native["configuration"]["labels"]["io.dockair.id"].string == id else {
+                    throw conflict("network ownership changed: \(result["Name"].string)")
+                }
+                customIDs[result["Name"].string] = id
+            }
             return result
         }
-        return try Response(json: .array(result))
+        guard let dangling else { return try Response(json: .array(result)) }
+        let attached = customIDs.isEmpty ? [] : try await runtime.containers()
+        let used = usedNetworkListNames(customIDs: customIDs, snapshot: snapshot, native: attached)
+        return try Response(
+            json: .array(
+                result.filter { row in
+                    let name = row["Name"].string
+                    return dangling == (customIDs[name] != nil && !used.contains(name))
+                }))
     }
     func createNetwork(_ request: Request) async throws -> Response {
         let q = try request.json()
