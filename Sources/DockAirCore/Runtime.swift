@@ -51,6 +51,8 @@ public protocol ContainerRuntime: Sendable {
     /// Runnable platforms (`os/arch[/variant]`) of a stored or remote image, without pulling layers.
     func imagePlatforms(_ reference: String) async throws -> [String]
     func tag(_ reference: String, target: String) async throws
+    /// Descriptor returned by the tag operation itself, never inferred from a subsequent lookup.
+    func tagWithIdentity(_ reference: String, target: String) async throws -> String?
     func push(_ reference: String) async throws
     func deleteImage(_ reference: String) async throws
     /// Apple's image store usage: all allocated content and snapshot bytes, and
@@ -138,6 +140,10 @@ extension ContainerRuntime {
     }
     public func collectImageGarbage() async throws -> Int64 {
         throw unsupported("image pruning in this runtime")
+    }
+    public func tagWithIdentity(_ reference: String, target: String) async throws -> String? {
+        try await tag(reference, target: target)
+        return nil  // Adapters without an atomic result must not guess the actor ID.
     }
     public func saveImages(_ references: [String], to archive: String) async throws {
         throw unsupported("image save in this runtime")
@@ -476,8 +482,12 @@ public struct NativeRuntime: ContainerRuntime {
         try await ClientImage.platforms(reference: reference, containerSystemConfig: config).map(\.description)
     }
     public func tag(_ reference: String, target: String) async throws {
+        _ = try await tagWithIdentity(reference, target: target)
+    }
+    public func tagWithIdentity(_ reference: String, target: String) async throws -> String? {
         let image = try await ClientImage.get(reference: reference, containerSystemConfig: config)
-        _ = try await image.tag(new: ClientImage.normalizeReference(target, containerSystemConfig: config))
+        let tagged = try await image.tag(new: ClientImage.normalizeReference(target, containerSystemConfig: config))
+        return tagged.description.descriptor.digest
     }
     public func push(_ reference: String) async throws {
         let image = try await ClientImage.get(reference: reference, containerSystemConfig: config)

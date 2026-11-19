@@ -164,18 +164,16 @@ extension Gateway {
                 try await output.json(["status": .string("Pulling \(reference) with Apple Container")])
                 var platform = request.value("platform")
                 if platform.isEmpty { platform = try defaultPullPlatform(try await runtime.imagePlatforms(reference)) }
-                func digest() async -> String? {
-                    (try? await runtime.image(reference))?["configuration"]["descriptor"]["digest"].string
-                }
-                let before = await digest()
+                let before = (try? await runtime.image(reference))?["configuration"]["descriptor"]["digest"].string
                 try await runtime.pull(reference, platform: platform) { progress in
                     try? await output.json(progress.docker)
                 }
-                await self.emit("image", "pull", reference)
+                let snapshot = try? await runtime.image(reference)
+                await self.emitImageTransfer("pull", reference: reference, snapshot: snapshot, platform: platform)
                 try await output.json(["id": "image", "status": "Pull complete"])
                 // Moby's final line (daemon/containerd/image_pull.go compares the digests too);
                 // docker-java's pull callback requires one of these two.
-                let after = await digest()
+                let after = snapshot?["configuration"]["descriptor"]["digest"].string
                 let newer = before == nil || before != after
                 let name = familiarImageName((try? canonicalImageReference(reference)) ?? reference)
                 try await output.json([
@@ -217,8 +215,12 @@ extension Gateway {
             let target = request.value("repo") + ":" + (request.value("tag").isEmpty ? "latest" : request.value("tag"))
             try checkReference(request.value("repo"))
             try checkReference(target)
-            try await runtime.tag(ref, target: target)
-            emit("image", "tag", target)
+            if let id = try await runtime.tagWithIdentity(ref, target: target), !id.isEmpty {
+                let snapshot = try? await runtime.image(target)
+                let same = snapshot?["configuration"]["descriptor"]["digest"].string == id
+                let name = imageEventReference(target).full
+                emit("image", "tag", id, labels: imageEventAttributes(same ? snapshot : nil, name: name))
+            }
             return Response(201)
         case "POST push":
             try checkRegistryAuth(request)
@@ -230,7 +232,8 @@ extension Gateway {
                 do {
                     try await output.json(["status": .string("Pushing \(reference)")])
                     try await runtime.push(reference)
-                    await self.emit("image", "push", reference)
+                    let snapshot = try? await runtime.image(reference)
+                    await self.emitImageTransfer("push", reference: reference, snapshot: snapshot)
                     try await output.json(["status": .string("Pushed \(reference)")])
                 } catch {
                     try? await output.json([

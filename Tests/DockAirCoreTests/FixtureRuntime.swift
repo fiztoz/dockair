@@ -371,6 +371,7 @@ actor FixtureRuntime: ContainerRuntime {
         if let override = imageLookupOverrides[reference] { return override }
         return listedImages.first { $0["configuration"]["name"].string == reference } ?? listedImages[0]
     }
+    var failingTransferReference: String?
     private var holdPull = false
     private var pullContinuation: CheckedContinuation<Void, Never>?
     func holdImagePull() { holdPull = true }
@@ -391,7 +392,8 @@ actor FixtureRuntime: ContainerRuntime {
     func pull(
         _ reference: String, platform: String,
         progress: @escaping @Sendable (ImagePullProgress) async -> Void
-    ) async {
+    ) async throws {
+        if reference == failingTransferReference { throw APIError(502, "fixture pull failure") }
         pullPlatforms.append(platform)
         await progress(.init(bytes: 250, totalBytes: 1000, blobs: 1, totalBlobs: 3))
         if holdPull { await withCheckedContinuation { pullContinuation = $0 } }
@@ -410,7 +412,14 @@ actor FixtureRuntime: ContainerRuntime {
         imageCalls.append("tag \(target)")
         if failTagTargets.contains(target) { throw APIError(502, "fixture image tag failure") }
     }
-    func push(_ reference: String) { pushed.append(reference) }
+    func tagWithIdentity(_ reference: String, target: String) throws -> String? {
+        try tag(reference, target: target)
+        return image(reference)["configuration"]["descriptor"]["digest"].optionalString
+    }
+    func push(_ reference: String) throws {
+        if reference == failingTransferReference { throw APIError(502, "fixture push failure") }
+        pushed.append(reference)
+    }
     var deletedImages: [String] = []
     func deleteImage(_ reference: String) { deletedImages.append(reference) }
     var statsSamples: [String: JSON] = [:]
