@@ -11,7 +11,7 @@ func eventsSinceUntilDockerClient() async throws {
     try privateDirectory(dockerConfig)
     let gateway = Gateway(store: try Store(directory: directory + "/state"), runtime: FixtureRuntime())
     let base: Int64 = 1_577_836_800  // 2020-01-01T00:00:00Z
-    let front: JSON = ["name": "web", "tier": "front"]
+    let front: JSON = ["name": "web", "tier": "front", "image": "docker.io/library/alpine:3.22"]
     await gateway.recordEvent("container", "create", "c1", at: base, labels: front)
     await gateway.recordEvent("container", "die", "c1", at: base + 10, labels: front)
     await gateway.recordEvent("network", "create", "n1", at: base + 20, labels: ["name": "fixture-network"])

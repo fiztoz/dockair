@@ -114,13 +114,13 @@ import Testing
 }
 
 private func supervisedContainer(
-    _ gateway: Gateway, name: String, policy: String, retries: Int64 = 0, health: JSON = .null
+    _ gateway: Gateway, name: String, policy: String, retries: Int64 = 0, health: JSON = .null, labels: JSON = [:]
 ) async throws -> String {
     let response = await gateway.handle(
         try Request(
             method: "POST", uri: "/containers/create?name=" + name,
             body: JSON.object([
-                "Image": "alpine", "Healthcheck": health,
+                "Image": "alpine", "Healthcheck": health, "Labels": labels,
                 "HostConfig": [
                     "NetworkMode": "none",
                     "RestartPolicy": ["Name": .string(policy), "MaximumRetryCount": .integer(retries)],
@@ -355,7 +355,9 @@ extension Gateway {
     let gateway = Gateway(store: store, runtime: runtime)
     await runtime.holdProcess(ControlledProcess())
     let health: JSON = ["Test": ["CMD", "probe"], "Interval": 10_000_000, "Retries": 1]
-    let id = try await supervisedContainer(gateway, name: "health-status", policy: "no", health: health)
+    let id = try await supervisedContainer(
+        gateway, name: "health-status", policy: "no", health: health,
+        labels: ["image": "wrong-image", "name": "wrong-name", "team": "ci"])
     await runtime.probe(code: 1)
     try await start(gateway, id)
     try await eventually { await gateway.healthStates[id]?.status == "unhealthy" }
@@ -367,14 +369,24 @@ extension Gateway {
     #expect(try JSON.decode(listed.body).array.count == 1)
     // Replay the first transition, then follow the same filter through recovery.
     let feed = try await gateway.openEvents(
-        try Request(method: "GET", uri: "/events?since=0&filters=%7B%22event%22:%5B%22health_status%22%5D%7D"))
+        try Request(
+            method: "GET",
+            uri: "/events?since=0&filters=%7B%22event%22:%5B%22health_status%22%5D,%22image%22:%5B%22alpine%22%5D%7D"))
     #expect(feed.replay.map { $0["Action"].string } == ["health_status: unhealthy"])
+    try #require(
+        await gateway.handle(try Request(method: "POST", uri: "/containers/\(id)/rename?name=recovered-name")).status
+            == 204)
     await runtime.probe(code: 0)
     try await eventually { await gateway.healthStates[id]?.status == "healthy" }
     feed.live?.finish()
-    var actions: [String] = []
-    try await feed.run { actions.append($0["Action"].string) }
-    #expect(actions == ["health_status: unhealthy", "health_status: healthy"])
+    var transitions: [JSON] = []
+    try await feed.run { transitions.append($0) }
+    #expect(transitions.map { $0["Action"].string } == ["health_status: unhealthy", "health_status: healthy"])
+    #expect(
+        transitions.map { $0["Actor"]["Attributes"] } == [
+            ["image": "alpine", "name": "health-status", "team": "ci"],
+            ["image": "alpine", "name": "recovered-name", "team": "ci"],
+        ])
     await gateway.closeStreams()
     let recovered = Gateway(store: store, runtime: runtime)
     await runtime.probe(code: 1, delay: .seconds(30))
@@ -384,6 +396,7 @@ extension Gateway {
     await recovered.recordHealth(
         before, runID: "stale", started: before.observedStart, result: ["ExitCode": 0], options: options)
     #expect(await recovered.healthStates[id]?.status == "starting")
+    #expect(await recovered.eventHistory.events.filter { $0["Action"].string.hasPrefix("health_status:") }.isEmpty)
     try await eventually { await runtime.executionCount > 2 }
     await recovered.closeStreams()
 }

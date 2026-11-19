@@ -237,6 +237,7 @@ extension Gateway {
             snapshot.containers[record.id]?.name = name
         }
         var labels = record.config["Labels"]
+        labels["image"] = record.config["Image"]
         labels["name"] = .string(name)
         labels["oldName"] = .string("/" + record.name)
         emit("container", "rename", record.id, labels: labels)
@@ -260,10 +261,14 @@ extension Gateway {
             }
         } catch { FileHandle.standardError.write(Data("DockAir: cannot persist exit status: \(error)\n".utf8)) }
         healthTasks.removeValue(forKey: id)?.cancel()
-        if let record = store.snapshot().containers[id], record.restartPending { scheduleRestart(record) }
-        var labels = store.snapshot().containers[id]?.config["Labels"] ?? [:]
+        let record = store.snapshot().containers[id]
+        if let record, record.restartPending { scheduleRestart(record) }
+        var labels = record?.config["Labels"] ?? [:]
         labels["exitCode"] = .string(String(code))
-        if let name = store.snapshot().containers[id]?.name { labels["name"] = .string(name) }
+        if let record {
+            labels["name"] = .string(record.name)
+            labels["image"] = record.config["Image"]
+        }
         emit("container", "die", id, labels: labels)
         monitors.removeValue(forKey: id)
         monitorRunIDs.removeValue(forKey: id)
@@ -429,6 +434,7 @@ extension Gateway {
             for mount in record.mounts where mount.anonymous { try store.removeVolume(mount.name) }
         }
         var eventLabels = record.config["Labels"]
+        eventLabels["image"] = record.config["Image"]
         eventLabels["name"] = .string(record.name)
         emit("container", "destroy", record.id, labels: eventLabels)
         return Response()

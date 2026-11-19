@@ -225,9 +225,12 @@ extension Gateway {
         let old = health.status
         health.record(result, options: options, probeStarted: parsedDate(result["Start"].string) ?? Date())
         healthStates[record.id] = health
-        if old != health.status {
-            var labels = record.config["Labels"]
-            labels["name"] = .string(record.name)
+        // The monitor's launch record can predate a rename. Snapshot event
+        // attributes at the transition, not when the monitor started.
+        if old != health.status, let current = store.snapshot().containers[record.id] {
+            var labels = current.config["Labels"]
+            labels["name"] = .string(current.name)
+            labels["image"] = current.config["Image"]
             emit("container", "health_status: " + health.status, record.id, labels: labels)
         }
     }

@@ -163,6 +163,54 @@ func eventsRejectMalformedWindowsBeforeSubscribing(query: String, message: Strin
     }
 }
 
+@Test func imageEventFiltersUseExactPublishedIdentityOrFamiliarRepository() async throws {
+    try await withEventGateway { gateway async throws in
+        let digest = "sha256:" + String(repeating: "a", count: 64)
+        let ref = "index.docker.io/library/alpine:3.22@" + digest
+        await gateway.recordEvent("image", "untag", digest, at: 100, labels: ["name": .string(ref), "image": "wrong"])
+        await gateway.recordEvent(
+            "container", "create", "abc123", at: 101, labels: ["name": "wrong", "image": "alpine:edge"])
+        await gateway.recordEvent("network", "create", "net", at: 102, labels: ["image": "localhost:5000/team/base:v1"])
+        await gateway.recordEvent("image", "load", "library/team/base:v1", at: 103)
+        await gateway.recordEvent("container", "start", "c2", at: 104, labels: ["image": "BAD::tag"])
+        await gateway.recordEvent("volume", "create", "e\u{301}", at: 105)
+        let cases: [([String], [String])] = [
+            (["alpine"], [digest, "abc123"]), ([ref], [digest]), (["alpine:3.22"], []),
+            (["docker.io/library/alpine"], []), (["wrong", "alp", "abc"], []),
+            ([digest, "abc123"], [digest, "abc123"]), (["sha256"], [digest]),
+            (["localhost:5000/team/base", "library/team/base"], ["net", "library/team/base:v1"]),
+            (["BAD::tag"], ["c2"]), (["BAD", "é"], []), ([""], ["library/team/base:v1", "e\u{301}"]),
+        ]
+        for (values, expected) in cases {
+            let filters: JSON = ["image": .strings(values)]
+            let feed = try await gateway.openEvents(
+                try eventsRequest("until=200&" + encoded(String(decoding: try filters.data(), as: UTF8.self))))
+            #expect(ids(feed.replay) == expected, "image selectors: \(values)")
+        }
+    }
+}
+
+@Test func imageEventFilterUsesCreateSnapshotsAcrossReplayAndLiveRemoval() async throws {
+    try await withEventGateway { gateway async throws in
+        let body: JSON = ["Image": "alpine:3.22", "Labels": ["image": "wrong"]]
+        let request = try Request(method: "POST", uri: "/containers/create", body: body.data())
+        let first = await gateway.handle(request)
+        try #require(first.status == 201)
+        let firstID = try JSON.decode(first.body)["Id"].string
+        try #require(await gateway.handle(try Request(method: "DELETE", uri: "/containers/" + firstID)).status == 204)
+        let feed = try await gateway.openEvents(
+            try eventsRequest("since=0&" + encoded(#"{"image":["alpine"],"type":["container"],"event":["create"]}"#)))
+        await gateway.emit("container", "create", "irrelevant", labels: ["image": "alpine-extra"])
+        let second = await gateway.handle(request)
+        try #require(second.status == 201)
+        let secondID = try JSON.decode(second.body)["Id"].string
+        feed.live?.finish()
+        let written = EventLog()
+        try await feed.run { written.append($0) }
+        #expect(ids(written.events) == [firstID, secondID])
+    }
+}
+
 @Test func eventsWithoutABoundAreLiveOnly() async throws {
     try await withEventGateway { gateway in
         await gateway.recordEvent("container", "start", "old", at: 100)

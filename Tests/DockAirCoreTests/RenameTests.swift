@@ -9,7 +9,7 @@ import Testing
     let store = try Store(directory: directory)
     let runtime = FixtureRuntime()
     let gateway = Gateway(store: store, runtime: runtime)
-    let config: JSON = ["Image": "alpine:3.22"]
+    let config: JSON = ["Image": "alpine:3.22", "Labels": ["image": "not-the-image", "team": "web"]]
     let created = await gateway.handle(
         try Request(method: "POST", uri: "/containers/create?name=compose-web", body: config.data()))
     let id = try JSON.decode(created.body)["Id"].string
@@ -21,6 +21,7 @@ import Testing
     #expect(try store.container("retired-web").id == id)
     #expect(try store.container(id).runtimeName == "compose-web")
     #expect(try await runtime.container("compose-web") == native)
+    #expect(try store.container(id).config["Labels"]["image"] == "not-the-image")
     let replacement = await gateway.handle(
         try Request(method: "POST", uri: "/containers/create?name=compose-web", body: config.data()))
     #expect(replacement.status == 201)
@@ -32,6 +33,15 @@ import Testing
     let persisted = try JSONDecoder().decode(
         Snapshot.self, from: Data(contentsOf: URL(fileURLWithPath: directory + "/state.json")))
     #expect(persisted.containers[record.id]?.name == "compose-web")
+    let events = await gateway.eventHistory.events.filter {
+        $0["Actor"]["ID"] == .string(id) && ($0["Action"] == "rename" || $0["Action"] == "destroy")
+    }
+    #expect(events.map { $0["Action"].string } == ["rename", "destroy"])
+    #expect(
+        events.map { $0["Actor"]["Attributes"] } == [
+            ["name": "retired-web", "oldName": "/compose-web", "image": "alpine:3.22", "team": "web"],
+            ["name": "retired-web", "image": "alpine:3.22", "team": "web"],
+        ])
     await gateway.closeStreams()
 }
 
@@ -70,5 +80,6 @@ import Testing
     #expect(
         await gateway.handle(try Request(method: "POST", uri: "/containers/first/rename?name=renamed")).status == 409)
     #expect(try store.container(id).name == "first")
+    #expect(await gateway.eventHistory.events.filter { $0["Action"] == "rename" }.isEmpty)
     await gateway.closeStreams()
 }

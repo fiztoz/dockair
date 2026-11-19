@@ -382,7 +382,10 @@ extension Gateway {
     /// history and subscribing for the live stream.
     func openEvents(_ request: Request, now: Date = Date()) throws -> EventFeed {
         let window = try EventWindow(since: request.value("since"), until: request.value("until"))
-        let filters = try request.filters(["type", "event", "container", "network", "volume", "label", "scope"])
+        let filters = try request.filters([
+            "type", "event", "container", "network", "volume", "image", "label", "scope",
+        ])
+        let imageFilter = EventImageFilter(filters["image"])
         let actions = filters["event"]
         // Moby switches the entire event filter to prefix matching for these bare selectors.
         let prefixActions =
@@ -403,6 +406,7 @@ extension Gateway {
                             || actor["Attributes"]["name"].string.utf8.starts(with: prefix.utf8)
                     }
                 }
+                && imageFilter.includes(event)
                 && matchesLabels(event["Actor"]["Attributes"], filters["label"])
         }
         let replay = eventHistory.replay(window, where: include)

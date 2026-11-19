@@ -235,7 +235,7 @@ docker events --filter type=volume --filter volume=cache- --filter scope=local
 
 Use `event=health_status` to watch all health transitions, or `--filter 'event=health_status: unhealthy'` for just the unhealthy transition.
 
-Resource selectors match prefixes of the actor ID or its recorded name. Add `type=network` or `type=volume` when you want only that event type; different resource types can share a name. `--since` replays matching events still in the gateway’s 256-event history before following live events. Only matching live events use your listener’s 64-event buffer; a busy, unrelated workload cannot fill it.
+`container`, `network` and `volume` selectors match prefixes of the actor ID or its recorded name. `docker events --filter image=alpine` instead matches an exact recorded value or its familiar repository name (for example, `docker.io/library/alpine:3.22`); `image=alp` is not a prefix search. Add `type=network` or `type=volume` when you want only that event type; different resource types can share a name. `--since` replays matching events still in the gateway’s 256-event history before following live events. Only matching live events use your listener’s 64-event buffer; a busy, unrelated workload cannot fill it.
 
 To watch completed container, network, image, and volume prune calls without removing anything, run `docker events --filter event=prune --format '{{.Type}} {{.Actor.Attributes.reclaimed}}'`. Each successful batch emits one summary, even if it deleted nothing. Container and network summaries report `0`; for images the byte count is from store-wide garbage collection, so it can be nonzero even when no image was untagged.
 

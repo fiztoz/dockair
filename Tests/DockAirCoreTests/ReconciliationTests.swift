@@ -53,7 +53,9 @@ import Testing
     let created = await first.handle(
         try Request(
             method: "POST", uri: "/containers/create?name=recovered",
-            body: JSON.object(["Image": "alpine:3.22", "Tty": true]).data()))
+            body: JSON.object([
+                "Image": "alpine:3.22", "Tty": true, "Labels": ["image": "wrong", "exitCode": "wrong", "team": "ci"],
+            ]).data()))
     #expect(created.status == 201)
     #expect(await first.handle(try Request(method: "POST", uri: "/containers/recovered/start")).status == 204)
     let record = try store.container("recovered")
@@ -74,6 +76,14 @@ import Testing
     #expect(state["Status"].string == "exited")
     #expect(!state["Running"].bool)
     #expect(state["ExitCode"].int == 23)
+    let exits = await gateway.eventHistory.events.filter { $0["Action"] == "die" }
+    #expect(
+        exits.map { $0["Actor"] } == [
+            [
+                "ID": .string(record.id),
+                "Attributes": ["name": "recovered", "image": "alpine:3.22", "exitCode": "23", "team": "ci"],
+            ]
+        ])
     let waited = await gateway.handle(try Request(method: "POST", uri: "/containers/recovered/wait"))
     #expect(try JSON.decode(waited.body)["StatusCode"].int == 23)
     await gateway.closeStreams()
@@ -114,6 +124,8 @@ import Testing
     await gateway.reconcile()
     #expect(await runtime.reconnectCount == count)
     #expect(try store.container("changed").exitCode == 17)
+    let dies = await gateway.eventHistory.events.filter { $0["Action"] == "die" }
+    #expect(dies.map { $0["Actor"]["Attributes"]["exitCode"] } == ["17"])
     await gateway.closeStreams()
 }
 

@@ -44,6 +44,11 @@ assert.deepEqual(lines(network.stdout), ["network create n1"]);
 // A resource selector alone matches an actor, not a type: these container actors are named web.
 const actorOnly = await cli("events", "--since", base, "--until", "1577836830", "--filter", "network=we", "--format", format);
 assert.deepEqual(lines(actorOnly.stdout), lines(labelled.stdout));
+const byImage = await cli("events", "--since", base, "--until", "1577836830", "--filter", "image=alpine",
+  "--filter", "event=die", "--format", format);
+assert.deepEqual(lines(byImage.stdout), ["container die c1"]);
+const notPrefix = await cli("events", "--since", base, "--until", "1577836830", "--filter", "image=alpi", "--format", format);
+assert.deepEqual(lines(notPrefix.stdout), []);
 const otherScope = await cli("events", "--since", base, "--until", "1577836830", "--filter", "scope=swarm", "--format", format);
 assert.deepEqual(lines(otherScope.stdout), []);
 const healthWindow = ["events", "--since", base, "--until", "1577836850", "--format", format];
@@ -82,4 +87,20 @@ for (const [query, message] of [
   assert.equal(rejected.status, 400);
   assert.equal(JSON.parse(rejected.body).message, message);
 }
+// Use a real client for all three mutations; the fixture runtime already has this image.
+const created = (await cli("create", "--pull=never", "--name", "before-rename", "alpine:3.22", "true")).stdout.trim();
+assert.match(created, /^[0-9a-f]{64}$/);
+await cli("rename", created, "after-rename");
+await cli("rm", created);
+const observed = await cli("events", "--since", "1m", "--until", new Date(Date.now() + 200).toISOString(),
+  "--filter", "image=alpine", "--filter", "container=" + created, "--filter", "event=rename", "--filter", "event=destroy",
+  "--format", "{{.Action}} {{.Actor.Attributes.name}} {{.Actor.Attributes.image}}");
+assert.deepEqual(lines(observed.stdout), ["rename after-rename alpine:3.22", "destroy after-rename alpine:3.22"]);
+const exited = (await cli("create", "--pull=never", "--name", "observed-exit", "alpine:3.22", "true")).stdout.trim();
+await cli("start", exited);
+assert.equal((await cli("wait", exited)).stdout.trim(), "0");
+const die = await cli("events", "--since", "1m", "--until", new Date(Date.now() + 200).toISOString(),
+  "--filter", "container=" + exited, "--filter", "image=alpine", "--filter", "event=die",
+  "--format", "{{.Actor.Attributes.name}} {{.Actor.Attributes.image}} {{.Actor.Attributes.exitCode}}");
+assert.deepEqual(lines(die.stdout), ["observed-exit alpine:3.22 0"]);
 console.log("events-client-ok");

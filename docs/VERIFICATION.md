@@ -1,5 +1,31 @@
 # Swift verification record
 
+## Image and name on container health transitions
+
+Moby’s [health monitor](https://raw.githubusercontent.com/moby/moby/v26.1.0/daemon/health.go) publishes only status changes through the [container event publisher](https://raw.githubusercontent.com/moby/moby/v26.1.0/daemon/events.go). DockAir now reads the current stored name and configured image when publishing the transition, rather than using labels and the name captured when the probe loop started. It does not resolve image tags, change probe scheduling, or rewrite history.
+
+Both regressions failed before the fix. In the supervision fixture an `image=alpine` subscriber replayed `unhealthy` under the original name and received `healthy` live under the renamed container; colliding `name` and `image` labels did not override identity, an ordinary label survived, and a stale run result emitted no transition. Against a private socket, real `docker create --pull=never`, `start`, `rename`, and `events --filter image=alpine --filter event=health_status` replayed both transitions of an unlabeled fixture container with `alpine:3.22` and their respective names. Three focused tests passed unskipped. `make check`: 166 Node, 15 Bun, 692 reported Swift tests (82 opt-in skips). No native workloads or live Docker daemon were used. Evidence: `/tmp/dockair-health-identity.czvjrz/{before.log,final-swift-testing.xml,check.log}`.
+
+## Configured image on observed container exits
+
+Moby’s [exit monitor](https://raw.githubusercontent.com/moby/moby/v26.1.0/daemon/monitor.go) publishes `die` through the [container event publisher](https://raw.githubusercontent.com/moby/moby/v26.1.0/daemon/events.go). DockAir now includes the configured image when its own monitor observes an exit and the container record is available. No additional exit is inferred or published.
+
+Before the fix a recovered-run fixture with conflicting `image` and `exitCode` labels failed its event assertion, and the real CLI’s image-filtered replay returned no `die` row. Afterward the recovered monitor published one `die` with the real image, exit code `23`, name and ordinary label. A replaced-run fixture saw only the current exit (`17`, not the stale `99`). Against a private gateway, real `docker create --pull=never`, `start`, `wait` and `events` verified that an unlabeled fixture container’s `wait` and `die` both reported `0` and that `image=alpine` found the event. Three focused tests passed unskipped. `make check`: 166 Node, 15 Bun and 691 reported Swift tests (82 opt-in skips). No native workload or live Docker daemon was used. Evidence: `/tmp/dockair-die-image.2rDYpG/{before.log,final-swift-testing.xml,check.log}`.
+
+## Configured image on container rename and destroy events
+
+[Moby v26.1.0's container event publisher](https://raw.githubusercontent.com/moby/moby/v26.1.0/daemon/events.go) copies labels, then sets the configured image and current name. Both [rename](https://raw.githubusercontent.com/moby/moby/v26.1.0/daemon/rename.go) and [destroy](https://raw.githubusercontent.com/moby/moby/v26.1.0/daemon/delete.go) use that publisher. DockAir now snapshots the configured image for these two actions; neither the removal path nor the saved labels change.
+
+Before the fix, a private CLI replay filtered by image returned neither event; the API fixture also caught a conflicting user label in both payloads. After the fix the real Docker CLI created (`--pull=never`), renamed and removed a fixture container, then replayed precisely `rename` and `destroy` under `image=alpine` with the renamed actor and `alpine:3.22`. The API fixture also checked name reuse, unchanged resource labels, and no rename event for rejected operations. Four focused tests passed unskipped. `make check` passed: 166 Node, 15 Bun and 691 reported Swift tests (82 opt-in skips). No native images or workloads were modified; no live Docker daemon was compared. Evidence: `/tmp/dockair-rename-destroy.Taypwp/{before.log,final-swift-testing.xml,check.log}`.
+
+## Image selectors on `GET /events`
+
+Source contract: [Moby v26.1.0 `matchImage` / `stripTag`](https://raw.githubusercontent.com/moby/moby/v26.1.0/daemon/events/filter.go) and its [vendored reference normalizer](https://raw.githubusercontent.com/moby/moby/v26.1.0/vendor/github.com/distribution/reference/normalize.go). Match either published candidate exactly, as recorded or as its familiar repository; never normalize the filter or query current images. An explicit type filter remains independent.
+
+Before implementation both API regressions and the real Docker CLI failed on `unsupported filter image`. Four focused tests then passed unskipped: exact vs prefix, raw vs familiar, malformed and Unicode raw identities, registry ports and Docker Hub aliases, complete digest/length validation, replay after fixture container removal, matching live creates, and two real `docker events --filter image=…` calls. The CLI used a private gateway/socket with seeded history; the lifecycle test used a fixture runtime. No native images or workloads were modified, and this was not a live Docker-daemon comparison.
+
+`make check`: 166 Node, 15 Bun, 691 reported Swift tests (82 opt-in skips). Evidence: `/tmp/dockair-event-image.ky2UcT/{before.log,final-swift-testing.xml,check.log}`.
+
 ## Completion events for container, network and image prune
 
 Moby 26.1.0 publishes empty-ID `prune` events for [containers and networks](https://raw.githubusercontent.com/moby/moby/v26.1.0/daemon/prune.go) and [images](https://raw.githubusercontent.com/moby/moby/v26.1.0/daemon/images/image_prune.go). DockAir now reports a normal completion once, after all individual `destroy` or `untag`/`delete` events. Container `reclaimed` is `"0"` because DockAir’s response does not measure container savings; network `reclaimed` is `"0"` by contract (no `SpaceReclaimed` response field). Image `reclaimed` comes from the final successful store-wide collection, not from summing image sizes. No removal, accounting, cancellation or failure policies changed.
