@@ -1,5 +1,13 @@
 # Swift verification record
 
+## Source container identity on starts, export and commit
+
+Pinned Moby v26.1.0: [start](https://raw.githubusercontent.com/moby/moby/v26.1.0/daemon/start.go) uses the [container event publisher](https://raw.githubusercontent.com/moby/moby/v26.1.0/daemon/events.go); [export](https://raw.githubusercontent.com/moby/moby/v26.1.0/daemon/export.go) logs after a successful copy; [commit](https://raw.githubusercontent.com/moby/moby/v26.1.0/daemon/commit.go) adds the comment, result ID and familiar tag (empty without a tag). DockAir’s reconciled starts remain observations, not historical native events. Its export attributes describe the source record captured for the request. Commit result fields remain authoritative even when user labels collide, a deliberate difference from Moby’s copy order.
+
+Five regressions failed before the changes. Ten focused fixture tests passed unskipped afterward: explicit and automatic starts (two retries), a newly observed run vs foreign replacement, reconnect and restart failure paths, running/stopped tar staging vs an actual response copy, export retry and rejection, and commit success/failure. Real Docker CLI commits and an explicit export against one private gateway replayed as exactly two commits and one export with `image=alpine`; internal rootfs staging for commit published no extra export. Both commits carried the source `alpine:3.22` and separate result references; the API fixture checked an untagged commit with colliding labels. No native exporter, native image store, or live Docker daemon was used.
+
+`make check`: 166 Node, 15 Bun and 692 reported Swift tests (82 opt-in skips). Evidence: `/tmp/dockair-container-identities.aXSJCW/{before.log,final-swift-testing.xml,check.log}`.
+
 ## Image and name on container health transitions
 
 Moby’s [health monitor](https://raw.githubusercontent.com/moby/moby/v26.1.0/daemon/health.go) publishes only status changes through the [container event publisher](https://raw.githubusercontent.com/moby/moby/v26.1.0/daemon/events.go). DockAir now reads the current stored name and configured image when publishing the transition, rather than using labels and the name captured when the probe loop started. It does not resolve image tags, change probe scheduling, or rewrite history.

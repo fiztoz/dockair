@@ -124,6 +124,13 @@ import Testing
     await gateway.reconcile()
     #expect(await runtime.reconnectCount == count)
     #expect(try store.container("changed").exitCode == 17)
+    let starts = await gateway.eventHistory.events.filter { $0["Action"] == "start" }
+    #expect(starts.count == 2)
+    #expect(
+        starts.last?["Actor"] == [
+            "ID": .string(old.id),
+            "Attributes": ["image": "alpine:3.22", "name": "changed", "io.dockair.observation": "reconciled"],
+        ])
     let dies = await gateway.eventHistory.events.filter { $0["Action"] == "die" }
     #expect(dies.map { $0["Actor"]["Attributes"]["exitCode"] } == ["17"])
     await gateway.closeStreams()

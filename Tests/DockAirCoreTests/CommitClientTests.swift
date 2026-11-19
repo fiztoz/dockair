@@ -50,8 +50,8 @@ func commitDockerClient() async throws {
             ], timeout: .seconds(60))
         #expect(result.code == 0, "\(String(decoding: result.stderr, as: UTF8.self))")
         #expect(String(decoding: result.stdout, as: UTF8.self).contains("commit-client-ok"))
-        // The tagged commit and the untouched pause=false commit export; failures never do.
-        #expect(await runtime.exports == [record.runtimeName, record.runtimeName])
+        // Two commits and one explicit export succeed; rejected requests do not export.
+        #expect(await runtime.exports == Array(repeating: record.runtimeName, count: 3))
         let archives = await runtime.loadedImageArchives
         #expect(archives.count == 2)
 

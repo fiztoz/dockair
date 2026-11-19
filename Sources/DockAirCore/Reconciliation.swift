@@ -87,8 +87,7 @@ extension Gateway {
                 }
                 observe(record, process: process, console: restored, runID: runID, started: started)
                 if !sameRun {
-                    var labels = record.config["Labels"]
-                    labels["name"] = .string(record.name)
+                    var labels = record.eventAttributes
                     labels["io.dockair.observation"] = "reconciled"
                     emit("container", "start", record.id, labels: labels)
                 }

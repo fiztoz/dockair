@@ -76,8 +76,10 @@ extension Gateway {
         let loaded = try await runtime.loadImages(from: archive)
         guard loaded.count == 1 else { throw APIError(502, "native image loader returned \(loaded.count) images") }
         let id = try await runtime.image(loaded[0])["configuration"]["descriptor"]["digest"].string
-        var attributes: JSON = ["comment": .string(request.value("comment")), "imageID": .string(id)]
-        if let reference { attributes["imageRef"] = .string(reference) }
+        var attributes = record.eventAttributes
+        attributes["comment"] = .string(request.value("comment"))
+        attributes["imageID"] = .string(id)
+        attributes["imageRef"] = .string(reference.map(familiarImageName) ?? "")
         emit("container", "commit", record.id, labels: attributes)
         withExtendedLifetime(workspace) {}
         return try Response(201, json: ["Id": .string(id)])

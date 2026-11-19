@@ -279,11 +279,23 @@ func commitChangesRejectUnsupportedInstructions(change: String, status: Int) asy
 
 @Test func commitWithoutRepositoryNamesADanglingDigestReference() async throws {
     try await withCommitFixture { f in
-        _ = try await f.container("plain")
+        _ = try await f.container(
+            "plain",
+            config: [
+                "Labels": [
+                    "image": "wrong", "name": "wrong", "comment": "wrong", "imageRef": "wrong", "imageID": "wrong",
+                ]
+            ])
         let response = try await f.commit("container=plain")
         #expect(response.status == 201)
         let (index, _, _, _) = try await f.layout()
         let name = index["manifests"].array[0]["annotations"]["org.opencontainers.image.ref.name"].string
+        let committedID = try JSON.decode(response.body)["Id"]
+        let commits = await f.gateway.eventHistory.events.filter { $0["Action"] == "commit" }
+        #expect(
+            commits.map { $0["Actor"]["Attributes"] } == [
+                ["name": "plain", "image": "alpine:3.22", "comment": "", "imageRef": "", "imageID": committedID]
+            ])
         #expect(name == untaggedCommitRepository + "@" + index["manifests"].array[0]["digest"].string)
         #expect(imageIsDangling(["configuration": ["name": .string(name)]]))
     }
@@ -332,6 +344,7 @@ func commitChangesRejectUnsupportedInstructions(change: String, status: Int) asy
         await f.runtime.setImageLoadFailure()
         #expect(try await f.commit("container=ok").status == 502)
         #expect(await f.runtime.loadedImageArchives.count == 1)
+        #expect(await f.gateway.eventHistory.events.filter { $0["Action"] == "commit" }.isEmpty)
     }
 }
 

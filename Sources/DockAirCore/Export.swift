@@ -17,7 +17,8 @@ extension Gateway {
         let archive = workspace.directory + "/rootfs.tar"
         try await exportRootfs(record, to: archive, running: native["status"]["state"].string == "running")
         let reader = try FileHandle(forReadingFrom: URL(fileURLWithPath: archive))
-        emit("container", "export", record.id, labels: ["name": .string(record.name)])
+        let id = record.id
+        let attributes = record.eventAttributes
         return Response(contentType: "application/x-tar") { output in
             // Capturing both owners also covers responses whose stream never starts.
             defer {
@@ -25,6 +26,7 @@ extension Gateway {
                 try? reader.close()
             }
             try await pump(reader) { try await output.write($0) }
+            await self.emit("container", "export", id, labels: attributes)
         }
     }
 

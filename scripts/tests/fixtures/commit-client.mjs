@@ -33,4 +33,13 @@ await failure(/No such container/, "commit", "missing-container", "x:v1");
 const unpaused = await cli("commit", "-p=false", source, "plain");
 // The CLI prints a deprecation warning for --pause before the image ID.
 assert.match(unpaused.stdout, /^sha256:\S+$/m);
+await cli("export", source);
+const events = await cli("events", "--since", "1", "--until", new Date(Date.now() + 200).toISOString(),
+  "--filter", "image=alpine", "--filter", "event=commit", "--filter", "event=export", "--format", "{{json .}}");
+const rows = events.stdout.trim().split("\n").filter(Boolean).map(line => JSON.parse(line));
+assert.deepEqual(rows.map(e => [e.Action, e.Actor.Attributes.name, e.Actor.Attributes.team, e.Actor.Attributes.image]),
+  ["commit", "commit", "export"].map(action => [action, source, "blue", "alpine:3.22"]));
+assert.deepEqual(rows.slice(0, 2).map(e => e.Actor.Attributes.imageRef), ["committed:v1", "plain:latest"]);
+assert.equal(rows[0].Actor.Attributes.imageID, committed.stdout.trim());
+assert.equal(rows[0].Actor.Attributes.comment, "snapshot");
 console.log("commit-client-ok");

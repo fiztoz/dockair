@@ -1,6 +1,16 @@
 import Foundation
 import SystemPackage
 
+extension ContainerRecord {
+    /// Identity of the source container, independent of tags in the current image catalog.
+    var eventAttributes: JSON {
+        var attributes = config["Labels"]
+        attributes["name"] = .string(name)
+        attributes["image"] = config["Image"]
+        return attributes
+    }
+}
+
 extension Gateway {
     func listContainers(_ request: Request) async throws -> Response {
         // A native create takes seconds, where Docker's is near-instant. `compose down` right
@@ -209,10 +219,7 @@ extension Gateway {
             try await runtime.kill(
                 record.runtimeName, signal: request.value("signal").isEmpty ? "KILL" : request.value("signal"))
         }
-        var eventLabels = record.config["Labels"]
-        eventLabels["name"] = .string(record.name)
-        eventLabels["image"] = record.config["Image"]
-        emit("container", action, record.id, labels: eventLabels)
+        emit("container", action, record.id, labels: record.eventAttributes)
         return Response()
     }
 

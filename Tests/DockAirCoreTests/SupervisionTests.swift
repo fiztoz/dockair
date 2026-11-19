@@ -141,7 +141,8 @@ private func start(_ gateway: Gateway, _ id: String) async throws {
     let runtime = FixtureRuntime()
     let gateway = Gateway(store: store, runtime: runtime)
     await gateway.reconcile()
-    let id = try await supervisedContainer(gateway, name: "retry-limit", policy: "on-failure", retries: 2)
+    let id = try await supervisedContainer(
+        gateway, name: "retry-limit", policy: "on-failure", retries: 2, labels: ["image": "wrong", "team": "ci"])
     var process = ControlledProcess()
     await runtime.holdProcess(process)
     try await start(gateway, id)
@@ -166,6 +167,12 @@ private func start(_ gateway: Gateway, _ id: String) async throws {
     #expect(try JSON.decode(waited.body)["StatusCode"].int == 7)
     await gateway.reconcile()
     #expect(await runtime.startCount == 3)
+    let starts = await gateway.eventHistory.events.filter { $0["Action"] == "start" }
+    #expect(starts.count == 3)
+    #expect(
+        starts.allSatisfy {
+            $0["Actor"] == ["ID": .string(id), "Attributes": ["name": "retry-limit", "image": "alpine", "team": "ci"]]
+        })
     await gateway.closeStreams()
 }
 

@@ -167,6 +167,11 @@ func statsForNonRunningOrUnownedContainersAreEmpty(state: String) async throws {
 func exportStreamsTheNativeRootfsArchive(state: String) async throws {
     try await withStatsFixture { f in
         let record = try await f.container("exported", state: state)
+        do {
+            let staged = try await f.get("/containers/exported/export")
+            #expect(staged.stream != nil)
+            #expect(await f.gateway.eventHistory.events.filter { $0["Action"] == "export" }.isEmpty)
+        }
         let server = try await GatewayServer.start(gateway: f.gateway, socket: f.directory + "/docker.sock")
         do {
             let result = try await ProcessRunner(binary: "/usr/bin/curl").run(
@@ -176,7 +181,12 @@ func exportStreamsTheNativeRootfsArchive(state: String) async throws {
                 ], timeout: .seconds(10))
             #expect(result.code == 0, "\(String(decoding: result.stderr, as: UTF8.self))")
             #expect(String(decoding: result.stdout, as: UTF8.self) == "fixture-rootfs-tar")
-            #expect(await f.runtime.exports == [record.runtimeName])
+            #expect(await f.runtime.exports == [record.runtimeName, record.runtimeName])
+            let events = await f.gateway.eventHistory.events.filter { $0["Action"] == "export" }
+            #expect(
+                events.map { $0["Actor"] } == [
+                    ["ID": .string(record.id), "Attributes": ["name": "exported", "image": "alpine:3.22"]]
+                ])
             // The staging workspace is released after the response.
             try await eventually {
                 ((try? FileManager.default.contentsOfDirectory(atPath: f.directory + "/state")) ?? []).allSatisfy {

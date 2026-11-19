@@ -72,9 +72,7 @@ extension Gateway {
                 try store.update { $0.containers[record.id] = attempt }
                 try await startContainer(record, automatic: true)
                 restartDeadlines.removeValue(forKey: record.id)
-                var labels = record.config["Labels"]
-                labels["name"] = .string(record.name)
-                emit("container", "start", record.id, labels: labels)
+                emit("container", "start", record.id, labels: record.eventAttributes)
             } catch {
                 // A successful native start with failed persistence still has an
                 // observer; do not count it as another attempted native launch.
