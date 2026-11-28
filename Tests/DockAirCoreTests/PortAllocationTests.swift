@@ -203,3 +203,25 @@ private func portConfig(_ bindings: JSON, publishAll: Bool = false) -> JSON {
     #expect(store.snapshot().containers.isEmpty && store.snapshot().volumes.isEmpty)
     await gateway.closeStreams()
 }
+
+/// Apple reports a taken published port without naming it; DockAir names the port after the failure.
+@Test func publishedPortConflictNamesTheHostPortAnotherProcessHolds() async throws {
+    let busy = try availablePort()
+    let holder = PortReservations()
+    defer { holder.release() }
+    #expect(try holder.bindPort(busy, ip: "0.0.0.0", proto: "tcp"))
+    let free = try availablePort()
+    let config = portConfig([
+        "80/tcp": [["HostPort": .string(String(busy))]], "81/tcp": [["HostPort": .string(String(free))]],
+    ])
+    let failure = APIError(
+        500,
+        #"failed to bootstrap container log (cause: "bind(descriptor:ptr:bytes:): Address already in use) (errno: 48)")"#
+    )
+    let named = try #require(publishedPortConflict(failure, config: config))
+    #expect(
+        named.status == 500 && named.message == "failed to bind host port 0.0.0.0:\(busy)/tcp: address already in use")
+    #expect(publishedPortConflict(APIError(500, "failed to bootstrap container"), config: config) == nil)
+    holder.release()
+    try await eventually { publishedPortConflict(failure, config: config) == nil }
+}

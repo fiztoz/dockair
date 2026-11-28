@@ -133,6 +133,26 @@ final class PortReservations {
     }
 }
 
+/// Apple Container binds published ports while it bootstraps the VM and reports a taken port
+/// as a bare "Address already in use". After such a failure, find the fixed binding another
+/// process holds, so the error names it the way Moby's does. Successful starts never probe.
+func publishedPortConflict(_ error: any Error, config: JSON) -> APIError? {
+    guard String(describing: error).contains("Address already in use"),
+        let bindings = try? requestedPortBindings(config)
+    else { return nil }
+    for binding in bindings where binding.hostPort != 0 {
+        let probe = PortReservations()
+        defer { probe.release() }
+        if (try? probe.bindPort(binding.hostPort, ip: binding.hostIP, proto: binding.proto)) == false {
+            return APIError(
+                500,
+                "failed to bind host port \(binding.hostIP):\(binding.hostPort)/\(binding.proto): "
+                    + "address already in use")
+        }
+    }
+    return nil
+}
+
 /// A bounded search in the unprivileged dynamic range. The candidate override
 /// allows deterministic occupied-port and exhaustion tests with real sockets.
 func allocatePublishedPorts(

@@ -140,14 +140,18 @@ extension Gateway {
             if anchorDefaultNetwork && containerNetworkNames(record).contains("default") {
                 try checkDefaultBridgeAvailability(try await runtime.containers())
             }
-            if let logCollector, !record.config["Tty"].bool {
-                let capture = try await WorkloadLog.capture(
-                    directory: store.directory, id: record.id, executable: logCollector)
-                defer { capture.close() }
-                process = try await runtime.start(
-                    record.runtimeName, stdin: console.stdin, stdout: capture.stdout, stderr: capture.stderr)
-            } else {
-                process = try await runtime.start(record.runtimeName, stdin: console.stdin)
+            do {
+                if let logCollector, !record.config["Tty"].bool {
+                    let capture = try await WorkloadLog.capture(
+                        directory: store.directory, id: record.id, executable: logCollector)
+                    defer { capture.close() }
+                    process = try await runtime.start(
+                        record.runtimeName, stdin: console.stdin, stdout: capture.stdout, stderr: capture.stderr)
+                } else {
+                    process = try await runtime.start(record.runtimeName, stdin: console.stdin)
+                }
+            } catch {
+                throw publishedPortConflict(error, config: record.config) ?? error
             }
             if let hosts = record.hostsPath {
                 // The process is already running; a failed update must not fail the start.
