@@ -17,11 +17,46 @@ import Testing
         ["type": "ext4", "size": "0"], ["type": "ext4", "size": "65G"],
         ["type": "ext4", "size": "18446744073709551615G"], ["type": "ext4", "size": "1.5G"],
         ["type": "ext4", "size": "67108865"], ["type": "ext4", "size": 67_108_864],
+        ["type": "none", "o": "bind", "device": "relative"], ["type": "none", "o": "bind"],
+        ["type": "none", "o": "rbind", "device": "/tmp"],
     ] {
         #expect(throws: APIError.self) { _ = try store.createVolume(name: "invalid", options: options) }
         #expect(store.snapshot().volumes.isEmpty)
         #expect(!FileManager.default.fileExists(atPath: directory + "/volumes/invalid"))
     }
+}
+
+@Test func localBindVolumeKeepsUserDirectoryAcrossReuseReloadAndRemoval() throws {
+    let directory = try temporaryDirectory()
+    defer { try? FileManager.default.removeItem(atPath: directory) }
+    let state = directory + "/state"
+    let device = directory + "/workspace"
+    let file = URL(fileURLWithPath: device + "/source")
+    let options: JSON = ["type": "none", "o": "bind", "device": .string(device)]
+    let config: JSON = ["HostConfig": ["Binds": ["source:/work", "source:/reference:ro"]]]
+    let volume: JSON
+    do {
+        let store = try Store(directory: state)
+        let (newVolume, made) = try store.createVolume(name: "source", options: options)
+        #expect(made && newVolume["Options"] == options)
+        volume = newVolume
+        #expect(throws: APIError.self) { try store.resolveMounts(config) }
+        #expect(!FileManager.default.fileExists(atPath: device))
+    }
+    try privateDirectory(device)
+    try Data("retained".utf8).write(to: file)
+    let reopened = try Store(directory: state)
+    let (same, recreated) = try reopened.createVolume(name: "source")
+    #expect(!recreated && same == volume)
+    let (mounts, created) = try reopened.resolveMounts(config, imageVolumes: ["/work"])
+    #expect(created.isEmpty && mounts.count == 2)
+    #expect(mounts.map(\.rw) == [true, false])
+    let resolvedDevice = URL(fileURLWithPath: device).resolvingSymlinksInPath().path
+    #expect(mounts.map(\.source) == [resolvedDevice, resolvedDevice])
+    #expect(mounts.allSatisfy { $0.name == "source" && $0.filesystem == nil })
+    try reopened.removeVolume("source")
+    #expect(try Data(contentsOf: file) == Data("retained".utf8))
+    #expect(!FileManager.default.fileExists(atPath: state + "/volumes/source"))
 }
 
 @Test func linuxVolumeBackingAndReferencesSurviveStateDecoding() throws {

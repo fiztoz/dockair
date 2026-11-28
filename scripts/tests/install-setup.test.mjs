@@ -122,6 +122,8 @@ case "$1" in
   --version)
     echo "Docker version 28.0.1, build mock"
     exit "$MOCK_DOCKER_VERSION_EXIT" ;;
+  compose|buildx)
+    [ "$2" = version ] && exit 0 ;;
 esac
 while [ $# -gt 0 ]; do
   case "$1" in

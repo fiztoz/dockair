@@ -16,9 +16,11 @@ func nativeGatewayRestartRecovery() async throws {
     environment["DOCKER_HOST"] = "unix://" + directory + "/docker.sock"
     environment["DOCKER_CONFIG"] = directory + "/docker-config"
     try privateDirectory(environment["DOCKER_CONFIG"]!)
+    // Recovery uses isolated workloads. The dedicated anchor lifecycle case covers the persistent helper.
+    environment["DOCKAIR_DEFAULT_NETWORK_ANCHOR"] = "0"
     let prefix = "dockair-recovery-" + newID().prefix(10)
     let script = #"""
-        import http.client, json, os, signal, socket, subprocess, sys, time
+        import http.client, json, os, select, signal, socket, subprocess, sys, time
         binary, directory, prefix, native = sys.argv[1:]
         sockpath = directory + '/docker.sock'
         resources, attachments, clients = [], [], []
@@ -142,7 +144,16 @@ func nativeGatewayRestartRecovery() async throws {
             actions = [json.loads(line)['Action'] for line in out.splitlines()]
             assert 'start' in actions and 'die' in actions, (actions, out, err)
             print('Checking exits missed while offline stay explicitly unknown', flush=True)
-            missed = run('-missed', [], ['sh', '-c', 'while [ ! -e /tmp/done ]; do sleep .05; done; exit 31'])
+            missed = run('-missed', [], ['sh', '-c',
+                'echo before-out; echo before-err >&2; while [ ! -e /tmp/done ]; do sleep .05; done; '
+                'echo offline-out; echo offline-err >&2; exit 31'])
+            logs = subprocess.Popen(['docker', 'logs', '-f', missed], stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+            clients.append(logs)
+            for channel, expected in ((logs.stdout, b'before-out\n'), (logs.stderr, b'before-err\n')):
+                assert select.select([channel], [], [], 10)[0], ('follow timed out', expected)
+                assert channel.readline() == expected
+            logs.terminate()
+            logs.wait(timeout=10)
             stop(True)
             subprocess.run([native, 'exec', missed, 'touch', '/tmp/done'], check=True, capture_output=True, timeout=30)
             until = time.monotonic() + 10
@@ -154,6 +165,25 @@ func nativeGatewayRestartRecovery() async throws {
             launch()
             assert docker(['inspect', '-f', '{{.State.ExitCode}}', missed]).strip() == b'-1'
             assert api('POST', '/containers/' + missed + '/wait')[0] == 501
+            print('Checking retained stdout/stderr written before and during gateway downtime', flush=True)
+            result = subprocess.run(['docker', 'logs', missed], capture_output=True, timeout=10)
+            assert (result.returncode, result.stdout, result.stderr) == (
+                0, b'before-out\noffline-out\n', b'before-err\noffline-err\n'), result
+            for stream, suffix, expected in [(1,'stdout=1&stderr=0',result.stdout),(2,'stderr=1&stdout=0',result.stderr)]:
+                status, body = api('GET', '/containers/' + missed + '/logs?' + suffix)
+                data = b''
+                while body:
+                    assert len(body) >= 8 and body[:4] == bytes([stream,0,0,0]), body
+                    size = int.from_bytes(body[4:8], 'big')
+                    assert 0 < size <= len(body)-8, body
+                    data += body[8:8+size]
+                    body = body[8+size:]
+                assert status == 200 and data == expected, (status, data)
+            # Apple truncates its combined file on a new bootstrap. DockAir's labelled history persists.
+            result = subprocess.run(['docker', 'start', '-a', missed], capture_output=True, timeout=30)
+            assert result.stdout == b'before-out\noffline-out\n' and result.stderr == b'before-err\noffline-err\n', result
+            replay = subprocess.run(['docker', 'logs', missed], capture_output=True, timeout=10)
+            assert replay.stdout == result.stdout*2 and replay.stderr == result.stderr*2, replay
             print('native-recovery-ok', flush=True)
         finally:
             for attachment in attachments: attachment.sock.close()

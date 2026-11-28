@@ -21,7 +21,7 @@ func pruneUntil(
     guard unique.count == 1, let value = unique.first, !value.isEmpty, value.utf8.count <= 256 else {
         throw invalid("until needs exactly one nonempty timestamp or duration")
     }
-    if value != "0", let duration = pruneDuration(value) {
+    if value != "0", let duration = goDurationNanoseconds(value) {
         let interval = now.timeIntervalSince1970
         guard interval.isFinite, (-62_104_060_800...253_402_300_799).contains(interval) else {
             throw invalid("until reference time is out of range")
@@ -89,7 +89,7 @@ private func pruneCalendarTime(_ value: String, offset: Int) -> PruneTimestamp? 
 
 /// Signed Go-style h/m/s/ms/us/µs/μs/ns components, bounded to Int64 nanoseconds.
 /// Fractional components are limited to nine digits and truncated per component.
-private func pruneDuration(_ value: String) -> Int64? {
+func goDurationNanoseconds(_ value: String) -> Int64? {
     var input = value[...]
     let negative = input.first == "-"
     if input.first == "+" || negative { input.removeFirst() }

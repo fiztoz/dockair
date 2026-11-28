@@ -52,3 +52,10 @@ services:
           initial_sync: true
           ignore:
             - "*.ignored"
+        - action: restart
+          path: ./watch/restart.txt
+        - action: sync+exec
+          path: ./watch/hook.txt
+          target: /tmp/app/hook.txt
+          exec:
+            command: [sh, -c, 'id -u > /tmp/app/receipt.txt && cat /tmp/app/hook.txt >> /tmp/app/receipt.txt']

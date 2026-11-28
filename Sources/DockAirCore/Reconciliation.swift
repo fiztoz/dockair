@@ -18,6 +18,15 @@ extension Gateway {
         await mutations.acquire()
         defer { mutations.release() }
         guard !closing, !Task.isCancelled else { return }
+        if let enginePodProject,
+            !podHealthIDs.isEmpty
+                || store.snapshot().enginePodContainers.values.contains(where: {
+                    $0["project"].string == enginePodProject && !$0["removed"].bool
+                        && HealthOptions($0["configuration"]) != nil
+                })
+        {
+            _ = try? await podMembers()
+        }
         let native: [String: JSON]
         do {
             native = Dictionary(
@@ -29,6 +38,10 @@ extension Gateway {
         }
         for record in store.snapshot().containers.values {
             guard !closing, !Task.isCancelled else { return }
+            if record.networkReplacementCleanup != nil {
+                // The intent stays durable on transient native or filesystem failures.
+                try? await finishNetworkReplacement(record.id)
+            }
             let snapshot = native[record.runtimeName]
             let owned = snapshot?["configuration"]["labels"]["io.dockair.id"].string == record.id
             let started = snapshot?["status"]["startedDate"].optionalString

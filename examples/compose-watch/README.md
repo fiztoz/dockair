@@ -1,7 +1,7 @@
 # Compose Watch application
 
-This example verifies `docker compose watch` against DockAir without building an
-image. The service runs the already cached `python:3.12-alpine` base image with
+This example runs with either `dockair compose watch` or `docker compose watch`.
+The service runs the already cached `python:3.12-alpine` base image with
 `pull_policy: never`, so the shared builder, image store and BuildKit cache are
 untouched. It uses `network_mode: bridge` so no project network or service DNS
 helper is needed, requests one CPU and 256 MiB, and publishes its HTTP port on
@@ -44,6 +44,27 @@ Container service and an already present `python:3.12-alpine` image. Nothing is
 pulled, built or installed.
 
 ## Run it by hand
+
+To start the application and DockAir's watcher together, run this command from
+the repository root with the gateway running.
+
+```sh
+dockair compose -p watchdemo -f examples/compose-watch/compose.yaml watch
+```
+
+In a second terminal, use the gateway's Docker context to run `docker port
+watchdemo-app-1 8090/tcp`. Open the printed address to see the guest's inotify
+snapshot. Edit `watch/content/message.txt` inside this example to change the
+live content. Editing `watch/config/config.json` syncs the configuration and
+restarts the application. Editing `watch/restart.txt` triggers a restart on
+its own. Editing `watch/hook.txt` syncs the file and runs a command that writes
+the guest UID and the edited content into the HTTP snapshot under `receipt.txt`.
+
+Press Ctrl-C in the first terminal to leave the app running. Reattach with
+`watch --no-up app`, or remove the project with
+`dockair compose -p watchdemo -f examples/compose-watch/compose.yaml down`.
+
+### Standard Docker Compose
 
 Start DockAir and select its Docker socket as described in the repository
 [quick start](../../README.md#quick-start), then run these from the repository

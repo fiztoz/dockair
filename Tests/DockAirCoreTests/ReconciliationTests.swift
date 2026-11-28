@@ -167,8 +167,8 @@ import Testing
     await gateway.closeStreams()
 }
 
-func eventually(_ condition: () async throws -> Bool) async throws {
-    let deadline = ContinuousClock.now + .seconds(5)
+func eventually(timeout: Duration = .seconds(5), _ condition: () async throws -> Bool) async throws {
+    let deadline = ContinuousClock.now + timeout
     while try await !condition() {
         guard ContinuousClock.now < deadline else { throw APIError(500, "condition timed out") }
         try await Task.sleep(for: .milliseconds(5))

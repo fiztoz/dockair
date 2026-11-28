@@ -199,6 +199,16 @@ private func imageListQuery(_ filters: JSON) throws -> String {
     }
 }
 
+@Test func imageListMatchesFamiliarTagsAndRepositoriesWithoutSelectingOtherRegistries() {
+    let hub = "docker.io/library/build-test-platform:test"
+    let other = "registry.example/build-test-platform:test"
+    let rows = [imageListSnapshot(hub, id: imageListID), imageListSnapshot(other, id: imageListID)]
+    for pattern in ["build-test-platform:test", "build-test-platform", "build-test-platform:t*", hub] {
+        #expect(imageGroupReferences(rows, matching: [pattern]).tags == [hub])
+    }
+    #expect(imageGroupReferences(rows, matching: [other]).tags == [other])
+}
+
 @Test func imageListReferenceOrLabelAndProjectsReferences() async throws {
     let otherID = "sha256:" + String(repeating: "c", count: 64)
     func labeled(_ name: String, _ id: String, _ tier: String) -> JSON {

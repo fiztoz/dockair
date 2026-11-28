@@ -76,7 +76,6 @@ private final class FixtureArchiveWriters: @unchecked Sendable {
 
     let writers = FixtureArchiveWriters(pipes.map(\.writer))
     let watchdog = DispatchWorkItem { writers.release() }
-    DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: .now() + 2, execute: watchdog)
     defer {
         watchdog.cancel()
         writers.finish()
@@ -103,6 +102,9 @@ private final class FixtureArchiveWriters: @unchecked Sendable {
                 writers.write(payload, at: index)
             }
         }
+        // Measure a stall once all producers have been scheduled. A parallel suite can spend
+        // several seconds scheduling unrelated tests. Success still requires every byte.
+        DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: .now() + 10, execute: watchdog)
         try await group.waitForAll()
     }
 

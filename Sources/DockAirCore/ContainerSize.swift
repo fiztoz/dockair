@@ -3,6 +3,14 @@ import Foundation
 extension Gateway {
     func inspectContainer(_ request: Request, ref: String) async throws -> Response {
         let includeSize = try containerSizeRequested(request)
+        if let pod = try await podMember(ref, details: true) {
+            var entry = pod.inspect
+            if includeSize {
+                entry["SizeRw"] = 0
+                entry["SizeRootFs"] = 0
+            }
+            return try Response(json: entry)
+        }
         let (record, native) = try await lookup(ref)
         var entry = containerInspect(
             record, native, networks: store.snapshot().networks, health: healthStates[record.id]?.json)

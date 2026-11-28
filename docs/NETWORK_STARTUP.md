@@ -216,7 +216,7 @@ verified at the time. **It is not sufficient:** the sequential reproduction in
 The app-first order passed because `default` took its bridge before the peer
 network had a guest, not because the starts were serialized. The
 [Phase 2 profile](PHASE2.md) remains a bounded sequential acceptance result; its
-ordering has not been re-examined against this mechanism. The opt-in `DOCKAIR_DEFAULT_NETWORK_ANCHOR=1` helper
+ordering has not been re-examined against this mechanism. The CLI gateway’s default bridge anchor
 addresses the built-in bridge case.
 
 The published standalone script was validated app-first → resolver-first →

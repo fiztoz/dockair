@@ -46,7 +46,7 @@ extension Gateway {
                     !danglingOnly || images.allSatisfy(imageIsDangling)
                 else { continue }
                 // References sharing a digest share the index and its config.
-                let config = (imageVariant(images[0]) ?? .null)["config"]
+                let config = (storedImageVariant(images[0]) ?? .null)["config"]
                 if let cutoff {
                     guard let created = pruneCreationTime(config["created"].string), created <= cutoff else {
                         continue
@@ -55,6 +55,7 @@ extension Gateway {
                 guard pruneMatchesLabels(config["config"]["Labels"], filters) else { continue }
                 for reference in references {
                     try await runtime.untagImage(reference)
+                    try forgetImageUpdate(reference: reference, digest: digest)
                     untagged += 1
                     emit("image", "untag", digest, labels: ["name": .string(reference)])
                     deleted.append(["Untagged": .string(reference)])

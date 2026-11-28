@@ -73,9 +73,10 @@ extension Gateway {
         if !variant["platform"]["variant"].string.isEmpty { image["variant"] = variant["platform"]["variant"] }
         let archive = try await archiveSingleLayerImage(
             image: image, layer: layer, reference: reference, staging: staging, workspace: workspace)
-        let loaded = try await runtime.loadImages(from: archive)
+        let loaded = try await runtime.loadImageDescriptions(from: archive)
         guard loaded.count == 1 else { throw APIError(502, "native image loader returned \(loaded.count) images") }
-        let id = try await runtime.image(loaded[0])["configuration"]["descriptor"]["digest"].string
+        let id = try await runtime.image(loaded[0].reference)["configuration"]["descriptor"]["digest"].string
+        try recordImageUpdates(loaded)
         var attributes = record.eventAttributes
         attributes["comment"] = .string(request.value("comment"))
         attributes["imageID"] = .string(id)
@@ -103,11 +104,8 @@ func mergeCommitConfig(_ user: JSON, image: JSON) -> JSON {
     if result["User"].isEmpty, !image["User"].isEmpty { result["User"] = image["User"] }
     if result["WorkingDir"].isEmpty, !image["WorkingDir"].isEmpty { result["WorkingDir"] = image["WorkingDir"] }
     if result["StopSignal"].isEmpty, !image["StopSignal"].isEmpty { result["StopSignal"] = image["StopSignal"] }
-    let keys = Set(result["Env"].strings.map { $0.split(separator: "=", maxSplits: 1).first.map(String.init) ?? $0 })
-    let inherited = image["Env"].strings.filter {
-        !keys.contains($0.split(separator: "=", maxSplits: 1).first.map(String.init) ?? $0)
-    }
-    if !(result["Env"].strings + inherited).isEmpty { result["Env"] = .strings(result["Env"].strings + inherited) }
+    let environment = mergedImageEnvironment(result["Env"].strings, image: image["Env"].strings)
+    if !environment.isEmpty { result["Env"] = .strings(environment) }
     for key in ["Labels", "ExposedPorts", "Volumes"] {
         var merged = image[key].object
         for (name, value) in result[key].object { merged[name] = value }

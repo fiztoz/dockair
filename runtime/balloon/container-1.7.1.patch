@@ -1,0 +1,55 @@
+--- a/Sources/Plugins/RuntimeLinux/RuntimeLinuxHelper.swift
++++ b/Sources/Plugins/RuntimeLinux/RuntimeLinuxHelper.swift
+@@ -20,9 +20,9 @@
+ @main
+ struct RuntimeLinuxHelper: AsyncParsableCommand {
+     static let configuration = CommandConfiguration(
+-        commandName: "container-runtime-linux",
++        commandName: "container-runtime-dockair",
+         abstract: "XPC Service for managing a Linux sandbox",
+-        version: ReleaseVersion.singleLine(appName: "container-runtime-linux"),
++        version: ReleaseVersion.singleLine(appName: "container-runtime-dockair"),
+         subcommands: [
+-            Start.self
++            Start.self, Benchmark.self
+         ]
+--- a/Sources/Plugins/RuntimeLinux/RuntimeLinuxHelper+Start.swift
++++ b/Sources/Plugins/RuntimeLinux/RuntimeLinuxHelper+Start.swift
+@@ -28,7 +28,7 @@
+ 
+ extension RuntimeLinuxHelper {
+     struct Start: AsyncParsableCommand {
+-        static let label = "com.apple.container.runtime.container-runtime-linux"
++        static let label = "com.apple.container.runtime.container-runtime-dockair"
+ 
+         static let configuration = CommandConfiguration(
+             commandName: "start",
+--- a/Sources/Services/RuntimeLinux/Server/RuntimeService.swift
++++ b/Sources/Services/RuntimeLinux/Server/RuntimeService.swift
+@@ -172,11 +172,15 @@
+                 }
+                 kernel.commandLine.kernelArgs.append("\(key)=\(value)")
+             }
+-            let vmm = VZVirtualMachineManager(
++            let nativeVMM = VZVirtualMachineManager(
+                 kernel: kernel,
+                 initialFilesystem: bundle.initialFilesystem.asMount,
+                 rosetta: config.rosetta,
+                 logger: self.log
++            )
++
++            let vmm = DockAirBalloonManager(
++                base: nativeVMM, workloadID: config.id, workloadLimit: config.resources.memoryInBytes, log: self.log
+             )
+ 
+             let networkBootstrapInfos = try message.networkBootstrapInfos()
+--- a/Sources/Plugins/RuntimeLinux/config.toml
++++ b/Sources/Plugins/RuntimeLinux/config.toml
+@@ -1,5 +1,5 @@
+-abstract = "Linux container runtime plugin"
+-author = "Apple"
++abstract = "DockAir Linux runtime with idle memory ballooning"
++author = "DockAir (based on Apple Container)"
+ version = 0.1
+ 
+ [servicesConfig]

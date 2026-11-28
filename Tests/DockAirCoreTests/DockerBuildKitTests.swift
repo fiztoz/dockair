@@ -88,7 +88,7 @@ func dockerSolve(session: String = "fixture", type: String = "moby", attributes:
 
 @Test func dockerBuildKitExportsPreserveFieldsAndRejectUnsupportedSemantics() async throws {
     let exports = BuildKitExports()
-    let input = dockerSolve(attributes: [("name", "example:test,example:second")])
+    let input = dockerSolve(attributes: [("name", "example:test,example:second"), ("prefer-image-digest", "true")])
     let (rewritten, session) = try await exports.rewrite(input)
     let original = try BuildKitField.parse(input)
     let parsed = try BuildKitField.parse(rewritten)
@@ -96,30 +96,61 @@ func dockerSolve(session: String = "fixture", type: String = "moby", attributes:
         BuildKitField.encode(original.filter { $0.number != 13 })
             == BuildKitField.encode(parsed.filter { $0.number != 13 }))
     let exporter = try BuildKitField.parse(#require(parsed.first(where: { $0.number == 13 })).bytes)
-    #expect(exporter.first(where: { $0.number == 1 })?.string == "docker")
+    #expect(exporter.first(where: { $0.number == 1 })?.string == "oci")
+    let outputAttributes = try exporter.filter { $0.number == 2 }.map {
+        try BuildKitField.parse($0.bytes).map(\.string)
+    }
+    #expect(outputAttributes == [["name", "example:test,example:second"], ["attestation-inline", "true"]])
     #expect(await exports.contains("fixture", exporter: "0"))
     #expect(await exports.contains("fixture", exporter: "1") == false)
     await #expect(throws: APIError.self) { try await exports.rewrite(input) }
     await exports.finish(session)
     #expect(await exports.contains("fixture", exporter: "0") == false)
-    for (key, value) in [("push", "true"), ("tar", "false"), ("unpack", "true"), ("unknown", "x")] {
+    for (key, value) in [
+        ("push", "true"), ("push-by-digest", "true"), ("store", "false"), ("tar", "false"), ("unpack", "true"),
+        ("unknown", "x"),
+    ] {
         await #expect(throws: APIError.self) { try await exports.rewrite(dockerSolve(attributes: [(key, value)])) }
     }
-    let local = dockerSolve(type: "local")
-    #expect(try await exports.rewrite(local).0 == local)
+    for type in ["local", "oci", "docker"] {
+        let file = dockerSolve(type: type)
+        #expect(try await exports.rewrite(file).0 == file)
+    }
     #expect(await exports.contains("fixture", exporter: "0") == false)
-    var multiple = original
-    multiple.append(.init(number: 13, wire: 2, bytes: BuildKitField.string(1, "local").encoded))
-    let multipleMessage = BuildKitField.encode(multiple)
-    await #expect(throws: APIError.self) { try await exports.rewrite(multipleMessage) }
+    let image = try #require(original.first { $0.number == 13 })
+    let otherFields = original.filter { $0.number != 13 }
+    let directory = BuildKitField(number: 13, wire: 2, bytes: BuildKitField.string(1, "local").encoded)
+    let tar = BuildKitField(number: 13, wire: 2, bytes: BuildKitField.string(1, "tar").encoded)
+    let oci = BuildKitField(number: 13, wire: 2, bytes: BuildKitField.string(1, "oci").encoded)
+    for (ordinal, outputFields) in [[image, directory, tar, oci], [oci, image, tar], [directory, tar, image]]
+        .enumerated()
+    {
+        let (rewritten, key) = try await exports.rewrite(BuildKitField.encode(otherFields + outputFields))
+        let files = try BuildKitField.parse(rewritten).filter { $0.number == 13 }
+        for i in files.indices {
+            #expect(await exports.contains("fixture", exporter: String(i)) == (i == ordinal))
+            if i != ordinal { #expect(files[i].bytes == outputFields[i].bytes) }
+        }
+        #expect(await exports.contains("fixture", exporter: "") == false)
+        await exports.finish(key)
+    }
+    for invalidOutputs in [
+        [image, image], [image, .init(number: 13, wire: 2, bytes: BuildKitField.string(1, "image").encoded)],
+    ] {
+        await #expect(throws: APIError.self) {
+            try await exports.rewrite(BuildKitField.encode(otherFields + invalidOutputs))
+        }
+    }
     // Older clients use the deprecated exporter/attribute fields.
     let legacy = BuildKitField.encode([.string(1, "ref"), .string(5, "legacy"), .string(3, "moby")])
     let legacyResult = try await exports.rewrite(legacy)
-    #expect(try BuildKitField.parse(legacyResult.0).first(where: { $0.number == 3 })?.string == "docker")
+    #expect(try BuildKitField.parse(legacyResult.0).first(where: { $0.number == 3 })?.string == "oci")
     await exports.finish(legacyResult.1)
 }
 
-@Test func dockerBuildKitWorkerCapabilitiesRetainNativeIdentity() throws {
+@Test(arguments: [true, false]) func dockerBuildKitWorkerCapabilitiesRetainNativeIdentity(hasSnapshotter: Bool)
+    async throws
+{
     let label = BuildKitField(
         number: 2, wire: 2,
         bytes: BuildKitField.encode([
@@ -127,13 +158,235 @@ func dockerSolve(session: String = "fixture", type: String = "moby", attributes:
         ]))
     let keep = BuildKitField(
         number: 2, wire: 2, bytes: BuildKitField.encode([.string(1, "other"), .string(2, "value")]))
-    let worker = BuildKitField.encode([.string(1, "worker-id"), label, keep, .string(3, "platform-placeholder")])
-    let message = BuildKitField(number: 1, wire: 2, bytes: worker).encoded
-    let rewritten = try BuildKitField.parse(dockerBuildKitWorkers(message))
-    let result = try BuildKitField.parse(#require(rewritten.first).bytes)
+    let worker = BuildKitField.encode(
+        [.string(1, "worker-id"), keep, .string(3, "platform-placeholder")] + (hasSnapshotter ? [label] : []))
+    let response = BuildKitMessages.frame(BuildKitField(number: 1, wire: 2, bytes: worker).encoded)
+    try await withDockerBuildKitProxy { rpc in
+        try await rpc.executeThenClose { input, output in
+            for try await frame in input { if buildKitEnd(frame) { break } }
+            try await output.write(
+                .headers(.init(headers: HPACKHeaders([(":status", "200"), ("content-type", "application/grpc")]))))
+            try await output.write(buildKitData(response))
+            try await buildKitStatus(output)
+            try await rpc.channel.closeFuture.get()
+        }
+    } run: { client in
+        let rpc = try await client.open()
+        try await rpc.executeThenClose { input, output in
+            try await output.write(buildKitHeaders("/moby.buildkit.v1.Control/ListWorkers"))
+            try await output.write(buildKitData(BuildKitMessages.frame(Data()), end: true))
+            var received = Data()
+            for try await frame in input {
+                if let bytes = try buildKitPayload(frame) { received.append(bytes) }
+            }
+            #expect(received == response)
+        }
+        #expect(try await buildKitWorkerDirectPush(client) == hasSnapshotter)
+
+    }
+}
+
+private func withDockerBuildKitProxy(
+    worker: @escaping @Sendable (BuildKitRPC) async throws -> Void,
+    run: @escaping @Sendable (BuildKitLink) async throws -> Void
+) async throws {
+    let group = MultiThreadedEventLoopGroup(numberOfThreads: 1)
+    let streams = HTTPConnections(maxConnections: 8)
+    let native = try await BuildKitLink.make(on: group.next(), mode: .client, streams: streams)
+    let daemon = try await BuildKitLink.make(on: group.next(), mode: .server, streams: streams, receive: worker)
+    let client = try await BuildKitLink.make(on: group.next(), mode: .client, streams: streams)
+    let exports = BuildKitExports()
+    let proxy = try await BuildKitLink.make(on: group.next(), mode: .server, streams: streams) { rpc in
+        try await forwardBuildKitRPC(rpc, to: native, exports: exports)
+    }
+    do {
+        try await runBuildKitLinks(
+            [native, daemon, client, proxy], streams: streams,
+            operations: [
+                { try await relayBuildKitBytes(native.raw, daemon.raw) },
+                { try await relayBuildKitBytes(client.raw, proxy.raw) },
+                { try await run(client) },
+            ])
+    } catch {
+        try await group.shutdownGracefully()
+        throw error
+    }
+    try await group.shutdownGracefully()
+}
+
+private func decodedBuildKitExporters(_ solve: Data) throws -> [(type: String, options: [String: String])] {
+    try BuildKitField.parse(solve).filter { $0.number == 13 }.map { field in
+        let exporter = try BuildKitField.parse(field.bytes)
+        let type = try #require(exporter.first { $0.number == 1 }?.string)
+        var options: [String: String] = [:]
+        for attribute in exporter where attribute.number == 2 {
+            let entry = try BuildKitField.parse(attribute.bytes)
+            let key = try #require(entry.first { $0.number == 1 }?.string)
+            options[key] = entry.first { $0.number == 2 }?.string
+        }
+        return (type, options)
+    }
+}
+
+@Test func dockerBuildKitDirectPushStoresLocallyAndReturnsTheRegistryDescriptor() async throws {
+    let exports = BuildKitExports()
+    let names = "registry.invalid/demo:first,registry.invalid/demo:second"
+    let input = try BuildKitField.parse(
+        dockerSolve(attributes: [
+            ("push", "true"), ("unpack", "false"), ("name", names), ("registry.insecure", "true"),
+            ("prefer-image-digest", "true"), ("compression", "gzip"),
+        ]))
+    let directory = BuildKitField(number: 13, wire: 2, bytes: BuildKitField.string(1, "local").encoded)
+    let tar = BuildKitField(number: 13, wire: 2, bytes: BuildKitField.string(1, "tar").encoded)
+    let (solve, session) = try await exports.rewrite(BuildKitField.encode([directory] + input + [tar]))
+    let outputs = try decodedBuildKitExporters(solve)
+    #expect(outputs.map(\.type) == ["local", "oci", "tar", "image"])
+    #expect(outputs[1].options == ["name": names, "attestation-inline": "true", "compression": "gzip"])
     #expect(
-        BuildKitField.encode(result)
-            == BuildKitField.encode([.string(1, "worker-id"), keep, .string(3, "platform-placeholder")]))
+        outputs[3].options
+            == outputs[1].options.merging(["push": "true", "store": "false", "registry.insecure": "true"]) { _, rhs in
+                rhs
+            })
+    let owner = try #require(session)
+    let claimed = try #require(await exports.claim(owner, exporter: "1"))
+    #expect(await exports.contains(owner, exporter: "0") == false)
+    #expect(await exports.contains(owner, exporter: "2") == false)
+    let remote = try dockerBuildKitImageID(Data(), descriptor: ["digest": "sha256:registry-manifest"])
+    await #expect(throws: APIError.self) { try await exports.solveResponse(remote, session: owner) }
+    try await exports.imported(owner, ref: claimed, descriptor: ["digest": "sha256:apple-index"])
+    #expect(try await exports.solveResponse(remote, session: owner) == remote)
+}
+
+@Test func dockerBuildKitDelegatesLegacyPushAndCanPublishWithoutALocalTag() async throws {
+    let exports = BuildKitExports()
+    let direct = dockerSolve(attributes: [("name", "registry.invalid/test:dev"), ("push", "true")])
+    let (fallback, owner) = try await exports.rewrite(direct) { false }
+    #expect(try decodedBuildKitExporters(fallback).map(\.type) == ["oci"])
+    await exports.finish(owner)
+    let noStore = dockerSolve(attributes: [("name", "registry.invalid/test:dev"), ("push", "true"), ("store", "false")])
+    let (publish, session) = try await exports.rewrite(noStore)
+    #expect(session == nil)
+    #expect(try decodedBuildKitExporters(publish).map(\.type) == ["image"])
+    #expect(await exports.contains("fixture", exporter: "0") == false)
+    await #expect(throws: APIError.self) { try await exports.rewrite(noStore) { false } }
+    let file = BuildKitField(number: 13, wire: 2, bytes: BuildKitField.string(1, "oci").encoded)
+    await #expect(throws: APIError.self) { try await exports.rewrite(noStore + file.encoded) }
+    await #expect(throws: APIError.self) {
+        try await exports.rewrite(direct) { throw APIError(503, "worker unavailable") }
+    }
+    #expect(await exports.contains("fixture", exporter: "0") == false)
+    await #expect(throws: APIError.self) {
+        try await exports.rewrite(
+            dockerSolve(attributes: [("name", "registry.invalid/test:dev"), ("registry.insecure", "true")]))
+    }
+}
+
+@Test func dockerBuildKitLegacySolveCanDirectlyPublishWithoutLosingTheArchive() async throws {
+    let exports = BuildKitExports()
+    let original = try BuildKitField.parse(
+        dockerSolve(attributes: [("name", "registry.invalid/demo:dev"), ("push", "true")]))
+    let exporter = try BuildKitField.parse(#require(original.first { $0.number == 13 }).bytes)
+    var legacy = original.filter { $0.number != 13 }
+    legacy.append(.string(3, "moby"))
+    legacy += exporter.filter { $0.number == 2 }.map { .init(number: 4, wire: $0.wire, bytes: $0.bytes) }
+    let (rewritten, session) = try await exports.rewrite(BuildKitField.encode(legacy))
+    let fields = try BuildKitField.parse(rewritten)
+    #expect(!fields.contains { $0.number == 3 || $0.number == 4 })
+    #expect(try decodedBuildKitExporters(rewritten).map(\.type) == ["oci", "image"])
+    let owner = try #require(session)
+    #expect(await exports.contains(owner, exporter: "0"))
+    #expect(await exports.contains(owner, exporter: "") == false)
+}
+
+@Test func dockerBuildKitStorelessPushKeepsFilesystemOutputOrdinalsAndRegistryMetadata() async throws {
+    let local = BuildKitField(number: 13, wire: 2, bytes: BuildKitField.string(1, "local").encoded)
+    let tar = BuildKitField(number: 13, wire: 2, bytes: BuildKitField.string(1, "tar").encoded)
+    let solve =
+        local.encoded
+        + dockerSolve(attributes: [("name", "registry.invalid/demo:dev"), ("push", "true"), ("store", "false")])
+        + tar.encoded
+    let digest = "sha256:" + String(repeating: "6", count: 64)
+    let receipt = try dockerBuildKitImageID(
+        Data(),
+        descriptor: ["digest": .string(digest), "mediaType": "application/vnd.oci.image.manifest.v1+json", "size": 281])
+    let label = BuildKitField(
+        number: 2, wire: 2,
+        bytes: BuildKitField.encode([
+            .string(1, "org.mobyproject.buildkit.worker.snapshotter"), .string(2, "overlayfs"),
+        ]))
+    let workers = BuildKitField(number: 1, wire: 2, bytes: label.encoded).encoded
+    try await withDockerBuildKitProxy { rpc in
+        try await rpc.executeThenClose { input, output in
+            var path = ""
+            var payload = BuildKitMessages()
+            var requests: [Data] = []
+            for try await frame in input {
+                if case .headers(let header) = frame { path = header.headers.first(name: ":path") ?? "" }
+                if let data = try buildKitPayload(frame) { requests += try payload.append(data) }
+                if buildKitEnd(frame) { break }
+            }
+            let solveRPC = path == "/moby.buildkit.v1.Control/Solve"
+            if solveRPC {
+                let rewritten = try #require(requests.first)
+                let outputs = try decodedBuildKitExporters(rewritten)
+                #expect(outputs.map(\.type) == ["local", "image", "tar"])
+                #expect(outputs[1].options["push"] == "true")
+                #expect(outputs[1].options["store"] == "false")
+            } else {
+                #expect(path == "/moby.buildkit.v1.Control/ListWorkers")
+            }
+            try await output.write(
+                .headers(.init(headers: HPACKHeaders([(":status", "200"), ("content-type", "application/grpc")]))))
+            try await output.write(buildKitData(BuildKitMessages.frame(solveRPC ? receipt : workers)))
+            try await buildKitStatus(output)
+            try await rpc.channel.closeFuture.get()
+        }
+    } run: { client in
+        let rpc = try await client.open()
+        try await rpc.executeThenClose { input, output in
+            try await output.write(buildKitHeaders("/moby.buildkit.v1.Control/Solve"))
+            try await output.write(buildKitData(BuildKitMessages.frame(solve), end: true))
+            var received = Data()
+            var status: String?
+            for try await frame in input {
+                if let bytes = try buildKitPayload(frame) { received.append(bytes) }
+                if case .headers(let header) = frame { status = header.headers.first(name: "grpc-status") }
+            }
+            #expect(received == BuildKitMessages.frame(receipt))
+            #expect(status == "0")
+        }
+    }
+}
+
+@Test func dockerBuildKitNativeImageLoadPreservesWorkerAttestationsAndCacheOptions() async throws {
+    let exports = BuildKitExports()
+    let frontend = BuildKitField(
+        number: 7, wire: 2,
+        bytes: BuildKitField.encode([
+            .string(1, "attest:provenance"), .string(2, "mode=min,inline-only=true"),
+        ]))
+    let cache = BuildKitField(
+        number: 8, wire: 2,
+        bytes: BuildKitField(
+            number: 4, wire: 2, bytes: BuildKitField.string(1, "local").encoded
+        ).encoded)
+    let original =
+        dockerSolve(attributes: [
+            ("name", "demo:one"), ("store", "true"), ("attestation-inline", "false"),
+            ("oci-artifact", "true"), ("annotation-index.org.example.build", "green"),
+        ]) + BuildKitField.encode([frontend, cache])
+    let (rewritten, session) = try await exports.rewrite(original)
+    let fields = try BuildKitField.parse(rewritten)
+    #expect(fields.first(where: { $0.number == 7 })?.bytes == frontend.bytes)
+    #expect(fields.first(where: { $0.number == 8 })?.bytes == cache.bytes)
+    let exporter = try BuildKitField.parse(#require(fields.first(where: { $0.number == 13 })).bytes)
+    let attributes = try exporter.filter { $0.number == 2 }.map { try BuildKitField.parse($0.bytes).map(\.string) }
+    #expect(
+        attributes == [
+            ["name", "demo:one"], ["attestation-inline", "false"], ["oci-artifact", "true"],
+            ["annotation-index.org.example.build", "green"],
+        ])
+    await exports.finish(session)
 }
 
 @Test func dockerBuildKitRejectsLateAndDuplicateImportCompletion() async throws {

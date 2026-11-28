@@ -841,17 +841,19 @@ test("the example compose file keeps the build-free bridge contract", async () =
   assert.match(compose, /^ {6}- \.\/bootstrap:\/bootstrap:ro$/mu, "the application source must be a read-only bind mount");
   assert.match(compose, /action: sync$/mu);
   assert.match(compose, /action: sync\+restart$/mu);
-  assert.equal((compose.match(/initial_sync: true/gu) ?? []).length, 2, "both watch rules request an initial sync");
-  assert.equal((compose.match(/- "\*\.ignored"/gu) ?? []).length, 2, "both watch rules ignore the ignored fixture");
+  assert.match(compose, /action: restart$/mu);
+  assert.match(compose, /action: sync\+exec$/mu);
+  assert.equal((compose.match(/initial_sync: true/gu) ?? []).length, 2, "both sync rules request an initial sync");
+  assert.equal((compose.match(/- "\*\.ignored"/gu) ?? []).length, 2, "both sync rules ignore the ignored fixture");
 
   const watched = [...compose.matchAll(/^\s+path: (\S+)$/gmu)].map(match => match[1]);
-  assert.deepEqual(watched, ["./watch/content", "./watch/config"]);
+  assert.deepEqual(watched, ["./watch/content", "./watch/config", "./watch/restart.txt", "./watch/hook.txt"]);
   const bind = /^\s+- (\.\/[^:]+):\/bootstrap:ro$/mu.exec(compose);
   assert.ok(bind, "the bootstrap bind mount must be present");
   assert.ok(!watched.some(path => path.startsWith(bind[1])), "the bind mount must sit outside every watched path");
 
   const targets = [...compose.matchAll(/^\s+target: (\S+)$/gmu)].map(match => match[1]);
-  assert.deepEqual(targets, ["/tmp/app", "/tmp/config"], "watched targets must stay under the unprivileged user's /tmp");
+  assert.deepEqual(targets, ["/tmp/app", "/tmp/config", "/tmp/app/hook.txt"], "watched targets must stay under the unprivileged user's /tmp");
   for (const target of targets) {
     assert.ok(!["/app", "/config", "/"].includes(target), `a root-owned target such as ${target} must not be used`);
   }

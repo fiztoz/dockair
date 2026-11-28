@@ -41,7 +41,7 @@ func logConfigDockerClient() async throws {
         #expect(rotated.code == 0, "\(rotated.stderr)")
         #expect(
             rotated.stderr.contains(
-                "WARNING: DockAir keeps container output in one unrotated log; log options max-file, max-size are not applied."
+                "WARNING: DockAir keeps unrotated container logs. Log options max-file, max-size are not applied."
             ), "\(rotated.stderr)")
         #expect(try await logConfig(rotated.id).contains(#""max-size":"10m""#))
 

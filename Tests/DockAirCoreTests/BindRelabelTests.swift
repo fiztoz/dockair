@@ -11,11 +11,13 @@ import Testing
     let store = try Store(directory: directory + "/state")
     let source = directory + "/source"
     try FileManager.default.createDirectory(atPath: source, withIntermediateDirectories: false)
-    for (option, readOnly) in [("rw,Z", false), ("z", false), ("ro,z", true), ("Z,ro", true)] {
+    for (option, readOnly) in [
+        ("rw,Z", false), ("z", false), ("ro,z", true), ("Z,ro", true), ("cached", false), ("", false),
+    ] {
         let (mounts, _) = try store.resolveMounts(["HostConfig": ["Binds": .strings(["\(source):/data:\(option)"])]])
         #expect(mounts.first?.rw == !readOnly, "\(option)")
     }
-    for option in ["rw,ro", "z,Z", "rw,shared", "cached", ""] {
+    for option in ["rw,ro", "z,Z", "rw,shared", "rw,", "z,,cached"] {
         #expect(throws: APIError.self, "\(option)") {
             try store.resolveMounts(["HostConfig": ["Binds": .strings(["\(source):/data:\(option)"])]])
         }

@@ -40,7 +40,13 @@ func imageGroupReferences(_ images: [JSON], matching patterns: [String] = []) ->
     var digests = Set<String>()
     for image in images {
         let name = image["configuration"]["name"].string
-        guard patterns.isEmpty || patterns.contains(where: { fnmatch($0, name, 0) == 0 }) else { continue }
+        if !patterns.isEmpty {
+            let key = imageStoreReference(image)
+            let familiar = familiarImageName(key)
+            let candidates = [name, key, familiar, imageRepository(familiar)]
+            guard patterns.contains(where: { pattern in candidates.contains { fnmatch(pattern, $0, 0) == 0 } })
+            else { continue }
+        }
         let refs = imageRepoReferences(name)
         tags.formUnion(refs.tags.strings)
         digests.formUnion(refs.digests.strings)
@@ -78,7 +84,7 @@ extension Gateway {
             }
             guard
                 matchesLabels(
-                    (imageVariant(representative) ?? .null)["config"]["config"]["Labels"], filters["label"]
+                    (storedImageVariant(representative) ?? .null)["config"]["config"]["Labels"], filters["label"]
                 )
             else { continue }
             let (tags, digests) = imageGroupReferences(group, matching: references)
@@ -119,6 +125,7 @@ extension Gateway {
         let snapshot: [String: [JSON]]
         let image: JSON
         let id: String
+        var inspect: JSON
         if let prefix = imageIDPrefix(name) {
             // Resolve and project from one snapshot, not one lookup per alias.
             snapshot = try imageIdentityGroups(await runtime.images())
@@ -132,26 +139,41 @@ extension Gateway {
             id = try imageIdentity(image)
             // A tag can move between snapshot and lookup; never substitute its new image.
             guard id == resolvedID else { throw conflict("image reference changed during ID lookup") }
+            inspect = try await inspectImageVariant(image, request: request)
         } else {
             image = try await runtime.image(name)
             // Reject malformed identity before interpreting platform availability.
             id = try imageIdentity(image)
-            var inspect = try imageInspect(image, platform: request.value("platform"))
+            inspect = try await inspectImageVariant(image, request: request)
             snapshot = try imageIdentityGroups(await runtime.images())
-            let refs = imageGroupReferences(snapshot[id] ?? [])
-            inspect["RepoTags"] = .strings(refs.tags)
-            inspect["RepoDigests"] = .strings(refs.digests)
-            return try Response(json: inspect)
         }
-        var inspect = try imageInspect(image, platform: request.value("platform"))
-        let refs = imageGroupReferences(snapshot[id] ?? [])
+        let references = snapshot[id] ?? []
+        let refs = imageGroupReferences(references)
         inspect["RepoTags"] = .strings(refs.tags)
         inspect["RepoDigests"] = .strings(refs.digests)
+        if let lastTagTime = lastImageTagTime(references, digest: id) {
+            inspect["Metadata"] = ["LastTagTime": .string(lastTagTime)]
+        }
         return try Response(json: inspect)
     }
 
+    private func inspectImageVariant(_ image: JSON, request: Request) async throws -> JSON {
+        let platform = request.value("platform")
+        var inspect = try imageInspect(image, platform: platform)
+        if request.flag("dockairManifest"), let variant = imageVariant(image, platform: platform),
+            let expected = variant["digest"].optionalString,
+            let child = try? await runnableImageManifest(
+                root: image["configuration"]["descriptor"], platform: variant["platform"], runtime: runtime),
+            child["digest"].string == expected
+        {
+            inspect["ImageManifestDescriptor"] = child
+        }
+        try Task.checkCancellation()
+        return inspect
+    }
+
     func pullImage(_ request: Request) throws -> Response {
-        try checkRegistryAuth(request)
+        let credentials = try DockerRegistryCredentials.header(request)
         var ref = request.value("fromImage")
         let tag = request.value("tag")
         if !tag.isEmpty { ref += (tag.hasPrefix("sha256:") ? "@" : ":") + tag }
@@ -159,16 +181,30 @@ extension Gateway {
         _ = try nativePlatform(request.value("platform"))
         let reference = ref
         let runtime = runtime
+        let authenticatedName = try credentials?.matching(runtime.normalizeImageReference(reference))
+        let parent = store.directory
         return Response(contentType: "application/json") { output in
             do {
                 try await output.json(["status": .string("Pulling \(reference) with Apple Container")])
                 var platform = request.value("platform")
-                if platform.isEmpty { platform = try defaultPullPlatform(try await runtime.imagePlatforms(reference)) }
                 let before = (try? await runtime.image(reference))?["configuration"]["descriptor"]["digest"].string
-                try await runtime.pull(reference, platform: platform) { progress in
-                    try? await output.json(progress.docker)
+                let pulled: LoadedImage?
+                if let credentials, let authenticatedName {
+                    (platform, pulled) = try await credentials.pull(
+                        authenticatedName, platform: platform, parent: parent, runtime: runtime,
+                        progress: { progress in try? await output.json(progress.docker) })
+                } else {
+                    if platform.isEmpty {
+                        platform = try defaultPullPlatform(try await runtime.imagePlatforms(reference))
+                    }
+                    pulled = try await runtime.pullWithIdentity(reference, platform: platform) { progress in
+                        try? await output.json(progress.docker)
+                    }
                 }
                 let snapshot = try? await runtime.image(reference)
+                if let pulled, pulled.descriptor?["digest"] == snapshot?["configuration"]["descriptor"]["digest"] {
+                    try await self.recordImageUpdates([pulled])
+                }
                 await self.emitImageTransfer("pull", reference: reference, snapshot: snapshot, platform: platform)
                 try await output.json(["id": "image", "status": "Pull complete"])
                 // Moby's final line (daemon/containerd/image_pull.go compares the digests too);
@@ -181,9 +217,10 @@ extension Gateway {
                         "Status: " + (newer ? "Downloaded newer image" : "Image is up to date") + " for \(name)")
                 ])
             } catch {
+                let message =
+                    credentials == nil ? String(describing: error) : DockerRegistryCredentials.transferError(error)
                 try? await output.json([
-                    "error": .string(String(describing: error)),
-                    "errorDetail": ["message": .string(String(describing: error))],
+                    "error": .string(message), "errorDetail": ["message": .string(message)],
                 ])
             }
         }
@@ -218,27 +255,51 @@ extension Gateway {
             if let id = try await runtime.tagWithIdentity(ref, target: target), !id.isEmpty {
                 let snapshot = try? await runtime.image(target)
                 let same = snapshot?["configuration"]["descriptor"]["digest"].string == id
+                if same {
+                    try recordImageUpdates([LoadedImage(reference: target, descriptor: ["digest": .string(id)])])
+                }
                 let name = imageEventReference(target).full
                 emit("image", "tag", id, labels: imageEventAttributes(same ? snapshot : nil, name: name))
             }
             return Response(201)
         case "POST push":
-            try checkRegistryAuth(request)
+            let credentials = try DockerRegistryCredentials.header(request)
             let tag = request.value("tag")
             let reference = tag.isEmpty ? ref : imageRepository(ref) + ":" + tag
             let runtime = runtime
             try checkReference(reference)
+            let authenticatedName = try credentials?.matching(runtime.normalizeImageReference(reference))
+            let parent = store.directory
             return Response(contentType: "application/json") { output in
                 do {
                     try await output.json(["status": .string("Pushing \(reference)")])
-                    try await runtime.push(reference)
+                    if let credentials, let authenticatedName {
+                        let platforms: [String]
+                        if let token = credentials.token {
+                            let client = try await token.client(
+                                authenticatedName, actions: "pull,push", workspace: ArchiveWorkspace(parent: parent))
+                            platforms = try await runtime.push(authenticatedName, client: client)
+                        } else {
+                            platforms = try await runtime.push(authenticatedName, auth: credentials.authentication)
+                        }
+                        if !platforms.isEmpty {
+                            try await output.json([
+                                "status": .string("Pushed available platforms: " + platforms.joined(separator: ", "))
+                            ])
+                        }
+                    } else {
+                        try await runtime.push(reference)
+                    }
                     let snapshot = try? await runtime.image(reference)
                     await self.emitImageTransfer("push", reference: reference, snapshot: snapshot)
                     try await output.json(["status": .string("Pushed \(reference)")])
                 } catch {
+                    let message =
+                        (error as? RegistryPushRefusal)?.rawValue
+                        ?? (credentials == nil
+                            ? String(describing: error) : DockerRegistryCredentials.transferError(error))
                     try? await output.json([
-                        "error": .string(String(describing: error)),
-                        "errorDetail": ["message": .string(String(describing: error))],
+                        "error": .string(message), "errorDetail": ["message": .string(message)],
                     ])
                 }
             }

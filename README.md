@@ -4,23 +4,37 @@ A working Docker Engine API gateway for **Apple Container 1.7.x** on Apple Silic
 
 DockAir is an independent project. It is not affiliated with Apple or Docker, and it is not a complete Docker Engine. The [compatibility contract](docs/COMPATIBILITY.md) is the support boundary. See [Contributing](CONTRIBUTING.md), [Security](SECURITY.md) and the [Apache License 2.0](LICENSE).
 
-This repository started as [research](docs/README.md). Version **0.21.0** targets Apple Container **1.7.x** only (Swift packages pinned to apple/container 1.7.1 and apple/containerization 0.54.0) and rejects 1.6.x; since 0.20.0 it adds `docker system df`, `docker image save` and `history`, container sizes, and every Docker Engine 26.1 `docker ps` filter with recency and limits. DockAir 0.20.0 remains the Apple Container 1.6.x release, and 0.19.0 the 1.3.x release. Compose container recreation and Docker-driver builds from local native images, including the Dev Containers CLI UID-derived image workflow, remain available. Dev Containers Dockerfile builds, local and selected registry Features, two official templates and a manual VS Code forwarding probe have repeatable native scenarios. Journaled Linux ext4 volumes let PostgreSQL/Redis Testcontainers modules use their default data paths. Buildx's Docker driver, Ryuk cleanup, automatic ports, multiple networks with scoped DNS, supervision and terminal recovery remain available. The research's full Docker/Compose/Buildx parity, GPU proxy, guest filesystem agent and memory ballooning remain roadmap items. The [compatibility contract](docs/COMPATIBILITY.md) is the source of truth for shipped behavior.
+This repository started as [research](docs/README.md). Version **0.21.0** targets Apple Container **1.7.x** only (Swift packages pinned to apple/container 1.7.1 and apple/containerization 0.54.0) and rejects 1.6.x; since 0.20.0 it adds `docker system df`, `docker image save` and `history`, container sizes, and every Docker Engine 26.1 `docker ps` filter with recency and limits. DockAir 0.20.0 remains the Apple Container 1.6.x release, and 0.19.0 the 1.3.x release. Compose container recreation and Docker-driver builds from local native images, including the Dev Containers CLI UID-derived image workflow, remain available. Dev Containers Dockerfile builds, local and selected registry Features, two official templates and a manual VS Code forwarding probe have repeatable native scenarios. Journaled Linux ext4 volumes let PostgreSQL/Redis Testcontainers modules use their default data paths. Buildx's Docker driver, Ryuk cleanup, automatic ports, multiple networks with scoped DNS, supervision and terminal recovery remain available. The roadmap still has open goals for full Docker/Compose/Buildx compatibility and the GPU proxy. The [compatibility contract](docs/COMPATIBILITY.md) is the source of truth for shipped behavior.
 
 ## Phase 2: single-gateway developer baseline
 
-`make test-phase2` verifies the [named day-to-day workflows](docs/PHASE2.md): Compose health/DNS/multiple networks, non-root Compose Watch and guest notifications, recovery, persistent ext4 data, archive ownership, and a web app + PostgreSQL + Redis stack. The cached-image-only profile runs 14 native cases sequentially and checks the complete SDK resource inventory before and after, including infrastructure images hidden by Apple's CLI.
+`make test-phase2` verifies the [named day-to-day workflows](docs/PHASE2.md): Compose health/DNS/multiple networks, non-root Compose Watch and guest notifications, recovery, persistent ext4 data, archive ownership, and a web app + PostgreSQL + Redis stack. The cached-image-only profile runs 15 native cases sequentially and checks the complete SDK resource inventory before and after, including infrastructure images hidden by Apple's CLI.
 
-**Known boundary:** on Apple Container 1.7.1 a network that loses its last guest and later gets one again can take over the host bridge another network is using, which breaks both networks' gateway, DNS and published-port access. It is [reproduced with Apple's CLI alone and does not need overlapping startup](docs/NETWORK_BRIDGE_COLLISION.md). Managed networks keep their service DNS helper attached; set `DOCKAIR_DEFAULT_NETWORK_ANCHOR=1` to keep an idle helper on the built-in bridge as well. The earlier [startup-ordering record](docs/NETWORK_STARTUP.md) is superseded on the cause. This is not full native-matrix, stress, or arbitrary-stack certification. No custom FSEvents bridge or memory-ballooning claim is implied.
+DockAir defaults to stock Apple Container. The Compose command builds and runs supported projects, and `dockair compose watch` applies the project's `develop.watch` rules as you edit. The example app runs as an ordinary Linux user and receives file changes through inotify. A separate opt-in guest offers a low-latency file mirror for Vite, Next.js and Nodemon. [Compose Watch example](examples/compose-watch/README.md) · [Opt-in guest](guest/README.md) · [Phase 2 evidence](docs/PHASE2.md)
+
+**Native networking:** Apple Container 1.7.1 can reuse an occupied host bridge when a previously used network gets its first guest again. The DockAir CLI now keeps an idle 200 MiB helper on the built-in bridge by default. Managed networks keep their DNS helpers on primary and secondary attachments. DockAir defers unsafe starts if a previously used bridge is empty while other networks have running guests. Native clients can still trigger the underlying issue. See [bridge reuse, recovery and opt-out](docs/NETWORK_BRIDGE_COLLISION.md).
 
 ## Install for everyday use
 
+For a working app, open the [Python and PostgreSQL example](examples/compose-development/README.md#open-in-vs-code)
+in VS Code with Dev Containers, or start the [Dockerfile checkout](docs/COMPOSE.md#build-from-a-checkout)
+with `dockair compose up -d --wait`.
+Rerun the same command after editing a service's environment or image. DockAir replaces the changed
+service and keeps unchanged siblings running. [Apply a Compose configuration change](docs/COMPOSE.md#apply-a-service-configuration-change)
+
+For a local database password, grant the database service a read-only file.
+For a private package install, pass the file to the Dockerfile through
+`build.secrets`. [PostgreSQL password-file example](docs/COMPOSE.md#mount-a-local-config-or-secret-file) · [BuildKit secret example](docs/COMPOSE.md#use-a-file-only-during-a-build)
+
 From this checkout, run `./install.sh` to check prerequisites and install `dockair` at `~/.local/bin/dockair`. In a terminal it offers native macOS Yes/No dialogs (terminal fallback) for prerequisite remedies, PATH setup, starting services and selecting a Docker context. Each optional action defaults to **No** and needs separate approval. Use `--interactive` to explicitly request dialogs, `--terminal` for terminal prompts, `--check` for read-only readiness, or `--non-interactive` for installation without optional changes. It supports safe upgrades, `--binary PATH` for a prebuilt executable without Xcode, `--prefix PATH`, and `--uninstall` without deleting runtime data. It never invokes `sudo` or silently changes your Docker setup.
+
+To opt in to the bundled LinuxPod backend, run `make pod-bundle` and then `./install.sh --with-pod --non-interactive`. A prebuilt `--binary PATH` can be installed with `--with-pod` when its matching `dockair-pod` bundle is adjacent. Python 3 and the stock cached ARM64 kernel, vminit and service images are required; the bundle needs no Swift or Go compiler at runtime. Stock Apple Container remains the default.
 
 See [installation, startup and troubleshooting](docs/INSTALLATION.md). This is a **local per-user CLI installer**, not yet a signed/notarized public `.pkg`; Apple Container and Docker CLI remain separate prerequisites: setup can open Apple's official download page and optionally install the Docker CLI using an already-installed Homebrew, but does not bootstrap Homebrew or install Apple's runtime for you.
 
 ## Quick start (without installing)
 
-Requirements: macOS 26+, Apple Silicon, Xcode with Swift 6.2 or newer, Docker CLI, and the signed [Apple Container 1.7.x release](https://github.com/apple/container/releases/tag/1.7.1). Docker Desktop is not required.
+Requirements: macOS 26+, Apple Silicon, Xcode with Swift 6.2 or newer, Docker CLI, and the signed [Apple Container 1.7.x release](https://github.com/apple/container/releases/tag/1.7.1). Docker Desktop is optional. For Compose projects, verify `docker compose version`. Projects that build images also need `docker buildx version` to work. [Plugin setup](docs/INSTALLATION.md#guided-installation-and-prerequisite-check)
 
 ```sh
 make build
@@ -58,6 +72,17 @@ docker version
 
 If the context already exists, skip its creation. For a custom data directory, use that directory's socket path. An error mentioning `/var/run/docker.sock` means Docker is still targeting its default endpoint; `docker context use dockair` selects the saved DockAir endpoint. The runtime and gateway must still be running. Return to the previous endpoint with `docker context use default`, or select another saved context.
 
+For tools that look for `~/.docker/run/docker.sock`, run `dockair user-socket install` with the gateway running. The command links the per-user socket to the selected gateway. An existing socket, file or unregistered link at that path causes installation to stop. Use `dockair user-socket remove` with the same `--socket` or `--data-dir` settings to remove DockAir's link, even after the gateway has stopped.
+
+For clients that open `/var/run/docker.sock` directly, an administrator can opt in after starting the gateway as its normal user. Supply that user's absolute gateway socket path. The command verifies the gateway and installs a symlink without replacing an existing Docker Desktop socket. Access still follows the target socket's filesystem permissions.
+
+```sh
+sudo "$(command -v dockair)" system-socket install --socket "$HOME/.dockair/docker.sock"
+docker --host unix:///var/run/docker.sock version
+```
+
+Use `sudo "$(command -v dockair)" system-socket remove --socket "$HOME/.dockair/docker.sock"` to remove the registered link. The gateway may already be stopped. macOS can clear its run directory at reboot, in which case repeat the install command.
+
 Published ports need Local Network access for Apple's `container-runtime-linux` helper. If macOS requests it, allow access for that helper; its setting is under Privacy & Security → Local Network.
 
 DockAir’s executable, gateway, runtime adapter and unit tests are Swift; existing client verification scripts use JavaScript on Node.js 26, while new verification scripts use TypeScript on Bun. SwiftNIO serves the Docker API; Apple’s `ContainerAPIClient` manages containers, images, networking and sandbox processes over XPC. Classic builds invoke Apple’s Swift `container build` command; Buildx sessions connect to its native BuildKit daemon. Apple Container owns the microVMs. Stopping DockAir leaves running containers intact.
@@ -67,11 +92,19 @@ DockAir’s executable, gateway, runtime adapter and unit tests are Swift; exist
 | Command | Purpose |
 | --- | --- |
 | `dockair start` / `serve` | Background / foreground gateway |
+| `dockair start --host-dns-domain dockair.test` | Serve Compose service names and container names to the Mac. Register the domain once to use those names with ordinary apps. [Mac DNS setup](docs/SERVICE_DNS.md) |
 | `dockair stop` / `status` | Stop the gateway / inspect readiness |
 | `dockair env` | Print the shell export for this socket |
 | `dockair doctor` | Check the host, runtime and Docker CLI |
+| `dockair compose up -d --wait` / `down` | Build a missing local service image, start the project and wait for health. Use `up -d --wait --build` after changing a Dockerfile or its inputs. [Runnable example](examples/compose-build/compose.yaml) · [Project options](docs/COMPOSE.md) |
+| `dockair compose stop [SERVICE…]` | Stop selected services while retaining their containers, files and volumes. Resume them with `up -d`. [Stop and resume](docs/COMPOSE.md#stop-and-resume-services) |
+| `dockair compose restart [--no-deps] [SERVICE…]` | Restart existing containers and the consumers that declare `depends_on.restart: true`. Use `--no-deps` for the named services alone. [Dependency restarts](docs/COMPOSE.md#restart-a-dependency-and-its-consumers) |
+| `dockair compose build` | Build the project's local Dockerfiles without starting services. |
+| `dockair compose watch [SERVICE...]` | Start the project and apply its `develop.watch` rules as you edit. Use `--no-up` to attach to running services. Ctrl-C leaves them running. [Watch example](examples/compose-watch/README.md) |
+| `dockair watch --source DIRECTORY CONTAINER` | Mirror host edits into the opt-in guest. [Vite, Next.js and Nodemon examples](examples/vite-hmr/README.md) |
+| `dockair user-socket` / `system-socket` | Install or remove a conventional Docker socket alias |
 | `dockair build [native flags] .` | Use all build features supported by the native CLI |
-| `dockair buildkit [--socket PATH]` | Foreground Buildx remote proxy to Apple's running builder |
+| `dockair buildkit [--worker NAME] [--socket PATH]` | Foreground Buildx remote proxy to a running Apple worker. [Named Rosetta worker for amd64 build steps](docs/BUILDKIT.md#run-an-amd64-dockerfile-step-on-apple-silicon) |
 | `dockair sandbox [flags] script.py` | Execute Python in a disposable VM with networking disabled |
 
 Use `--data-dir`, `--socket` and `--container-bin` with gateway commands. The environment equivalents are `DOCKAIR_HOME`, `DOCKAIR_SOCKET` and `DOCKAIR_CONTAINER`. Defaults are `~/.dockair`, `~/.dockair/docker.sock` and `container` from `PATH`. A custom socket needs a private parent directory and a path under 103 bytes on macOS. `dockair build` takes native build flags; select its runtime with `DOCKAIR_CONTAINER`.
@@ -92,7 +125,7 @@ docker run -it --name dockair-shell --network none alpine:3.22 sh
 
 The shell supports terminal resizing and Ctrl-C. Press Ctrl-P followed by Ctrl-Q to detach while keeping it running, then use `docker attach dockair-shell` to reconnect. Type `exit` to stop it and `docker rm dockair-shell` to remove it. `docker exec -it CONTAINER sh` opens a terminal in an existing running container. Use `--rm` to request removal after exit.
 
-Foreground runs return the guest's exit status. Container output uses Apple's persistent log stream, which combines stdout and stderr; non-TTY exec preserves their separation. On Docker CLI 29.8.0, detaching from `docker attach` returns client status 1 even though the container continues running.
+Foreground runs return the guest's exit status. For non-TTY containers started through DockAir, `docker logs` and `docker attach` preserve stdout and stderr, including output recorded while the gateway was offline. TTYs use a single terminal stream. Older runs and workloads started directly by Apple Container expose Apple's combined log under stdout. On Docker CLI 29.8.0, detaching from `docker attach` returns client status 1 and the container continues running.
 
 `docker exec -d CONTAINER COMMAND...` starts a command without keeping a client attached. DockAir acknowledges native startup, drains/discards exec output and retains its exit status for exec inspection. Startup failures are HTTP errors. Detached stdin (`-di`) is not supported; detached TTY without stdin is supported. These exec tasks are canceled when their container is removed or the gateway stops—they are not persistent background services.
 
@@ -331,7 +364,7 @@ docker compose -p dockair-dns -f examples/compose-dns/compose.yaml exec -T reade
 docker compose -p dockair-dns -f examples/compose-dns/compose.yaml down
 ```
 
-DockAir-created networks resolve container names, short IDs and aliases, including shared aliases. Each network used as a workload's primary DNS network starts one additional 256 MiB, one-vCPU CoreDNS helper VM; removing the network removes its helper. A started container's name resolves once its start returns; other changes converge within a few seconds. Helpers survive gateway shutdown with their last published records and recover after restart. See [service DNS behavior and limits](docs/SERVICE_DNS.md) and the exact [Compose verification matrix](docs/COMPOSE.md).
+DockAir-created networks resolve container names, short IDs and aliases, including shared aliases. Each managed network used by a workload starts a 256 MiB, one-vCPU CoreDNS helper VM, including secondary attachments. Removing the network removes its helper. A started container's name resolves once its start returns; other changes converge within a few seconds. Helpers survive gateway shutdown with their last published records and recover after restart. See [service DNS behavior and limits](docs/SERVICE_DNS.md) and the exact [Compose verification matrix](docs/COMPOSE.md).
 
 For a complete build-and-edit workflow, the [Compose development example](examples/compose-development/README.md) builds a Python HTTP app, mounts its source from the host and connects to PostgreSQL by service name. Its verifier checks host edits, app recreation and database persistence across `down`/`up` with a Linux ext4 volume.
 
@@ -347,7 +380,7 @@ docker compose -p dockair-multi -f examples/compose-multinet/compose.yaml exec -
 docker compose -p dockair-multi -f examples/compose-multinet/compose.yaml down --timeout 1
 ```
 
-Up to four DockAir-created networks can be selected at creation. Each endpoint keeps its own aliases. Apple Container 1.7.1 has no public attachment-update API, so `docker network connect` and `disconnect` return `501`; recreate the container to change its networks.
+A container can use up to four interfaces across the built-in bridge and DockAir-created networks. Use `docker network connect --alias api NETWORK CONTAINER` between `docker create` and the first `docker start`. A peer on that network can then reach the service as `api`. After the first start, recreate the container to change its networks.
 
 ## Shared volumes
 
@@ -402,7 +435,29 @@ DOCKER_BUILDKIT=1 docker build -t my-app:dev .
 docker image inspect my-app:dev
 ```
 
-Native checks cover single-platform tagged builds, context/secret transfer, `--load`, local output, `--iidfile` and tagged local-only base images. A stopped builder is started on demand, as `container build` does; a missing one is created with Apple's defaults. The Docker driver serves native-local `FROM` images through a read-only image session rather than synchronizing stores. Digest-qualified local references are also handled when the requested digest exactly matches the stored root descriptor; this added path has policy/HTTP/2 fixture coverage, not a fresh native Buildx run. See [BuildKit support and limits](docs/BUILDKIT.md).
+On Apple Silicon with Rosetta available, the same Docker driver can write a two-platform OCI archive or load an index into Apple's image store. These commands use a project with a Dockerfile that supports both platforms.
+
+```sh
+docker buildx build --builder default --platform linux/arm64,linux/amd64 --output type=oci,dest=./app.oci.tar .
+docker buildx build --builder default --platform linux/arm64,linux/amd64 --load -t my-app:dev .
+docker run --rm --platform linux/amd64 my-app:dev
+```
+
+To publish in one command, sign in to the registry with the Docker CLI and
+use its repository name as the tag. Buildx forwards the credential helper
+through its build session. Replace the example registry and repository with
+one you can push to.
+
+```sh
+docker login registry.example.com
+docker buildx build --builder default --platform linux/arm64,linux/amd64 --push -t registry.example.com/team/my-app:dev .
+```
+
+DockAir Compose also supports `build.platforms: [linux/arm64, linux/amd64]`.
+Two services can select different architectures from one locally built tag.
+[Compose example](docs/COMPOSE.md#build-one-tag-for-arm64-and-amd64)
+
+The native check ran both architectures after a default tagged build and after explicit `--load`. It checked the archive's executables, the default build's per-platform provenance, and the index digest in `--iidfile`. Single-platform builds also cover context and secret transfer, local output and tagged or exact-digest local bases. DockAir starts a stopped builder on demand. One solve can load a tagged image while also writing a tar or local directory. The remote driver can export a local cache for a fresh worker to reuse. [BuildKit support and limits](docs/BUILDKIT.md)
 
 The separate remote-driver endpoint remains available:
 
@@ -434,7 +489,9 @@ DOCKER_BUILDKIT=0 docker build -t my-app:dev .
 
 Sandbox timeout includes image preparation. Cancellation kills the guest process and cleanup explicitly deletes its VM; an outstanding native image-preparation request can delay completion until Apple’s service returns. Pre-pull the image with `container image pull python:3.12-alpine` for repeat runs. DockAir explicitly removes the named sandbox after completion, timeout or interruption using a separate cleanup task. No GPU or host AI endpoint is exposed by this profile.
 
-For private registries, use `container registry login`. Forwarding Docker's saved credentials is not implemented; use an empty `DOCKER_CONFIG` for this client if it automatically supplies registry credentials.
+For private registries, use `docker login --username USER REGISTRY` with a password or access token. Docker stores the credential in its configured helper and supplies it to DockAir for HTTPS pull and push. Docker CLI 29.10 also sends this credential format after Hub device login. DockAir checks the registry address for each transfer. When Docker supplies no credential, Apple Container uses its existing native registry login.
+
+If your credential helper returns an Engine `IdentityToken` or your client supplies a pre-issued `RegistryToken`, start the gateway with `DOCKAIR_ORAS` set to the absolute path of a trusted ORAS 1.4.0 executable. This optional setting applies when the gateway process starts. The stock Apple runtime handles the local image and container lifecycle in either configuration. [Registry authentication and issuer limits](docs/COMPATIBILITY.md#deliberate-limits)
 
 Containers created with `--rm` are removed after exit and native VM teardown, along with unused anonymous volumes. Named volumes remain. Removal runs on the gateway's reconciliation loop; if the gateway is offline, it resumes when the same data directory is reopened. Restart policies cannot be combined with `--rm`.
 
@@ -442,7 +499,7 @@ Containers created with `--rm` are removed after exit and native VM teardown, al
 
 The [.NET 4.17.0 slice](docs/TESTCONTAINERS.md#testcontainers-for-net) verifies generic lifecycle, file copying, exec, network aliases, one-shot exit, PostgreSQL/Redis modules and default privileged Ryuk 0.14.0 cleanup. It requires .NET 10 and uses untimestamped log reads; arbitrary log time filtering and all-module compatibility are not implied. The same matrix documents the verified Go, Java and Python slices.
 
-Node.js Testcontainers **12.1.0** has native coverage for a `GenericContainer` HTTP service with explicit and automatic TCP/UDP host ports, concurrent services, environment/resource settings, exec streams/exit codes, file injection before startup, running-container copies and explicit stop/removal. Ryuk **0.14.0** also has native coverage for cleanup after client exit or SIGKILL. Select DockAir with `dockair env`, set `TESTCONTAINERS_HOST_OVERRIDE=127.0.0.1`, and leave `TESTCONTAINERS_RYUK_DISABLED` and `TESTCONTAINERS_RYUK_PRIVILEGED` unset. Use `.withExposedPorts(8080)` for an automatically assigned host port. The gateway must remain available while Ryuk cleans up.
+Node.js Testcontainers **12.1.0** has native coverage for a `GenericContainer` HTTP service with explicit and automatic TCP/UDP host ports, concurrent services, environment/resource settings, exec streams/exit codes, file injection before startup, running-container copies and explicit stop/removal. Ryuk **0.14.0** also has native coverage for cleanup after client exit or SIGKILL. Select DockAir with `dockair env` and leave `TESTCONTAINERS_RYUK_DISABLED` and `TESTCONTAINERS_RYUK_PRIVILEGED` unset. The native HTTP and Ryuk cleanup test passes with automatic host selection. The IPv4 UDP examples explicitly set `TESTCONTAINERS_HOST_OVERRIDE=127.0.0.1`. Use `.withExposedPorts(8080)` for an automatically assigned host port. The gateway must remain available while Ryuk cleans up.
 
 PostgreSQL and Redis modules **12.1.0** use their default data paths on new anonymous ext4 volumes. Dev Containers CLI **0.89.0** covers image-based startup and Dockerfile builds, local and public registry Features, two official templates, digest locking, workspace sharing, lifecycle commands, environment, exec and restart. Selected registry builds pass, and a fresh Ubuntu base with 155.71 MB and 74.30 MB layers completed through the Docker driver. The UID harness now verifies both published and local image bases, including the CLI-generated UID image, home ownership and non-root workspace writes. CLI 0.89.0 disables automatic UID rewriting on macOS; its Linux-host branch is exercised only with a disposable test preloader. VS Code **1.140.0** with Dev Containers **0.469.0** has terminal, repeated editor-save, window-reload and guest-loopback HTTP forwarding coverage. An ordinary-launch 2 GiB replay passes all five editor-ready stages and a ten-minute soak with six fresh saves and two further gateway restarts on the unchanged VM. Earlier intermittent and 512 MiB pending-save failures remain documented; these bounded passes do not establish all-day IDE reliability. See the [Testcontainers matrix and database settings](docs/TESTCONTAINERS.md) and [Dev Containers setup and limits](docs/DEVCONTAINERS.md).
 
@@ -487,7 +544,7 @@ Default tests use a fixture runtime and exercise the real Docker CLI when instal
 
 1. Complete common container/exec workflows and harden startup, cancellation, shutdown and resource-ownership behavior, with explicit errors for unsupported options.
 2. Broader Buildx image-store integration and legacy builder-v2 REST clients beyond the verified tagged local-base workflow.
-3. Network connect/disconnect when Apple exposes a supported attachment-update API.
+3. Live network attachment changes when Apple exposes a supported update API.
 4. Once those core workflows are mature, revisit all-day and repeated-client low-memory IDE recovery on a dedicated Apple Silicon test host. Retain the failed accumulated-state replay as unresolved; do not treat fresh-guest passes as a substitute.
 5. Optional host inference integration, filesystem notifications and measured VM resource management.
 

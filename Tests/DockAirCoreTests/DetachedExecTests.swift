@@ -330,15 +330,13 @@ func detachedExecRejectsOpenStdinWithoutConsumingSession(tty: Bool) async throws
     }
 }
 
-@Test func detachedExecSupportsTTYAndResizeWithoutStdin() async throws {
+@Test(arguments: [false, true]) func detachedExecSupportsTTYAndResizeWithoutStdin(startTTY: Bool) async throws {
     try await withDetachedExecFixture { fixture in
         let process = ControlledProcess()
         await fixture.runtime.useExecProcess(process)
         await fixture.runtime.probe(code: 0, delay: .seconds(2))
         let id = try await fixture.createExec(tty: true)
-        #expect(await fixture.gateway.handle(try fixture.startRequest(id)).status == 400)
-        #expect(await fixture.runtime.executionCount == 0)
-        let response = await fixture.gateway.handle(try fixture.startRequest(id, tty: true, size: [32, 100]))
+        let response = await fixture.gateway.handle(try fixture.startRequest(id, tty: startTTY, size: [32, 100]))
         #expect(response.status == 200 && response.upgrade == nil && response.stream == nil)
         let state = try await fixture.inspect(id)
         #expect(state["Running"].bool && state["ProcessConfig"]["tty"].bool)
@@ -347,7 +345,7 @@ func detachedExecRejectsOpenStdinWithoutConsumingSession(tty: Bool) async throws
         #expect(
             await fixture.gateway.handle(try Request(method: "POST", uri: "/exec/\(id)/resize?h=40&w=120")).status
                 == 200)
-        #expect(await process.sizes == [[32, 100], [40, 120]])
+        #expect(await process.sizes == [startTTY ? [32, 100] : [20, 60], [40, 120]])
     }
 }
 

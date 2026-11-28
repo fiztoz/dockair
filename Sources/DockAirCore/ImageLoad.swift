@@ -20,12 +20,13 @@ extension Gateway {
                 if !quiet { try await output.json(["stream": "Loading image archive with Apple Container\n"]) }
                 if let legacy {
                     // One bounded deadline for the whole sequence of native loads and tags.
-                    let references = try await withTimeout(.seconds(300)) {
-                        try await legacy.load(workspace: workspace, runtime: runtime)
+                    let loaded = try await withTimeout(.seconds(300)) {
+                        try await loadOneImagePerCall(legacy.loads, workspace: workspace, runtime: runtime)
                     }
-                    guard !references.isEmpty else { throw APIError(502, "native image loader returned no images") }
+                    guard !loaded.isEmpty else { throw APIError(502, "native image loader returned no images") }
+                    try await self.recordImageUpdates(Array(loaded.joined()))
                     // Reported only once every image is in the store.
-                    for reference in references { await self.emit("image", "load", reference) }
+                    for group in loaded { await self.emit("image", "load", group[0].reference) }
                     // Moby's `Load` names each tag, and lists IDs only when the last image has none.
                     for tag in legacy.images.flatMap(\.tags) {
                         try await output.json(["stream": .string("Loaded image: \(tag)\n")])
@@ -41,17 +42,21 @@ extension Gateway {
                     let loaded = try await withTimeout(.seconds(300)) {
                         try await loadOneImagePerCall(split, workspace: workspace, runtime: runtime)
                     }
+                    try await self.recordImageUpdates(Array(loaded.joined()))
                     // The names one native load of the whole index would have reported.
-                    for reference in loaded.joined() {
+                    for reference in loaded.joined().map(\.reference) {
                         await self.emit("image", "load", reference)
                         try await output.json(["stream": .string("Loaded image: \(reference)\n")])
                     }
                     return
                 }
                 guard let archive else { throw APIError(500, "image archive was not staged") }
-                let references = try await withTimeout(.seconds(300)) { try await runtime.loadImages(from: archive) }
-                guard !references.isEmpty else { throw APIError(502, "native image loader returned no images") }
-                for reference in references {
+                let loaded = try await withTimeout(.seconds(300)) {
+                    try await runtime.loadImageDescriptions(from: archive)
+                }
+                guard !loaded.isEmpty else { throw APIError(502, "native image loader returned no images") }
+                try await self.recordImageUpdates(loaded)
+                for reference in loaded.map(\.reference) {
                     await self.emit("image", "load", reference)
                     try await output.json(["stream": .string("Loaded image: \(reference)\n")])
                 }
@@ -82,7 +87,7 @@ struct PreparedImageLoad: Sendable {
 /// manifest (BuildKit v0.34.1 `exporter/oci/export.go` line 214, containerd
 /// v2.4.1 `core/images/archive/exporter.go` lines 115-128), so a build with
 /// several tags is split like a Docker 25 save.
-func loadImageExport(_ body: Data, parent: String, runtime: any ContainerRuntime) async throws -> [String] {
+func loadImageExport(_ body: Data, parent: String, runtime: any ContainerRuntime) async throws -> [LoadedImage] {
     let prepared = try await prepareImageLoad(body, parent: parent, normalize: nil)
     defer { withExtendedLifetime(prepared.workspace) {} }
     let references = try await withTimeout(.seconds(300)) {
@@ -91,7 +96,7 @@ func loadImageExport(_ body: Data, parent: String, runtime: any ContainerRuntime
                 .flatMap { $0 }
         }
         guard let archive = prepared.archive else { throw APIError(500, "image archive was not staged") }
-        return try await runtime.loadImages(from: archive)
+        return try await runtime.loadImageDescriptions(from: archive)
     }
     guard !references.isEmpty else { throw APIError(502, "native image loader returned no images") }
     return references
@@ -182,7 +187,7 @@ func validateImageLayout(_ directory: String) throws {
 /// together usually share a stored base layer, so one native load of such an
 /// index fails (see `NativeImageLoad`). Each distinct manifest keeps its first
 /// descriptor unchanged in a layout of its own, with hard links to the blobs it
-/// reaches; the names of its other descriptors are applied by tag.
+/// reaches. Additional names are installed against the native import receipt.
 func splitImageLayout(_ contents: String, workspace: ArchiveWorkspace) throws -> [NativeImageLoad]? {
     let index = try JSON.decode(Data(contentsOf: URL(fileURLWithPath: contents + "/index.json")))
     let descriptors = index["manifests"].array

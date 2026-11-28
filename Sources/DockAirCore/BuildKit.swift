@@ -25,7 +25,14 @@ public final class BuildKitServer: Sendable {
     /// Requires an already-running native builder (`container builder start`).
     /// This does not create, reconfigure or stop Apple's shared builder.
     public static func start(runtime: any ContainerRuntime, socket: String) async throws -> BuildKitServer {
-        try await checkBuildKit(runtime)
+        try await start(runtime: runtime, socket: socket, worker: "buildkit")
+    }
+
+    /// Exposes buildkitd in the selected running native container. The caller owns the worker's lifecycle.
+    public static func start(runtime: any ContainerRuntime, socket: String, worker: String) async throws
+        -> BuildKitServer
+    {
+        try await checkBuildKit(runtime, worker: worker)
         try prepareSocket(socket)
         let group = MultiThreadedEventLoopGroup(numberOfThreads: 2)
         let connections = HTTPConnections(maxConnections: 32)
@@ -40,7 +47,8 @@ public final class BuildKitServer: Sendable {
                         return channel.eventLoop.makeFailedFuture(ChannelError.ioOnClosedChannel)
                     }
                     let connection = DuplexConnection(channel: channel)
-                    let handler = BuildKitHandler(connection: connection, runtime: runtime, connections: connections)
+                    let handler = BuildKitHandler(
+                        connection: connection, runtime: runtime, worker: worker, connections: connections)
                     do {
                         try channel.pipeline.syncOperations.addHandler(handler)
                         return channel.eventLoop.makeSucceededFuture(())
@@ -89,17 +97,20 @@ func buildKitRequest(_ arguments: [String], interactive: Bool = false) -> JSON {
     ]
 }
 
-func checkBuildKit(_ runtime: any ContainerRuntime) async throws {
+func checkBuildKit(_ runtime: any ContainerRuntime, worker: String = "buildkit") async throws {
+    guard !worker.isEmpty else { throw invalid("BuildKit worker name is empty") }
+    let remedy = worker == "buildkit" ? "Run 'container builder start'" : "Start the selected worker and its buildkitd"
+    let description = worker == "buildkit" ? "native BuildKit builder" : "native BuildKit worker '\(worker)'"
     let snapshot: JSON
-    do { snapshot = try await runtime.container("buildkit") } catch {
-        throw APIError(503, "native BuildKit builder is unavailable; run 'container builder start': \(error)")
+    do { snapshot = try await runtime.container(worker) } catch {
+        throw APIError(503, "\(description) is unavailable. \(remedy): \(error)")
     }
     guard snapshot["status"]["state"].string == "running" else {
-        throw APIError(503, "native BuildKit builder is not running; run 'container builder start'")
+        throw APIError(503, "\(description) is not running. \(remedy)")
     }
     let code = try await withTimeout(.seconds(30)) {
         try await runtime.execute(
-            "buildkit", request: buildKitRequest(["debug", "info"]), stdin: nil,
+            worker, request: buildKitRequest(["debug", "info"]), stdin: nil,
             started: { _ in }, output: { _, _ in })
     }
     guard code == 0 else {
@@ -117,7 +128,7 @@ actor BuildKitStarter {
     private(set) var lastFailure: String?
 
     func ensure(
-        _ runtime: any ContainerRuntime, readiness: Duration = .seconds(60),
+        _ runtime: any ContainerRuntime, protectDefaultBridge: Bool = false, readiness: Duration = .seconds(60),
         create: @escaping @Sendable () async throws -> Void
     ) async throws {
         if (try? await checkBuildKit(runtime)) != nil {
@@ -125,7 +136,10 @@ actor BuildKitStarter {
             return
         }
         if let starting { return try await starting.value }
-        let task = Task { try await startBuildKit(runtime, readiness: readiness, create: create) }
+        let task = Task {
+            try await startBuildKit(
+                runtime, protectDefaultBridge: protectDefaultBridge, readiness: readiness, create: create)
+        }
         starting = task
         defer { starting = nil }
         do {
@@ -157,18 +171,28 @@ extension Gateway {
 /// recreates it, cache included, when its resources, DNS or environment differ
 /// from the defaults, so that command only runs when no builder exists.
 func startBuildKit(
-    _ runtime: any ContainerRuntime, readiness: Duration, create: @Sendable () async throws -> Void
+    _ runtime: any ContainerRuntime, protectDefaultBridge: Bool, readiness: Duration,
+    create: @Sendable () async throws -> Void
 ) async throws {
     var snapshot: JSON?
     do { snapshot = try await runtime.container("buildkit") } catch {
         guard runtimeError(error).status == 404 else { throw error }
     }
     switch snapshot?["status"]["state"].string {
-    case nil: try await create()
+    case nil:
+        // Apple's builder create command always attaches the new VM to its built-in bridge.
+        if protectDefaultBridge { try await checkDefaultBridgeAvailability(runtime.containers()) }
+        try await create()
     case "stopped":
         // Its SSH forwarding needs the agent socket of whoever runs `container builder start`.
         guard snapshot?["configuration"]["ssh"].bool != true else {
             throw APIError(503, "native BuildKit builder forwards an SSH agent; run 'container builder start'")
+        }
+        let networks = snapshot?["configuration"]["networks"] ?? .null
+        if protectDefaultBridge,
+            networks == .null || networks.array.contains(where: { $0["network"].string == "default" })
+        {
+            try await checkDefaultBridgeAvailability(runtime.containers())
         }
         _ = try await runtime.start("buildkit", stdin: nil)
     case "running": break
@@ -185,14 +209,16 @@ func startBuildKit(
     }
 }
 
-func bridgeBuildKit(_ runtime: any ContainerRuntime, connection: DuplexConnection) async throws {
+func bridgeBuildKit(_ runtime: any ContainerRuntime, connection: DuplexConnection, worker: String = "buildkit")
+    async throws
+{
     let console = try ConsoleSession(openStdin: true)
     let stdin = await console.stdin
     do {
         try await connection.bridge(console: console, detachKeys: [], closeStdin: true, closeOnDisconnect: true) {
             output in
             let code = try await runtime.execute(
-                "buildkit", request: buildKitRequest(["dial-stdio"], interactive: true), stdin: stdin,
+                worker, request: buildKitRequest(["dial-stdio"], interactive: true), stdin: stdin,
                 started: { await console.connected($0) },
                 output: { stream, data in
                     // Only stdout is the BuildKit protocol. Never mix diagnostics
@@ -213,11 +239,13 @@ private final class BuildKitHandler: ChannelInboundHandler, @unchecked Sendable 
     typealias InboundIn = ByteBuffer
     let connection: DuplexConnection
     let runtime: any ContainerRuntime
+    let worker: String
     let connections: HTTPConnections
     var task: Task<Void, Never>?
-    init(connection: DuplexConnection, runtime: any ContainerRuntime, connections: HTTPConnections) {
+    init(connection: DuplexConnection, runtime: any ContainerRuntime, worker: String, connections: HTTPConnections) {
         self.connection = connection
         self.runtime = runtime
+        self.worker = worker
         self.connections = connections
     }
     func channelActive(context: ChannelHandlerContext) {
@@ -226,10 +254,11 @@ private final class BuildKitHandler: ChannelInboundHandler, @unchecked Sendable 
         let channel = context.channel
         let connection = connection
         let runtime = runtime
+        let worker = worker
         task = connections.startRequest {
             do {
                 try Task.checkCancellation()
-                try await bridgeBuildKit(runtime, connection: connection)
+                try await bridgeBuildKit(runtime, connection: connection, worker: worker)
             } catch {
                 if !Task.isCancelled {
                     FileHandle.standardError.write(Data("DockAir BuildKit connection: \(error)\n".utf8))

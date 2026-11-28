@@ -78,6 +78,7 @@ try {
   await new Promise(resolve => setTimeout(resolve, 8000));
   assert.equal(settled, false, "inspection must wait through the deliberate eight-second outage");
   assert.equal(execSettled, false, "exec must wait without launching during the outage");
+  result.gatewayStartRequestedAt = new Date().toISOString();
   await gateway("start");
   stopped = false;
   result.gatewayReadyAt = new Date().toISOString();

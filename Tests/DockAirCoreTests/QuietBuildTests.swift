@@ -19,6 +19,31 @@ private func fakeContainer(_ directory: String, code: Int32) throws -> String {
     return path
 }
 
+@Test func classicBuildDefersDefaultBridgeStartupWhilePeerNetworkIsActive() async throws {
+    let directory = try temporaryDirectory()
+    defer { try? FileManager.default.removeItem(atPath: directory) }
+    let runtime = FixtureRuntime()
+    await runtime.replaceSnapshot("peer", with: ["status": ["state": "running", "networks": [["network": "app"]]]])
+    let gateway = Gateway(
+        store: try Store(directory: directory + "/state"), runtime: runtime,
+        containerBinary: try fakeContainer(directory, code: 0), anchorDefaultNetwork: true)
+    let archive = directory + "/context.tar"
+    try rootfsTar([rootfsTarEntry("Dockerfile", content: Data("FROM scratch\n".utf8))]).write(
+        to: URL(fileURLWithPath: archive))
+    let server = try await GatewayServer.start(gateway: gateway, socket: directory + "/docker.sock")
+    do {
+        let result = try await ProcessRunner(binary: "/usr/bin/curl").checked(
+            ["--silent", "--unix-socket", server.socket, "--data-binary", "@" + archive, "http://localhost/build"],
+            timeout: .seconds(10))
+        #expect(String(decoding: result, as: UTF8.self).contains("deferred"))
+        #expect(!FileManager.default.fileExists(atPath: directory + "/arguments"))
+        await server.stop()
+    } catch {
+        await server.stop()
+        throw error
+    }
+}
+
 @Test(arguments: [Int32(0), 3])
 func quietClassicBuildsNeverPassQuietToApple(code: Int32) async throws {
     let directory = try temporaryDirectory()

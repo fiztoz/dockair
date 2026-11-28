@@ -1,0 +1,28 @@
+services:
+  db:
+    image: postgres:17.6-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: developer
+      POSTGRES_DB: workspace
+      POSTGRES_INITDB_ARGS: --auth-host=scram-sha-256
+      POSTGRES_PASSWORD: ${POD_DB_PASSWORD:?Set POD_DB_PASSWORD for this project}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+  app:
+    image: python:3.12-alpine
+    network_mode: service:db
+    working_dir: /workspace
+    command: ["/bin/sh", "-c", "echo editor-ready && exec sleep infinity"]
+    environment:
+      PGHOST: 127.0.0.1
+      PGUSER: developer
+      PGDATABASE: workspace
+      PGPASSWORD: ${POD_DB_PASSWORD}
+      PYTHONPATH: /opt/pgclient
+      PYTHONDONTWRITEBYTECODE: "1"
+    volumes:
+      - .:/workspace
+      - ../compose-stack/bootstrap:/opt/pgclient:ro
+volumes:
+  pgdata:

@@ -1,9 +1,21 @@
 import Foundation
 
+/// The pod supervisor exposes only the optional debugger capability and the SDK's
+/// explicit unconfined seccomp mode. Stock containers use their own option parser.
+func validateEnginePodSecurity(_ host: JSON) throws {
+    for cap in host["CapAdd"].strings where !["SYS_PTRACE", "CAP_SYS_PTRACE"].contains(cap.uppercased()) {
+        throw unsupported("capability \(cap) in an Engine-managed pod")
+    }
+    for option in host["SecurityOpt"].strings where !["seccomp=unconfined", "seccomp:unconfined"].contains(option) {
+        throw unsupported("security option \(option) in an Engine-managed pod")
+    }
+    if !host["CapDrop"].strings.isEmpty { throw unsupported("dropping capabilities in an Engine-managed pod") }
+}
+
 /// Moby's `parseSecurityOpt` (daemon/daemon_unix.go) for `no-new-privileges`: bare, or with
 /// `=` or `:` and a boolean. Returns whether it is enabled. Apple Container 1.7.1 cannot set
 /// `NoNewPrivs` (its process configuration has no such field), so an enabled option is
-/// accepted with a create warning. Seccomp, AppArmor and label options remain unsupported.
+/// accepted with a create warning. The stock guest does not use SELinux process labels.
 func noNewPrivileges(_ host: JSON) throws -> Bool {
     var enabled = false
     for option in host["SecurityOpt"].strings {
@@ -13,6 +25,7 @@ func noNewPrivileges(_ host: JSON) throws -> Bool {
         }
         let separator: Character = option.contains("=") ? "=" : ":"
         let parts = option.split(separator: separator, maxSplits: 1, omittingEmptySubsequences: false)
+        if parts == ["label", "disable"] { continue }
         guard parts.count == 2, parts[0] == "no-new-privileges" else { throw unsupported("security option \(option)") }
         // Go's `strconv.ParseBool`.
         switch parts[1] {

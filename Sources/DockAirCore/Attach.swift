@@ -21,10 +21,8 @@ extension Gateway {
         let stream = request.flag("stream")
         let includeLogs = request.flag("logs")
         let wantsInput = stream && request.flag("stdin") && record.config["OpenStdin"].bool
-        let wantsOutput = request.flag("stdout") || request.flag("stderr")
-        if !tty, !request.flag("stdout"), request.flag("stderr") {
-            throw unsupported("stderr-only attachment; Apple Container logs combine stdout and stderr")
-        }
+        let wantsStdout = request.flag("stdout")
+        let wantsStderr = request.flag("stderr")
         let keys = try parseDetachKeys(request.value("detachKeys"))
         let running = containerState(native) == "running"
         let console: ConsoleSession?
@@ -37,19 +35,32 @@ extension Gateway {
             throw unsupported("stdin is unavailable for this run; restart the container through DockAir")
         }
         // Establish the cursor before acknowledging attach so no post-handshake output is lost.
-        let existingLog = running || !stream ? try await runtime.logs(record.runtimeName) : nil
-        if let existingLog, !includeLogs { _ = try existingLog.seekToEnd() }
+        let newCapture = !running && stream && !tty && logCollector != nil
+        let existingLog: ContainerLogReader?
+        if newCapture {
+            // New journals are created at bootstrap. An existing one contains earlier starts.
+            do { existingLog = try ContainerLogReader.journal(directory: store.directory, id: record.id) } catch let
+                error as POSIXError where error.code == .ENOENT
+            { existingLog = nil }
+        } else {
+            existingLog = running || !stream ? try await logReader(record, native: native) : nil
+        }
+        let separated = newCapture || existingLog?.separated == true
+        if !tty, !separated, !wantsStdout, wantsStderr {
+            throw unsupported("stderr-only attachment on a combined native log")
+        }
+        if let existingLog, !includeLogs { try existingLog.seek(lines: 0) }
         let runtime = runtime
         let store = store
         var response = Response(upgrade: { connection in
-            defer { try? existingLog?.close() }
+            defer { try? existingLog?.handle.close() }
             try await connection.bridge(
                 console: wantsInput ? console : nil, detachKeys: tty && wantsInput ? keys : [],
                 closeStdin: wantsInput && record.config["StdinOnce"].bool && !tty,
                 closeOnDisconnect: wantsInput && record.config["StdinOnce"].bool && !tty
             ) { output in
                 if !stream && !includeLogs { return }
-                if let console, existingLog == nil {
+                if let console, !running {
                     while !(await console.started) {
                         try Task.checkCancellation()
                         if let failure = await console.failure { throw APIError(500, failure) }
@@ -59,38 +70,36 @@ extension Gateway {
                         try await Task.sleep(for: .milliseconds(10))
                     }
                 }
-                let log: FileHandle
-                if let existingLog { log = existingLog } else { log = try await runtime.logs(record.runtimeName) }
-                defer { if existingLog == nil { try? log.close() } }
-                while true {
-                    try Task.checkCancellation()
-                    let data = try await readChunk(log)
-                    if !data.isEmpty {
-                        if wantsOutput {
-                            if tty { try await output.write(data) } else { try await output.frame(1, data) }
-                        }
-                        continue
-                    }
-                    if !stream { return }
-                    let stopped: Bool
+                let reader: ContainerLogReader
+                if let existingLog {
+                    reader = existingLog
+                } else if newCapture {
+                    reader = try ContainerLogReader.journal(directory: store.directory, id: record.id)
+                } else {
+                    reader = ContainerLogReader(handle: try await runtime.logs(record.runtimeName), separated: false)
+                }
+                defer { if existingLog == nil { try? reader.handle.close() } }
+                try await reader.copy(
+                    to: output, stdout: wantsStdout || (tty && wantsStderr), stderr: wantsStderr, tty: tty
+                ) {
+                    guard stream else { return false }
                     if let console {
                         if let failure = await console.failure { throw APIError(500, failure) }
-                        stopped = await console.finished
+                        if !(await console.finished) { return true }
                     } else {
-                        stopped = try await containerState(runtime.container(record.runtimeName)) != "running"
-                    }
-                    if stopped {
-                        let remaining = try await readChunk(log)
-                        if wantsOutput, !remaining.isEmpty {
-                            if tty { try await output.write(remaining) } else { try await output.frame(1, remaining) }
+                        do {
+                            if try await containerState(runtime.container(record.runtimeName)) == "running" {
+                                return true
+                            }
+                        } catch {
+                            guard runtimeError(error).status == 404 else { throw error }
                         }
-                        return
                     }
-                    try await Task.sleep(for: .milliseconds(10))
+                    return try reader.writerActive()
                 }
             }
         })
-        response.headers["X-DockAir-Log-Streams"] = "combined"
+        response.headers["X-DockAir-Log-Streams"] = separated ? "separate" : "combined"
         return response
     }
 

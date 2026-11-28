@@ -36,7 +36,7 @@ private func portConfig(_ bindings: JSON, publishAll: Bool = false) -> JSON {
     #expect(try requestedPortBindings(["ExposedPorts": ["80/tcp": [:]]]).isEmpty)
 }
 
-@Test func automaticPortsSkipBusyAndReservedPortsAndReleaseProbes() throws {
+@Test func automaticPortsSkipBusyAndReservedPortsAndReleaseProbes() async throws {
     for proto in ["tcp", "udp"] {
         let busy = try availablePort()
         let occupied = PortReservations()
@@ -52,7 +52,9 @@ private func portConfig(_ bindings: JSON, publishAll: Bool = false) -> JSON {
         let competitor = PortReservations()
         #expect(try !competitor.bindPort(free, ip: "0.0.0.0", proto: proto))
         probes.release()
-        #expect(try competitor.bindPort(free, ip: "0.0.0.0", proto: proto))
+        // Parallel ProcessRunner tests can briefly inherit a socket between
+        // fork and exec; CLOEXEC releases that copy when exec completes.
+        try await eventually { try competitor.bindPort(free, ip: "0.0.0.0", proto: proto) }
         competitor.release()
     }
 }

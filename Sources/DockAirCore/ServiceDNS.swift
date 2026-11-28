@@ -2,7 +2,7 @@ import Darwin
 import Foundation
 
 let serviceDNSImage = "coredns/coredns:1.14.7"
-private let serviceDNSReadyName = "dockair-dns-ready.invalid"
+let serviceDNSReadyName = "dockair-dns-ready.invalid"
 
 extension ContainerRuntime {
     public func checkDNSResolver(_ address: String) async throws -> Bool { try await serviceDNSReady(address) }
@@ -12,28 +12,54 @@ extension Gateway {
     /// Called under the mutation gate before native creation or bootstrap.
     func prepareServiceDNS(_ record: ContainerRecord, network: JSON) async throws -> String {
         let id = network["ID"].string
-        if !network["ServiceDNS"].bool {
-            try store.update { $0.networks[id]?["ServiceDNS"] = true }
+        if containerNetworkNames(record).contains("default") { try await prepareMixedDefaultBridge() }
+        let nativeNetworks = try await runtime.networks()
+        let verified = ownedDiscoveryNetworks(store.snapshot(), nativeNetworks)
+        let resolver = serviceDNSResolverNetwork(record, primary: network, verified: verified)
+        let address = try await ensureServiceDNS(resolver, nativeNetworks: nativeNetworks).address
+        // A secondary-only bridge can disappear as soon as this workload exits.
+        // Keep all managed networks attached. The original bind path stays stable across starts and upgrades.
+        if containerNetworkNames(record).count > 1 {
+            try await ensureManagedNetworkAnchors(record, excluding: resolver["ID"].string)
         }
-        let address = try await ensureServiceDNS(network).address
         let path = try serviceDNSDirectory(id) + "/" + record.id + ".resolv"
         try writeResolverFile(path, contents: resolverContents(address, config: record.config))
         return path
     }
 
+    /// Containers created before resolver-file injection still need their managed bridges pinned on start.
+    func ensureManagedNetworkAnchors(_ record: ContainerRecord, excluding primary: String? = nil) async throws {
+        let memberships = containerNetworkNames(record)
+        let managed = store.snapshot().networks.values.filter {
+            $0["ID"].string != primary
+                && (memberships.contains($0["Name"].string) || memberships.contains($0["ID"].string))
+        }
+        for network in managed.sorted(by: { $0["Name"].string < $1["Name"].string }) {
+            _ = try await ensureServiceDNS(network)
+        }
+    }
+
     func refreshServiceDNS() async {
-        let networks = store.snapshot().networks.values.filter { $0["ServiceDNS"].bool }
+        let snapshot = store.snapshot()
+        // An older gateway may already have workloads using secondary networks without helpers.
+        let memberships = Set(snapshot.containers.values.flatMap(containerNetworkNames))
+        let networks = snapshot.networks.values.filter {
+            $0["ServiceDNS"].bool || ($0["ServiceDNS"] == .null && memberships.contains($0["Name"].string))
+        }
+        guard !networks.isEmpty else { return }
+        let nativeNetworks = try? await runtime.networks()
+        let verified = ownedDiscoveryNetworks(snapshot, nativeNetworks ?? [])
         for network in networks {
             let id = network["ID"].string
             if let retry = dnsRetryAfter[id], retry > Date() { continue }
             do {
-                let address = try await ensureServiceDNS(network).address
-                for record in store.snapshot().containers.values where record.serviceDNSPath != nil {
-                    guard primaryServiceDNSNetwork(record, networks: store.snapshot().networks)?["ID"].string == id
-                    else {
-                        continue
-                    }
-                    let expected = try serviceDNSDirectory(id) + "/" + record.id + ".resolv"
+                let address = try await ensureServiceDNS(network, nativeNetworks: nativeNetworks).address
+                for record in snapshot.containers.values where record.serviceDNSPath != nil {
+                    guard let primary = primaryServiceDNSNetwork(record, networks: snapshot.networks),
+                        serviceDNSResolverNetwork(record, primary: primary, verified: verified)["ID"].string == id,
+                        verified[id] != nil
+                    else { continue }
+                    let expected = try serviceDNSDirectory(primary["ID"].string) + "/" + record.id + ".resolv"
                     guard record.serviceDNSPath == expected else { throw invalid("unexpected service DNS file path") }
                     try writeResolverFile(expected, contents: resolverContents(address, config: record.config))
                 }
@@ -52,34 +78,53 @@ extension Gateway {
     }
 
     /// Returns the helper's address, and whether this call rewrote its Corefile.
-    private func ensureServiceDNS(_ network: JSON) async throws -> (address: String, changed: Bool) {
+    private func ensureServiceDNS(_ network: JSON, nativeNetworks cached: [JSON]? = nil) async throws
+        -> (address: String, changed: Bool)
+    {
         let id = network["ID"].string
         let name = network["Name"].string
-        let nativeNetworks = try await runtime.networks()
+        let nativeNetworks: [JSON]
+        if let cached { nativeNetworks = cached } else { nativeNetworks = try await runtime.networks() }
         guard let nativeNetwork = nativeNetworks.first(where: { $0["id"].string == name }),
             nativeNetwork["configuration"]["labels"]["io.dockair.id"].string == id
         else { throw conflict("service DNS network is missing or its ownership changed: \(name)") }
-        let directory = try serviceDNSDirectory(id)
         let nativeContainers = try await runtime.containers()
+        let helperName = serviceDNSName(id)
+        var native = nativeContainers.first { $0["id"].string == helperName }
+        if let native {
+            guard native["configuration"]["labels"]["io.dockair.id"].string == id,
+                native["configuration"]["labels"]["io.dockair.service-dns"].string == id
+            else { throw conflict("service DNS helper name belongs to another resource: \(helperName)") }
+        }
+        let starting = native == nil || containerState(native) != "running"
+        if starting && !network["BridgeUnused"].bool {
+            // The empty network may remember a bridge now used by another network.
+            // The missing key in older stores also means its history is unknown.
+            guard canReattachNetwork(name, containers: nativeContainers) else {
+                throw conflict(
+                    "service DNS for \(name) deferred: its network is empty and another network has running guests; "
+                        + "recreate the empty network or stop the other guests before retrying")
+            }
+        }
+        if !network["ServiceDNS"].bool {
+            try store.update { $0.networks[id]?["ServiceDNS"] = true }
+        }
+        let directory = try serviceDNSDirectory(id)
         let discovery = ServiceDiscovery(
             snapshot: store.snapshot(), containers: nativeContainers, nativeNetworks: nativeNetworks)
         let contents = Data(serviceDNSCorefile(discovery, networkID: id).utf8)
         let corefile = directory + "/Corefile"
         let changed = (try? Data(contentsOf: URL(fileURLWithPath: corefile))) != contents
         if changed { try contents.write(to: URL(fileURLWithPath: corefile), options: .atomic) }
-        let helper = serviceDNSRecord(network, directory: directory)
-        var native = nativeContainers.first { $0["id"].string == helper.runtimeName }
-        if let native {
-            guard native["configuration"]["labels"]["io.dockair.id"].string == id,
-                native["configuration"]["labels"]["io.dockair.service-dns"].string == id
-            else { throw conflict("service DNS helper name belongs to another resource: \(helper.runtimeName)") }
-        } else {
-            try await runtime.create(helper, network: name)
-        }
-        let starting = native == nil || containerState(native) != "running"
+        if native == nil { try await runtime.create(serviceDNSRecord(network, directory: directory), network: name) }
         if starting {
-            _ = try await runtime.start(helper.runtimeName)
-            native = try await runtime.container(helper.runtimeName)
+            if network["BridgeUnused"].bool {
+                // Creating the helper does not attach the interface. Persist history just before
+                // the first start so a failed image pull can retry safely, and a crash cannot erase it.
+                try store.update { $0.networks[id]?["BridgeUnused"] = false }
+            }
+            _ = try await runtime.start(helperName)
+            native = try await runtime.container(helperName)
         }
         guard let attachment = native?["status"]["networks"].array.first(where: { $0["network"].string == name }),
             let address = discoveryIPv4(attachment["ipv4Address"].string)
@@ -96,11 +141,11 @@ extension Gateway {
             try await Task.sleep(for: .milliseconds(100))
         }
         guard let unreachable else {
-            throw APIError(502, "service DNS helper did not become ready: \(helper.runtimeName)")
+            throw APIError(502, "service DNS helper did not become ready: \(helperName)")
         }
         throw APIError(
             502,
-            "service DNS helper did not become ready: \(helper.runtimeName): the host cannot send to \(address): "
+            "service DNS helper did not become ready: \(helperName): the host cannot send to \(address): "
                 + "\(String(cString: strerror(unreachable.code.rawValue))); "
                 + "a VPN or firewall may be blocking traffic to container networks")
     }
@@ -173,6 +218,16 @@ extension Gateway {
 
 func serviceDNSName(_ id: String) -> String { "dockair-dns-" + id.prefix(24) }
 
+func serviceDNSResolverNetwork(_ record: ContainerRecord, primary: JSON, verified: [String: JSON]) -> JSON {
+    guard verified[primary["ID"].string]?["Internal"].bool == true else { return primary }
+    let names = containerNetworkNames(record)
+    // Each resolver runs on one network. An internal-only helper cannot query upstream on behalf of a dual-homed guest.
+    // The built-in bridge has no managed helper; retain private service discovery if no routed helper is available.
+    return verified.values.filter {
+        !$0["Internal"].bool && (names.contains($0["Name"].string) || names.contains($0["ID"].string))
+    }.min { $0["Name"].string < $1["Name"].string } ?? primary
+}
+
 func serviceDNSRecord(_ network: JSON, directory: String) -> ContainerRecord {
     let id = network["ID"].string
     let name = serviceDNSName(id)
@@ -191,7 +246,10 @@ func serviceDNSRecord(_ network: JSON, directory: String) -> ContainerRecord {
 
 func serviceDNSCorefile(_ discovery: ServiceDiscovery, networkID: String) -> String {
     let clients = discovery.networks[networkID]?.clientNetworks ?? [:]
-    let groups = Dictionary(grouping: clients.filter { $0.value.count > 1 }, by: { $0.value.joined(separator: ",") })
+    let linked = discovery.networks[networkID]?.clientLinks ?? [:]
+    let groups = Dictionary(grouping: clients.filter { $0.value.count > 1 || linked[$0.key] != nil }) { client in
+        linked[client.key] == nil ? client.value.joined(separator: ",") : "links:" + client.key
+    }
     var blocks: [String] = []
     for (index, group) in groups.sorted(by: { $0.key < $1.key }).enumerated() {
         let addresses = group.value.map(\.key).sorted()
@@ -200,14 +258,20 @@ func serviceDNSCorefile(_ discovery: ServiceDiscovery, networkID: String) -> Str
         blocks.append(
             serviceDNSBlock(
                 discovery, addresses: discovery.records(networkID: networkID, clientAddress: first),
+                forwardExternal: discovery.forwardsExternalDNS(networkID: networkID, clientAddress: first),
                 view: ["  view clients\(index) {", "    expr client_ip() in [\(expression)]", "  }"]))
     }
     // Filtered blocks must precede the default network-scoped answer.
-    blocks.append(serviceDNSBlock(discovery, addresses: discovery.records(networkID: networkID)))
+    blocks.append(
+        serviceDNSBlock(
+            discovery, addresses: discovery.records(networkID: networkID),
+            forwardExternal: discovery.forwardsExternalDNS(networkID: networkID)))
     return blocks.joined(separator: "\n")
 }
 
-private func serviceDNSBlock(_ discovery: ServiceDiscovery, addresses: [String: [String]], view: [String] = [])
+private func serviceDNSBlock(
+    _ discovery: ServiceDiscovery, addresses: [String: [String]], forwardExternal: Bool, view: [String] = []
+)
     -> String
 {
     // CoreDNS executes template before hosts. Reserve only names absent locally.
@@ -220,36 +284,51 @@ private func serviceDNSBlock(_ discovery: ServiceDiscovery, addresses: [String: 
     for (name, values) in addresses.sorted(by: { $0.key < $1.key }) where name != serviceDNSReadyName {
         for address in values { lines.append("    \(address) \(name)") }
     }
-    lines += ["    ttl 1", "    reload 0", "    fallthrough", "  }"]
-    for name in discovery.reservedNames.sorted() where addresses[name] == nil && name != serviceDNSReadyName {
+    lines += ["    ttl 1", "    reload 0"]
+    // With no fallthrough, CoreDNS hosts returns SERVFAIL locally for unknown names.
+    if forwardExternal { lines.append("    fallthrough") }
+    lines.append("  }")
+    let absent = discovery.reservedNames.filter { addresses[$0] == nil }.union(
+        addresses.filter { $0.value.isEmpty }.keys)
+    for name in absent.sorted() where name != serviceDNSReadyName {
         let escaped = name.replacingOccurrences(of: ".", with: "[.]")
         lines += [
             "  template ANY ANY \(name) {", "    match ^\(escaped)[.]$", "    rcode NXDOMAIN", "    fallthrough", "  }",
         ]
     }
-    lines += ["  forward . /etc/resolv.conf {", "    max_concurrent 128", "  }", "}", ""]
+    if forwardExternal { lines += ["  forward . /etc/resolv.conf {", "    max_concurrent 128", "  }"] }
+    lines += ["}", ""]
     return lines.joined(separator: "\n")
+}
+
+func validateManagedDNS(_ config: JSON) throws {
+    guard config["HostConfig"]["Dns"].isEmpty else { throw unsupported("custom DNS servers on a service DNS network") }
+    _ = try resolverContents("127.0.0.1", config: config)
+}
+
+func validateResolverOptions(_ host: JSON) throws {
+    for name in host["DnsSearch"].strings where name != "." {
+        guard discoveryName(name) != nil else { throw invalid("invalid DNS search domain") }
+    }
+    for option in host["DnsOptions"].strings {
+        guard !option.isEmpty, option.utf8.allSatisfy({ (33...126).contains($0) }) else {
+            throw invalid("DNS options must be single tokens")
+        }
+    }
 }
 
 func resolverContents(_ address: String, config: JSON) throws -> Data {
     var ip = in_addr()
     guard inet_pton(AF_INET, address, &ip) == 1 else { throw invalid("invalid service DNS address") }
     let host = config["HostConfig"]
+    try validateResolverOptions(host)
     // Padding keeps resolver updates the same length when the helper's IPv4 changes.
     // BusyBox nslookup treats trailing spaces as part of the address. Put the
     // variable padding on a comment line, leaving the nameserver token exact.
     var lines = ["nameserver " + address, String(repeating: "#", count: 16 - address.count)]
     let search = host["DnsSearch"].strings
-    for name in search where name != "." {
-        guard discoveryName(name) != nil else { throw invalid("invalid DNS search domain") }
-    }
     if !search.isEmpty { lines.append("search " + search.joined(separator: " ")) }
     let options = host["DnsOptions"].strings
-    for option in options {
-        guard !option.isEmpty, option.utf8.allSatisfy({ (33...126).contains($0) }) else {
-            throw invalid("DNS options must be single tokens")
-        }
-    }
     lines.append("options " + (options.isEmpty ? ["ndots:0"] : options).joined(separator: " "))
     let data = Data((lines.joined(separator: "\n") + "\n").utf8)
     guard data.count <= 4096 else { throw invalid("resolver configuration exceeds 4096 bytes") }

@@ -3,6 +3,27 @@ import Testing
 
 @testable import DockAirCore
 
+@Test func composeStopSettingsPreserveZeroAndUseEngineBounds() throws {
+    func configuration(_ settings: [String: JSON]) throws -> JSON {
+        var service: JSON = ["image": "alpine:3.22", "network_mode": "none"]
+        for (key, value) in settings { service[key] = value }
+        let project: JSON = ["name": "shutdown", "services": ["worker": service]]
+        return try #require(ComposeProject(config: project.data()).services.first).config
+    }
+    let defaults = try configuration([:])
+    #expect(defaults["StopSignal"] == .null && defaults["StopTimeout"] == .null)
+    for (duration, seconds) in [("0s", 0), ("900ms", 0), ("1m2.9s", 62), ("1h", 3600)] {
+        let actual = try configuration(["stop_signal": "SIGQUIT", "stop_grace_period": .string(duration)])
+        #expect(actual["StopSignal"] == "SIGQUIT" && actual["StopTimeout"].int == Int64(seconds))
+    }
+    for settings: [String: JSON] in [
+        ["stop_signal": "SIG_INVALID"], ["stop_grace_period": "tomorrow"], ["stop_grace_period": "-2s"],
+        ["stop_grace_period": "1h1s"], ["stop_grace_period": 1],
+    ] {
+        #expect(throws: APIError.self) { try configuration(settings) }
+    }
+}
+
 @Test(.enabled(if: (try? executablePath("docker")) != nil))
 func stopSignalAndTimeoutDockerClient() async throws {
     let directory = try temporaryDirectory()

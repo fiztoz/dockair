@@ -1,0 +1,15 @@
+services:
+  web:
+    build: ./web
+    develop:
+      watch:
+        - action: rebuild
+          path: ./web
+    network_mode: bridge
+    ports:
+      - "127.0.0.1::8080"
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8080/"]
+      interval: 1s
+      timeout: 3s
+      retries: 10

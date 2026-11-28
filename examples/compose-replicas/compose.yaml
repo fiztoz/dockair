@@ -1,0 +1,33 @@
+services:
+  web:
+    image: python:3.12-alpine
+    pull_policy: never
+    cpus: 1
+    mem_limit: 256m
+    command: [sh, -ec, "mkdir -p /tmp/site/content && cat /proc/sys/kernel/random/boot_id > /tmp/site/boot && exec python3 -m http.server 8080 --directory /tmp/site"]
+    ports: ["127.0.0.1::8080"]
+    volumes:
+      - /cache
+      - shared:/shared
+    healthcheck:
+      test: [CMD, wget, -qO-, http://127.0.0.1:8080/boot]
+      interval: 1s
+      timeout: 2s
+      retries: 15
+    develop:
+      watch:
+        - action: sync
+          path: ./content
+          target: /tmp/site/content
+          initial_sync: true
+  client:
+    image: python:3.12-alpine
+    pull_policy: never
+    cpus: 1
+    mem_limit: 256m
+    command: [sleep, "3600"]
+    depends_on:
+      web:
+        condition: service_healthy
+volumes:
+  shared: {}

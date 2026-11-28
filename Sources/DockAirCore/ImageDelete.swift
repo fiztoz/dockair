@@ -43,6 +43,7 @@ extension Gateway {
         var records: [JSON] = []
         func untag(_ reference: String) async throws -> JSON {
             try await runtime.untagImage(reference)
+            try forgetImageUpdate(reference: reference, digest: digest)
             emit("image", "untag", digest, labels: ["name": .string(reference)])
             return ["Untagged": .string(familiarImageName(reference))]
         }

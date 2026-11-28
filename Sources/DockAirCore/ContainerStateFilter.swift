@@ -23,20 +23,26 @@ struct ContainerStateFilter: Sendable {
 
     var includesStopped: Bool { !statuses.isEmpty }
 
-    func matches(_ record: ContainerRecord, native: JSON?, state: String) -> Bool {
+    /// The pod supervisor reports the exit of this member directly; there is
+    /// no separate native VM observation to reconcile for that process.
+    func matches(state: String, confirmedExit: Int32?) -> Bool {
         guard statuses.isEmpty || statuses.contains(state) else { return false }
         guard !exitCodes.isEmpty else { return true }
+        return (state == "exited" || state == "dead") && confirmedExit.map { exitCodes.contains(Int($0)) } == true
+    }
+
+    func matches(_ record: ContainerRecord, native: JSON?, state: String) -> Bool {
         // Never match the inspect fallback (-1), never-started records or an
         // earlier run. A confirmed exit can precede native VM teardown, so use
         // the projected Docker state rather than the raw native running flag.
-        guard state == "exited" || state == "dead",
-            let code = record.exitCode, let started = record.observedStart, !started.isEmpty
-        else { return false }
-        if let native {
-            guard native["configuration"]["labels"]["io.dockair.id"].string == record.id,
-                native["status"]["startedDate"].optionalString == started
-            else { return false }
+        var code = record.exitCode
+        if record.observedStart?.isEmpty != false
+            || (native != nil
+                && (native?["configuration"]["labels"]["io.dockair.id"].string != record.id
+                    || native?["status"]["startedDate"].optionalString != record.observedStart))
+        {
+            code = nil
         }
-        return exitCodes.contains(Int(code))
+        return matches(state: state, confirmedExit: code)
     }
 }

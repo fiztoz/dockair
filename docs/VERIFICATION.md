@@ -1,5 +1,2334 @@
 # Swift verification record
 
+On November 28, the stock Phase 2 profile passed all 15 named cases, including
+service DNS, published ports across another network's lifecycle and Compose
+Watch. The preflight and postflight matched the original 41 image references
+and digests, one stopped builder, one network and zero volumes. Separately,
+`make check` passed 888 Swift tests, 183 Node tests and 15 Bun tests. Its
+default configuration skipped 165 opt-in Swift tests. The release binary
+also passed installation and removal in an isolated prefix. The installed
+CLI matched the binary used for the native hook verification byte for byte.
+[Run the stock profile](PHASE2.md#run)
+
+## Compose label files
+
+On November 28, 2026, DockAir Compose and Docker Compose 5.8.0 each passed
+the label file verifier on stock Apple Container 1.7.1, in 10.9 and 12.9
+seconds. The service read two label files in order, and its inline label
+overrode both. An edit that only added a comment kept the container.
+Changing a label value replaced the container, and a `docker ps` label
+filter moved to the replacement. Moving the second file away made `up` fail
+with a message that named the file, and the running service kept its ID.
+Pointing the service at the moved file's new path replaced the container.
+A detached one-off from `run` carried the same labels and matched the same
+filter. Each client removed its project. Afterwards the native containers,
+networks, volumes and images matched the inventory taken before both runs.
+
+The focused Swift test checks the same ordering and recreation rules
+against the gateway's fixture runtime. It also covers an empty value,
+a reserved `io.dockair.` key in a label file and a normalized project
+whose label file was deleted before `up`. It passed in 0.3 seconds. Build the
+release CLI, keep `alpine:3.22` cached and run:
+
+```sh
+make test FILTER=composeLabelFilesUseOrderedResolvedLabelsAndRecreateOnSourceChanges
+python3 examples/compose-rebuild/verify-label-files.py --client dockair --dockair .build/release/dockair
+python3 examples/compose-rebuild/verify-label-files.py --client docker --dockair .build/release/dockair
+```
+
+[Native verifier](../examples/compose-rebuild/verify-label-files.py) · [Label usage](COMPOSE.md#find-resources-by-label)
+
+## Compose lifecycle hooks and interactive one-offs
+
+On November 28, 2026, Docker Compose 5.8.0 and DockAir Compose each wrote
+the same 21 expected hook records on stock Apple Container 1.7.1. The
+guest recorded the command order, effective user and group, working
+directory and environment for each execution. An unchanged `up` added
+no entries. Explicit `stop`, `start` and `restart` kept the same container
+ID. A detached one-off ran both of its startup hooks before the CLI returned.
+
+When a migration exited 37, the next hook was skipped and its stderr
+identified the failure. A failed drain (41) kept the service running.
+Correcting the drain in the Compose file allowed `down` to finish. With
+piped input, both clients exposed the hook failure when the workload
+succeeded and returned the workload's status 23 when it also failed.
+The verifier checked the workload's stdout and stderr separately.
+
+A hooked one-off also read a fresh value on a real terminal, echoed it
+and returned the Mac terminal's foreground process group and mode to
+their original settings. The old gateway had returned HTTP 400 when a
+TTY service's hook requested raw output for a process using pipes. The
+same previously failing service completed all 17 expected hook records on
+the fixed gateway with Docker Compose. Exec creation selects the guest
+terminal, and exec start selects the wire format. Both clients removed
+their test resources.
+[Native verifier (pass `--foreground`)](../examples/compose-migration/verify-lifecycle-hooks.py) · [Moby exec transport](https://github.com/moby/moby/blob/master/daemon/server/router/container/exec.go)
+
+## Compose service hostname, group access and DNS
+
+On November 28, 2026, DockAir Compose and Docker Compose 5.8.0 each ran
+three configurations on stock Apple Container 1.7.1. In the first bridge configuration, PID 1
+reported the configured hostname and ran as UID and GID 1000 with the
+additional GID 2345. It could read a mode-0640 file owned by root and group
+2345 on an ext4 named volume. Changing the hostname and removing
+`group_add` recreated the guest. The file kept its contents and ownership,
+and the new PID 1 received `EACCES`.
+
+The two built-in bridge configurations selected different in-guest DNS
+servers, search domains and resolver options. Each resolver received the
+search-qualified query for a fresh name and returned the expected address.
+In the third configuration the service used an internal project network
+with DockAir's DNS helper and retained its configured search domain and
+options. The guest resolved the service name to its inspected IP.
+[Native verifier](../examples/compose-migration/verify-service-settings.py)
+
+## Compose service terminals and reattachment
+
+On November 28, 2026, the previous DockAir build rejected a standard
+`stdin_open` service at validation. Docker Compose 5.8.0 and the updated
+`dockair compose` each started two interactive Alpine replicas and a
+separate pipe-based service on stock Apple Container 1.7.1.
+
+Each client attached twice to replica 2, detached using Ctrl-X then Ctrl-Y
+and verified a fresh response from the main process each time. The PID 1
+counter continued across attachments, all three guest descriptors were
+terminals and the other replica received no input. The pipe service kept
+its input open between clients with all three descriptors reporting pipes.
+A `--no-stdin` client received the writer's fresh replies and its attempted
+input never reached the process. A one-off `run -T --rm` inherited the
+terminal service configuration, overrode the terminal allocation and
+echoed the exact piped bytes. Each client's project completed teardown.
+[Reproducible native verifier](../examples/compose-migration/verify-interactive.py)
+
+## VS Code forwards a sibling PostgreSQL service
+
+On November 28, 2026, VS Code 1.148.0 and Dev Containers 0.469.0 opened a
+two-service Compose workspace on stock Apple Container 1.7.1. Its
+`devcontainer.json` declared `"forwardPorts": ["db:5432"]`. Neither the
+workspace nor PostgreSQL published a Docker port. With automatic port
+discovery disabled, Mac `psql` 19.0 connected to the editor's
+`127.0.0.1:5432` forward, authenticated and committed a fresh row.
+
+After restarting DockAir's gateway, a second Mac connection read the row
+and committed another. A Unix-socket connection inside the database
+independently verified both commits. The database kept the same cluster,
+container ID, IP address and guest boot ID. The same editor saved a second
+document and resumed an inspection after 8.29 seconds. The Mac endpoint
+refused connections before Code opened it and after Code closed it while
+PostgreSQL was still running. [Project settings and reproduction](DEVCONTAINERS.md#forward-postgresql-from-a-sibling-compose-service)
+
+## Official standalone TypeScript Dev Container
+
+On November 28, 2026, Dev Containers CLI 0.89.0 rendered version 5.0.0 of
+the official Node.js and TypeScript template and started its unchanged
+configuration on stock Apple Container 1.7.1. The non-root `node` user
+compiled a TypeScript source with strict checking and passed a Node test
+against the emitted JavaScript. The Linux ARM64 guest ran Node 24.16.0 and
+TypeScript 6.0.3. [Template and native verifier](../runtime/pod/verify_typescript_template.py)
+
+At the stock 1 GiB limit, VS Code saved the source, but the compiler task
+missed the 30-second deadline. During a longer run the compiler had started,
+the guest reported about 59 MiB available and its cgroup reported no OOM
+kills. That run was interrupted. For the passing editor run, the only
+template change was `"runArgs": ["--memory=2g"]` and the verifier allowed
+120 seconds per editor task. Docker inspect confirmed 2,147,483,648 bytes.
+VS Code 1.148.0 with Dev Containers 0.469.0 saved two
+different sources and ran both compiled programs as `node`, UID 1000.
+Each produced the expected result in the Mac checkout.
+
+## n8n workflows and private Compose links
+
+On November 28, 2026, Docker Compose 5.8.0 and DockAir Compose each ran the
+upstream n8n PostgreSQL project on stock Apple Container 1.7.1. Before the
+link implementation, the gateway rejected n8n's container at creation because
+its Docker request included `HostConfig.Links`. The new runs kept the
+upstream `links: [postgres]`, the database health dependency and both named
+volume declarations. They selected the public `docker.io/n8nio/n8n:2.47.4`
+image explicitly. Apple's registry client rejected the authentication realm
+for the upstream `docker.n8n.io` reference, and a separate anonymous request
+returned HTTP 429. The two registry references have not been verified to
+serve the same manifest. [Pinned project](https://github.com/n8n-io/n8n-hosting/tree/1f1d7452db790fdec1e6e8e941d4f01f4341e4bd/docker-compose/withPostgres)
+
+For each client, a new owner published a workflow, and a real external
+JavaScript runner transformed a random challenge sent to a production
+webhook on loopback. After `down` and `up` created three fresh containers,
+the saved owner session and workflow version still worked. The runner
+answered a second challenge. The encryption key remained the same, and
+its configuration file was owned by UID 1000 with mode 0600. The n8n
+container resolved both `postgres` and its link alias `postgres-1` to
+the database IP. The runner resolved the shared service name and received
+a name-not-found error for `postgres-1`. Both projects removed their
+containers, networks and volumes. [Native verifier](../examples/compose-migration/verify-n8n.py)
+
+Cache the ARM64 images `docker.io/n8nio/n8n:2.47.4`, `n8nio/runners:2.47.4`
+and `postgres:18`. Pass the pinned project's `docker-compose/withPostgres`
+directory as `$source`.
+
+```sh
+python3 examples/compose-migration/verify-n8n.py --source "$source" --client docker --registry docker-hub
+python3 examples/compose-migration/verify-n8n.py --source "$source" --client dockair --registry docker-hub
+```
+
+In a separate three-service project, selecting only the subscriber started
+its linked provider. Both Compose clients reported the private alias in
+`HostConfig.Links` and the endpoint's `Links`. An environment edit replaced
+the provider while the unlinked observer kept its original container ID.
+Both before and after replacement, the subscriber resolved the private alias
+to the current provider and the observer could resolve only the shared name.
+To repeat with a cached `python:3.12-alpine` image, run the
+[link verifier](../examples/compose-migration/verify-links.py) once with
+`--client docker` and once with `--client dockair`.
+
+## Plausible Analytics on stock Apple Container
+
+On November 28, 2026, Docker Compose 5.8.0 and DockAir Compose each ran
+Plausible CE 3.2.1, PostgreSQL 16 and ClickHouse 24.12 on stock Apple Container 1.7.1. The test
+used the upstream Compose file and its four ClickHouse configuration files,
+selected ext4 for the ClickHouse log volume and published the app on loopback.
+The log directory belonged to the ClickHouse user. Inside Linux, PID 1 had the
+upstream soft and hard open-file limits of 262,144 for ClickHouse and 65,535
+for Plausible. [Pinned upstream project](https://github.com/plausible/community-edition/tree/ec6c4da776547516d8f48159ce1a704df4f475ad)
+
+Plausible's readiness endpoint reported healthy PostgreSQL, ClickHouse, site
+cache and sessions. The test registered a site in the database, posted a
+pageview to `/api/event`, received HTTP 202 and found that exact event in
+ClickHouse. After `down` and a second `up`, three fresh containers served the
+same site ID and pageview. Final teardown removed all four project volumes.
+[Native verifier](../examples/compose-migration/verify-plausible.py)
+
+Cache the three ARM64 image references listed in the upstream Compose file
+and pass the path to the pinned checkout.
+
+```sh
+python3 examples/compose-migration/verify-plausible.py --client docker --source "$checkout"
+python3 examples/compose-migration/verify-plausible.py --client dockair --source "$checkout"
+```
+
+In a separate two-generation stock test, Docker Compose and DockAir Compose
+both preserved an explicitly empty variable, resolved a developer-shell value
+and removed the Python image's `PYTHON_VERSION` default when the Compose file
+left that name unset. Docker inspect retained the bare override. The live PID 1
+and a fresh exec process both omitted the variable. Changing the soft file
+limit from 12,000 to 16,000 replaced the guest. Repeating the unchanged
+configuration kept its ID.
+
+The stock guest supplies a Linux `PATH` when a project explicitly unsets it.
+Docker inspect retained the bare `PATH` marker, while the guest's
+`/proc/1/environ` contained the guest default. Apple's vminitd also sets a
+missing `HOME` and a missing `TERM` for TTY processes.
+[Pinned guest implementation](https://github.com/apple/containerization/blob/baf212e5a8e432e539beee325050aa26443a154d/vminitd/Sources/VminitdCore/Server%2BGRPC.swift#L2045-L2059)
+
+## Authentik and Linux ownership across two VMs
+
+On November 27, 2026, the stock gateway reproduced the startup failure in
+Authentik 2026.8.5. The server and PostgreSQL became healthy. The worker
+exited with code 1 and restarted 12 times during the four-minute wait.
+Its `chown` on `/data` and `/certs` returned `EPERM`. A separate two-VM
+test reproduced the same error on an existing host directory.
+
+With the opt-in ownership-aware guest, Docker Compose 5.8.0 and DockAir's
+Compose client each ran two generations of the same three-service stack.
+The test used the original release manifest, private generated credentials,
+loopback ports and a worker socket override pointing at the test gateway.
+All three services became healthy and `/-/health/ready/` returned HTTP 200.
+The worker, running commands as UID 1000, created a mode-0600 file on the
+shared data bind. A separate server VM read it, the Mac edited it after
+`compose down`, and fresh VMs read the edit with Linux ownership and mode intact.
+Both projects completed `down --volumes`.
+[Pinned Authentik manifest](https://github.com/goauthentik/authentik/blob/version/2026.8.5/lifecycle/container/compose.yml)
+
+The two-VM filesystem check changed the share root and an existing file to
+UID 1234 and GID 2345, then read those values in both VMs. A non-root process
+created, edited, renamed and hard-linked a real host file. An unauthorized UID
+could not write it. A read-only mount could read it and refused writes. The
+Mac retained the original UID, GID and mode of the pre-existing paths. During
+150 successive full ownership changes, a read-only peer made 293 stat calls
+and observed 151 distinct, internally consistent UID/GID pairs. The Mac inode,
+owner and mode remained unchanged.
+
+To repeat, load the optional guest and cache the release's Linux/ARM64 images,
+`ghcr.io/goauthentik/server:2026.8.5` and `docker.io/library/postgres:16-alpine`.
+The verifier checks the SHA-256 of the supplied Compose file before executing it.
+[Build the guest](../guest/README.md#linux-ownership-on-shared-mac-directories)
+
+```sh
+python3 scripts/verify-authentik-compose.py --client docker --compose-file "$manifest" --init-image "$DOCKAIR_INIT_IMAGE"
+python3 scripts/verify-authentik-compose.py --client dockair --compose-file "$manifest" --init-image "$DOCKAIR_INIT_IMAGE"
+```
+
+## Custom Compose dependency wait timeout
+
+On November 27, 2026, DockAir Compose and Docker Compose 5.8.0 each ran a
+two-service project on stock Apple Container. With `--wait --wait-timeout 1`,
+both clients reported that the services missed their readiness deadline. Each
+client then resumed its original containers and passed readiness after a file
+was created in each guest. A required dependency also timed out during
+detached startup and foreground Watch. In both cases its dependent stayed
+unstarted. Eight focused Swift tests also passed.
+[Compose wait behavior](COMPOSE.md#dockair-compose-cli)
+
+```sh
+python3 examples/compose-migration/verify-wait-timeout.py --client dockair
+python3 examples/compose-migration/verify-wait-timeout.py --client docker
+```
+
+## VS Code inspection during a gateway restart
+
+On November 27, 2026, VS Code 1.148.0 and Dev Containers 0.469.0 reconnected
+to a stock Apple Container Compose workspace twice. In the second run, the
+extension's own log recorded its first reconnection attempt and an inspection
+of the exact workspace container through the standard DockAir reconnect
+wrapper. The inspection took 8.271 seconds and spanned 8.003 seconds of
+confirmed socket absence. The same Code process and remote extension
+activation saved and executed a new Python edit as UID 503. The app and
+PostgreSQL kept their original IDs and start times.
+
+The first run instrumented the Docker command path and observed the
+missing-socket failures. The second used the normal wrapper. To repeat the
+second check, pass the session manifest printed by the first command to the
+second command.
+
+```sh
+node examples/devcontainers/verify-ide.mjs prepare --compose --non-root
+node examples/devcontainers/verify-ide-api.mjs run "$session" --inspect-reconnect
+node examples/devcontainers/verify-ide.mjs cleanup "$session"
+```
+
+## Official Go and PostgreSQL Dev Container
+
+On November 27, 2026, the installed Dev Containers CLI opened the upstream
+`go-postgres` template at revision `21724ab04e0d7c580070c693f707105e33fc246c`
+on a fresh opt-in project. The run used the default Go image option
+`1.27-trixie`, the original Compose and Dev Container configuration, and
+locally cached ARM64 image inputs. The CLI returned from `up` in 29.13 seconds.
+[Pinned upstream template](https://github.com/devcontainers/templates/tree/21724ab04e0d7c580070c693f707105e33fc246c/src/go-postgres)
+
+* Go 1.27.4 compiled and ran a test as the non-root `vscode` user. The test
+  wrote a file that the Mac could read from the checkout.
+* The compiled Go client committed and read a row through the template's
+  `localhost`. PostgreSQL reported the peer as `::1`. On the previous
+  supervisor, the same query and credentials worked at `127.0.0.1` and
+  failed at `localhost`. Both members lacked `/etc/hosts`.
+* Docker inspect showed a healthy database and a successful `pg_isready` log.
+  Linux process status showed the requested `SYS_PTRACE` and unconfined
+  seccomp settings on the app. The database's capability bounding set
+  excluded `SYS_PTRACE`.
+* Teardown removed the project's containers, network, volumes and built app tag.
+
+In a second fresh project, VS Code 1.148.0 and Dev Containers 0.469.0 opened
+the same template with **Reopen in Container**. The remote editor saved and
+executed two versions of a file as UID 1000. The same Go compilation, SQL,
+database health and capability checks passed while the editor was connected.
+Teardown removed the project and the isolated run's external editor cache.
+
+To repeat the CLI check, supply a local checkout of the upstream templates
+that contains the pinned revision and an installed gateway with the pod bundle.
+
+```sh
+python3 -B runtime/pod/verify_go_postgres.py --dockair "$prefix/bin/dockair" --template "$templates"
+python3 -B runtime/pod/verify_go_postgres.py --dockair "$prefix/bin/dockair" --template "$templates" --editor
+```
+
+## Moving PostgreSQL with a shared network namespace
+
+On November 27, 2026, Docker Compose 5.8.0 and the installed DockAir CLI each
+moved a PostgreSQL service and its `network_mode: service:db` app between two
+existing project networks, then moved them back. Each client used a fresh
+four-service project. The previous installed gateway rejected the provider
+replacement after Docker Compose had stopped the app.
+
+| Check | Observed on the Mac |
+|---|---|
+| Scoped update | `up -d --no-deps db` returned a conflict with the app running. Both original containers still served an authenticated query over loopback. |
+| Project-wide update | Each `up -d` after the network edit produced a new database VM and new database and app container IDs. The app's inspected namespace owner matched the new database ID. Both processes reported the same Linux boot ID and network namespace. |
+| Data and files | The database retained a committed row. The app retained the marker on its separate named volume and wrote a new value to the Mac workspace after each recreation. |
+| Database readiness | The app declared `depends_on: db` with `condition: service_healthy`. Docker inspect showed a successful `pg_isready` probe after each move and gateway restart. |
+| Network isolation | The peer on the newly attached network reached PostgreSQL by name. The peer on the other network received NXDOMAIN. Both peers kept their original IDs, and the Mac exchanged fresh challenges over the same open TCP connection to one peer. |
+| Recovery | Repeating `up` after restarting the gateway preserved the running pair. Docker Compose also completed its `create` phase, then started the correct replacements after a gateway restart. Final teardown removed the project's containers, networks and volumes. |
+
+Both clients ran the SQL workload through `localhost` on the final signed
+bundle. In a separate live-membership run, a newly added follower and its
+replacement each resolved `localhost` on their own root and read the
+committed row. The original app retained its open SQL session.
+
+The stock service DNS, published-port isolation and Compose Watch regressions
+each ran once and passed. The postflight matched the original stopped builder,
+one network, zero volumes and all 41 image references. The stock API service
+returned to its original stopped state.
+
+The final `make check` passed with 1,027 Swift cases reported (165 gated
+cases skipped), 182 Node tests and 15 Bun tests. All 58 Python pod tests
+passed separately. During the earlier parallel build and VM runs, the
+stopped-archive cancellation and upgraded-socket half-close tests exceeded
+their timing expectations. Each passed in isolation and in the full rerun.
+
+```sh
+python3 -B runtime/pod/verify-installed-compose.py --dockair "$prefix/bin/dockair" --replace-provider docker
+python3 -B runtime/pod/verify-installed-compose.py --dockair "$prefix/bin/dockair" --replace-provider dockair
+```
+
+## Moving a worker between project networks
+
+On November 27, 2026, both the installed DockAir CLI and Docker Compose
+5.8.0 moved a Python HTTP worker from two project networks to a third,
+then moved it back. Each client used a fresh opt-in project. Each targeted
+`up -d --no-deps worker` gave the worker a new container ID and Linux boot
+ID. A second `up` after a gateway restart kept that generation running.
+The previous gateway had rejected the first replacement and required a
+project teardown. The previous DockAir CLI rejected the `--no-deps` option.
+
+| Check | Observed on the Mac |
+|---|---|
+| PostgreSQL | The original app kept the same database session and answered a fresh challenge after each change. The database, app and peer kept their container and boot IDs. |
+| Dependencies | The worker's dependency had a pending environment edit. Targeting the worker left the running dependency's environment intact. |
+| Network access | On the attached network, the service name and new alias resolved to the inspected endpoint and served the volume marker over HTTP. A peer on the disjoint network could neither resolve them nor connect to that IP. Retired aliases disappeared. |
+| Network identity | All three bridge IDs and unrelated endpoints persisted. The worker detached from the spare bridge, left it empty and rejoined the same bridge. |
+| Host port and storage | The Mac read the original volume marker on the worker's published loopback port in all three generations. Final teardown removed the project containers, networks and volumes. |
+
+On stock Apple Container, a separate cold `dockair compose up -d --no-deps target`
+started only the requested Alpine service. A project-wide `up` then added
+its dependency and kept the original target ID.
+
+The stock service DNS, published-port isolation and Compose Watch tests each
+ran once and passed. Postflight matched the original stopped builder, one
+network, zero native volumes and 41 image references. The temporary
+installation was removed and the Apple API service returned to its original
+stopped state.
+
+The full check passed with 182 Node tests, 15 Bun tests and 1,020 Swift
+cases, including 165 gated skips. The Python pod suite passed all 53 tests.
+One image-pull streaming test hit its three-second deadline in the first
+full test run. It passed in isolation and in the full rerun after the native
+workload finished.
+
+```sh
+python3 -B runtime/pod/verify-installed-compose.py --dockair "$prefix/bin/dockair" --replace-owner dockair
+python3 -B runtime/pod/verify-installed-compose.py --dockair "$prefix/bin/dockair" --replace-owner docker
+```
+
+## Delegated workspace binds in a Compose Dev Container
+
+On November 27, the Dev Containers CLI 0.89.0 opened a fresh Compose workspace
+on the installed opt-in gateway with a cached Python image. The project
+requested a writable `delegated` bind. Docker inspect retained the hint,
+and `devcontainer exec` read a fresh host challenge and wrote a second
+value back to the checkout. An explicit `consistent` request on the same
+mount returned the VirtioFS consistency error during container creation.
+Teardown left no project containers, networks or volumes.
+
+Docker Compose 5.8.0 omitted the consistency hint from its legacy bind
+request in the first run. With `bind.create_host_path: false` on the
+existing workspace, it sent the structured mount, including the hint.
+
+```sh
+python3 -B runtime/pod/verify_delegated_workspace.py --dockair "$prefix/bin/dockair"
+```
+
+## Adding a host directory during VS Code rebuild
+
+On November 27, 2026, VS Code 1.148.0 with Dev Containers 0.469.0 opened the
+official PostgreSQL template on a temporary installation of the opt-in
+gateway. The first save ran before the added host directory existed. The
+test then created a directory outside the workspace, added a read-only app
+bind to the Compose file and edited the app Dockerfile. VS Code issued
+`remote-containers.rebuildContainer` and saved the document again in the
+rebuilt workspace.
+
+The new Linux app had a different image and Docker ID. UID 1000 read the
+host's marker through the new bind. A root write returned `EROFS`. The host
+directory's device and inode matched their pre-rebuild values. The original
+PostgreSQL container, VM boot ID, postmaster start time and committed row
+survived the rebuild. The project and its generated app image were removed
+at the end of the test.
+
+```sh
+python3 -B runtime/pod/verify-engine-devcontainer.py --dockair "$prefix/bin/dockair" \
+  --editor --rebuild --rebuild-bind --template "$DEVCONTAINERS_TEMPLATES"
+```
+
+## Adding an independent service to a running project
+
+On November 27, 2026, the previous installed gateway rejected a new
+independent service in a running project. With the updated opt-in bundle,
+`dockair compose up -d worker` booted a separate Linux VM on the existing
+database bridge. The new service exported a fresh read-only host directory
+through Python's HTTP server and wrote a marker to its own named volume.
+
+| Check | Observed on the Mac |
+|---|---|
+| Worker identity | The new VM had a different boot ID. The original database kept its Docker ID, network endpoint and open application SQL connection. |
+| Connectivity | The Mac read the marker through the published loopback port. The original app resolved both `worker` and `worker-alias` to the inspected guest IP and read the same marker. The worker connected to `db:5432`. |
+| Gateway restart | Container IDs, endpoint addresses, DNS aliases and the published port continued to work. |
+| Removal and re-create | Both aliases returned NXDOMAIN, the host listener closed and the endpoint disappeared. A fresh worker read the original volume marker. The original app answered a fresh challenge on the same PostgreSQL backend PID after each change. |
+
+The installed client subsequently completed stop/start, retained database
+data across a new project VM and removed its project resources. It invoked
+zero build tools. Run the check with the same local image inputs as the
+installed PostgreSQL example.
+
+Ordinary Docker Compose 5.8.0 also added an independent Python HTTP service
+to one network of its four-service upstream fixture. The web service on that
+network reached the new server by service name, alias and direct IP. The
+database services on the other network could neither resolve its names nor
+connect to its IP. Removing the new service withdrew its names and direct
+HTTP access. The original four IDs, six endpoints and two host ports
+survived enrollment, removal and a gateway restart.
+
+Stock service DNS, published-port isolation and Compose Watch each ran once
+and passed on the final build. `make check` passed with 182 Node tests, 15
+Bun tests and 1,012 Swift cases, including 165 runtime-gated skips. The
+Python pod suite passed all 49 tests. Postflight matched this run's starting
+Apple inventory of one stopped builder, one network, zero native volumes
+and 41 image references, including the retained app image from the earlier
+1 GiB editor test.
+
+```sh
+python3 -B runtime/pod/verify-installed-compose.py --dockair "$prefix/bin/dockair" --live-owner
+python3 -B runtime/pod/verify-project-network.py --dockair "$prefix/bin/dockair" --engine --live-owner \
+  --compose "$COMPOSE_SOURCE/internal/e2e/fixtures/network-test/compose.yaml"
+```
+
+## Changing service membership while PostgreSQL stays online
+
+On November 27, 2026, the previous installed release rejected the Docker
+create request for a third service joining `network_mode: service:db`. The
+updated opt-in gateway started the new Python service on the running database
+VM. The observer authenticated over loopback and read the row committed by
+the original app. All three processes shared the network namespace and boot
+ID. The observer had its own PID namespace.
+
+A client in the original app kept one PostgreSQL connection open. It answered
+fresh challenges with the same backend PID, postmaster start time and row
+after each change.
+
+1. Reject an observer that requested a new host directory, then add a mountless observer.
+2. Run `up` again, then change the observer's environment and replace its container.
+3. Remove the observer and add it again with read-only access to an existing
+   workspace bind. A root process in the new container read the challenge and
+   received `EROFS` on a write.
+4. Restart the gateway, discover the same observer ID and remove it.
+
+After bringing the project up in a fresh VM, the test left an observer
+running and deleted its declaration from the YAML. Plain `dockair compose
+down --volumes` reported the dependency while the original two containers
+kept serving the seeded row. `dockair compose down --remove-orphans --volumes`
+then removed the observer, its namespace owner, the app, the project network
+and the named volume. Docker inspection confirmed that the observer ID was gone.
+
+The test used a temporary installation and exercised the stock Alpine path
+on the default gateway. With the opt-in project selected, the runtime invoked
+zero build tools.
+
+The same change exposed a memory limit in the official PostgreSQL Dev Container
+template. At 1024 MiB, the guest kernel reported a global out-of-memory kill of
+the UID 1000 editor process. The first save and observer SQL query had passed,
+but VS Code timed out reading back its second save. A fresh opt-in Engine VM
+with the 2048 MiB default reported 2,029,296 KiB in Linux `MemTotal`. VS Code
+saved and read back both edits as `vscode`. Between saves, ordinary Docker
+Compose added and removed a mountless observer. The observer read the
+committed row over loopback, and the database kept its container ID and
+postmaster start time. The successful run removed its project and image.
+These figures describe configured VM capacity and usable guest memory.
+
+On Docker Compose 5.8.0's four-service network fixture, ordinary `docker
+compose create` registered a fifth service on the running Java API's VM and
+left its process stopped. After `docker compose start`, it reached the API
+on loopback, PostgreSQL by name on one network and the web server on the
+other. `docker compose rm` removed it. The four original container IDs,
+network endpoints and published ports survived the change and a gateway
+restart. The final `down --volumes` removed the project.
+
+The stock service DNS, published-port isolation and Compose Watch checks each
+ran once and passed. `make check` passed with 182 Node tests, 15 Bun tests and
+1,009 Swift cases, including 165 skipped by their runtime gates. The separate
+Python pod suite passed all 43 tests. At postflight, the 40 original Apple
+image references matched their baseline. One additional app tag belonged to
+the failed 1 GiB editor fixture, so the inventory check reported `images +1`.
+
+```sh
+python3 -B runtime/pod/verify-installed-compose.py --dockair "$prefix/bin/dockair" --live-follower
+python3 -B runtime/pod/verify-project-network.py --dockair "$prefix/bin/dockair" \
+  --engine --live-follower --compose "$COMPOSE_SOURCE/internal/e2e/fixtures/network-test/compose.yaml"
+python3 -B runtime/pod/verify-engine-devcontainer.py --dockair "$prefix/bin/dockair" \
+  --editor --live-follower --template "$DEVCONTAINERS_TEMPLATES"
+```
+
+## Installed Compose and Dev Containers on the Mac
+
+On November 27, 2026, a release build and its optional pod bundle were installed
+in a private prefix. The client ran from a separate project directory through
+the installer's public symlink. The selected gateway ran from the resolved
+versioned executable. Neither used a source host override.
+
+| Developer workflow | Observed result |
+| --- | --- |
+| Default installed gateway | `docker run --rm --network none` ran cached Alpine on stock Apple Container and returned the expected output. |
+| Installed `dockair compose`, Python and PostgreSQL | The two services shared a boot ID and network namespace and had separate PID namespaces. The app connected over loopback and committed a row. A second `up -d` preserved both IDs. Stop/start preserved the row and both IDs. A new VM after `down` read the row from the retained volume. The last `down --volumes` removed the project's containers, network and volume. Build-tool traps recorded zero Swift, Go, or Xcode driver invocations. |
+| Installed `dockair compose`, upstream four-service network fixture | The custom client created and removed Docker Compose 5.8.0's unchanged project. Docker independently reported four services, four networks, six endpoints and two published ports. Both HTTP routes returned a database word. The guest probes verified DNS and TCP isolation across disjoint networks and shared loopback for MariaDB and PostgreSQL. Container IDs, endpoints and host ports survived a gateway restart. |
+| Installed gateway, VS Code and the official PostgreSQL template | VS Code 1.148.0 and Dev Containers 0.469.0 reopened a clean checkout using the installed helper. The app image was absent at startup. The `vscode` user saved two edits with UID 1000 and queried PostgreSQL over loopback. The test verified the external editor cache after project teardown. |
+
+After an app environment edit, `dockair compose up -d app` replaced the Python
+container. Its new process saw the edited value. PostgreSQL kept its original
+container ID, VM boot ID, postmaster start time and committed row.
+
+On stock Apple Container, the service DNS, published-port isolation and Compose
+Watch tests each executed once and passed. The Watch check also verified that
+file synchronization recovered after a gateway restart. The final Apple SDK
+inventory matched the baseline of one stopped builder, one network, zero
+native volumes and 40 image references. The temporary installation was
+removed and Apple Container returned to its original stopped state.
+The final `make check` passed. Node ran 182 tests and Bun ran 15. The Swift
+runner reported 1,004 cases, including 165 skipped by their runtime gates.
+The separate Python pod suite passed all 37 tests.
+
+To reproduce with a temporary prefix on a provisioned Mac, prepare the bundle
+and install it with the commands below. The Python/PostgreSQL check needs the
+local ARM64 Alpine, Python and PostgreSQL images specified in the verifier.
+The other two verifiers take the pinned upstream inputs described in their
+respective sections below.
+
+```sh
+make pod-bundle
+prefix=$(mktemp -d /private/tmp/dockair-install.XXXXXXXX)
+./install.sh --binary "$PWD/bin/dockair" --with-pod --non-interactive --prefix "$prefix"
+python3 -B runtime/pod/verify-installed-compose.py --dockair "$prefix/bin/dockair"
+python3 -B runtime/pod/verify-project-network.py --installed-compose --dockair "$prefix/bin/dockair" \
+  --compose "$COMPOSE_SOURCE/internal/e2e/fixtures/network-test/compose.yaml"
+python3 -B runtime/pod/verify-engine-devcontainer.py --dockair "$prefix/bin/dockair" \
+  --editor --template "$DEVCONTAINERS_TEMPLATES"
+./install.sh --uninstall --non-interactive --prefix "$prefix"
+```
+
+## Cross-build Docker Compose's 32-bit Alpine fixture
+
+On November 27, 2026, the stock ARM64 builder ran `dockair compose build`
+with Docker Compose v5.8.0's unchanged `compose-service-platform-and-no-build-platforms.yaml`
+and Dockerfile. The project specifies `platform: linux/386` on its service.
+BuildKit ran the first stage on ARM64 and loaded the 32-bit target into
+Apple's image store. Ordinary `docker image inspect` reported `linux/386`.
+`docker image ls build-test-platform:test` found the same image ID by its
+short tag, and `docker image history` included the Dockerfile's copy of `/log`.
+
+`docker image save` exported the inspected root digest. The native check
+hashed the manifest, configuration and layer blobs and read two files from
+the saved image. Alpine's `/bin/busybox` was a little-endian 32-bit x86
+ELF. The build-stage `/log` contained
+`I am building for linux/386, running on linux/arm64`.
+The manifest digest was `sha256:e9ec43a0e481e39b04dd29417ec70726a361922b10971ddde392081614ef1098`.
+Both `dockair compose up --no-build` and stock `docker create --pull=never`
+rejected execution. The test removed its tag and restored the starting SDK
+inventory, including the stopped builder.
+
+The existing Compose two-platform native check also built one tagged image
+index, then executed its ARM64 and AMD64 services on the stock runtime.
+
+With the managed Apple builder configured and the fixture tag
+`build-test-platform:test` unused, set `COMPOSE_SOURCE` to the v5.8.0
+checkout. The test checks the two source files against pinned SHA-256 sums.
+
+```sh
+DOCKAIR_TEST_COMPOSE_386_FIXTURE="$COMPOSE_SOURCE/internal/e2e/fixtures/build-test/platforms" \
+  make test-native FILTER=nativeComposeBuildsTheUpstream386ArtifactOnARM64
+```
+
+[Upstream Dockerfile and Compose fixtures](https://github.com/docker/compose/tree/v5.8.0/internal/e2e/fixtures/build-test/platforms) · [Archive verifier](../scripts/verify-compose-386-image.py)
+
+## Rebuild the app while PostgreSQL keeps serving
+
+On November 27, 2026, Docker Compose 5.8.0 recreated the Python app in the
+opt-in project twice using `up -d --no-deps --force-recreate app`. Each
+replacement had a fresh Docker ID, applied the new environment value and
+started from a clean writable root. The old container ID disappeared.
+PostgreSQL kept its Docker ID, VM boot ID and process start time throughout
+both replacements. A client running independently in the database container
+read the committed row 27 times during the first replacement and 29 times
+during the second. A repeat run recorded 28 successful samples per
+replacement and checked the external mount after each change. The app
+read a marker written by PostgreSQL, and writes as root returned `EROFS`.
+
+The same run verified that a previously created container started from its
+pinned image after a tag moved. The external volume retained its data and
+read-only protection for the app across a fresh VM. The final teardown
+removed both private image pins and the project-owned data volume.
+
+```sh
+python3 runtime/pod/verify-engine-compose.py --retag --external-volume --recreate-app
+```
+
+Gateway tests also exercised cancellation of a staged replacement and a
+gateway restart after the host installed the replacement but lost its reply.
+The retry selected the same new ID and started its process.
+[Lifecycle tests](../Tests/DockAirCoreTests/EnginePodLifecycleTests.swift)
+
+VS Code 1.148.0 and Dev Containers 0.469.0 opened the pinned official
+PostgreSQL template, then ran `remote-containers.rebuildContainer` after a
+Dockerfile edit. The app container and image IDs changed. The database
+container, VM boot ID and PostgreSQL start time stayed the same. The new
+app read the original committed row over loopback. A fresh editor session
+saved the document and ran a task as the non-root `vscode` user. A second
+run added a fresh `ENV` value to the Dockerfile and read the exact value
+from the rebuilt app through `docker exec`.
+
+```sh
+python3 runtime/pod/verify-engine-devcontainer.py --editor --rebuild --template "$DEVCONTAINERS_TEMPLATES"
+```
+
+After both client checks, the stock gateway passed its native Compose DNS,
+published-port isolation and Compose Watch tests. Each named test ran once.
+The final Apple SDK inventory matched preflight, with one stopped builder,
+one network, zero native volumes and 40 image references. The Apple
+Container service was returned to its original stopped state.
+
+## Cold starts through Docker Compose and Dev Containers
+
+On November 23, 2026, three native startup scenarios began with an empty project on a
+separate DockAir gateway. Each gateway selected one Compose project with
+`DOCKAIR_ENGINE_POD_PROJECT`. Docker Compose 5.8.0 and Dev Containers CLI
+0.89.0 issued the Engine requests. In the stock control, Compose created the
+database and rejected the Python service at `network_mode: service:db`.
+`docker compose down --volumes` cleaned up that partial create.
+
+| Entry point | Native result |
+| --- | --- |
+| `docker compose up --pull never -d` on Compose 5.8.0's unchanged `internal/e2e/fixtures/network-test/compose.yaml` | The four original ARM64 images ran on three VMs. Docker reported four project networks, six IPv4 endpoints and two published TCP ports. Both the web route `/words/noun` and the direct API route `/noun` returned `bicycle`. MariaDB reached PostgreSQL over loopback and the API over the common bridge. It could neither resolve nor connect to the web server on its disjoint bridge. IDs, addresses and ports survived a gateway restart. The second project's conflicting network name was rejected, and Compose removed the first project and its listeners. |
+| `docker compose create --pull never`, then `docker compose up -d` on the repository's Python/PostgreSQL pair | Docker reported both containers as created while a workspace startup marker was absent. Starting the pair produced the marker once and the app issued authenticated PostgreSQL queries through loopback. Stop/start and a gateway restart preserved Docker IDs. After down/up, the pair had new IDs and a new VM. A row committed on the previous VM remained in the named volume. The final `down --volumes` removed the volume disk. |
+| `devcontainer up --workspace-folder …` on the official PostgreSQL template | The CLI created the editor and database from an empty project. The two upstream configuration files stayed byte-identical and the Dockerfile used its template default. Workspace labels found the returned editor ID, `vscode` edited the workspace as a non-root user, and PostgreSQL returned `127.0.0.1` as the client's address. An inserted row was read back. `docker compose down -v` removed project containers, networks and volumes. |
+
+A separate cold VS Code acceptance used the same unchanged template revision
+and cached PostgreSQL manifest. VS Code **1.148.0** with Dev Containers
+**0.469.0** invoked `remote-containers.reopenInContainer` from the local
+checkout. The extension performed the first `up` with the app image tag
+absent beforehand. The editor saved the same document twice and ran both
+versions as `vscode` (UID 1000). Independently authenticated PostgreSQL
+queries succeeded over loopback. The extension-created external `vscode`
+cache and its marker survived `docker compose down -v`. The test then removed
+that private cache. Before external volume support, the same cold open failed
+with `No such project volume: vscode`. A later run also rebuilt the app while
+the database kept serving. [Editor setup](DEVCONTAINERS.md#open-the-local-checkout-in-vs-code) · [Live rebuild](#rebuild-the-app-while-postgresql-keeps-serving)
+
+The four-service Compose file had SHA-256
+`197558e35d12a96cadaa36048f31a862ffdefe85dcc455ece3b91de11445f432`.
+The Dev Containers template revision was
+`21724ab04e0d7c580070c693f707105e33fc246c`. Its Compose file had SHA-256
+`7bd74fb4c472aa2f2d6252cf6d324784536631b6cc5d7d6a97df358171fd04e0`
+and its `devcontainer.json` had SHA-256
+`b83d63457775b36421cf8b6425922a6a33f11203fadba69228566e9c934b8051`.
+[Upstream template](https://github.com/devcontainers/templates/tree/21724ab04e0d7c580070c693f707105e33fc246c/src/postgres)
+
+Run the verifiers from the repository root with stock Apple Container running,
+the signed DockAir binary, local ARM64 images and the pod build prerequisites.
+The third check also needs a working Buildx setup, the Dev Containers CLI
+installed under `examples/devcontainers` (or its JS entry point via
+`--cli`), the pinned template checkout and a locally cached `postgres:latest`.
+Each verifier opens its own gateway and supplies its own project name.
+
+```sh
+python3 runtime/pod/verify-project-network.py --engine \
+  --compose "$COMPOSE_SOURCE/internal/e2e/fixtures/network-test/compose.yaml"
+python3 runtime/pod/verify-engine-compose.py
+python3 runtime/pod/verify-engine-devcontainer.py --template "$DEVCONTAINERS_TEMPLATES"
+python3 runtime/pod/verify-engine-devcontainer.py --editor --template "$DEVCONTAINERS_TEMPLATES"
+```
+
+In a second native run of the pair, `docker compose create` selected a
+test-owned tag pointing to Python. The verifier moved that tag to Alpine
+3.22 and issued `docker compose start` for the existing IDs. Docker inspect
+kept the original image ID and the app executed **Python 3.12.16**.
+Loopback SQL, stop/start and gateway restart passed. A fresh VM read the
+retained database row. The final `down --volumes` removed the private
+image pins, VM disks and volume disk. To repeat this case, also cache
+`alpine:3.22` and run `python3 runtime/pod/verify-engine-compose.py --retag`.
+
+With `--retag --external-volume`, Docker Compose also attached one existing
+directory volume to PostgreSQL read-write and to the app read-only. PostgreSQL
+wrote a marker that the app read. A write from the app as Linux root returned
+`EROFS`. Docker rejected removal of the attached volume. After gateway restart
+and project teardown, a fresh VM read the original marker and both access
+modes worked again. The external volume kept the second marker through
+`down --volumes`, which removed the project-owned database disk. The verifier
+then removed its external volume by name.
+
+A focused lifecycle test also injected an image-release failure, reopened
+the gateway state and verified that recreating the service released the old
+pin. [Lifecycle tests](../Tests/DockAirCoreTests/EnginePodLifecycleTests.swift) · [Gateway setup and scope](COMPOSE.md#start-a-shared-network-namespace-with-docker-compose)
+
+## Transitive Dev Container Features from an OCI registry
+
+The installed Dev Containers CLI 0.89.0 published three Features to a
+disposable authenticated HTTPS registry on this Mac. The workspace declared
+only the consumer by tag. Its manifest pinned the intermediate Feature by
+digest, which in turn pinned the producer. After publication, the registry
+observed authenticated downloads of all three installer layers. The CLI's
+lockfile recorded the expected dependency edges and manifest digests.
+
+The stock Apple builder ran the installers against the cached Alpine 3.22
+Dev Containers base with build networking disabled. In the resulting ARM64
+workspace, `devcontainer exec` ran as UID 1000 and read the fresh producer
+token with both downstream installers' suffixes. It also read the recorded
+sequence `producer → intermediate → consumer`. The native run passed in
+15.31 s and restored the starting container, network, volume and image
+inventory, including the builder's stopped state. The test's TLS trust and
+credentials apply only to its private processes.
+[Reproduce the Feature check](DEVCONTAINERS.md#install-transitive-features-from-an-oci-registry)
+
+The installed VS Code 1.148.0 client and Dev Containers extension 0.469.0
+also opened a fresh checkout through `remote-containers.reopenInContainer`.
+The extension's first `up` fetched all three private Feature layers and
+locked their manifest digests. Two saved editor tasks ran as UID 1000 in
+the resulting workspace. Each checked the fresh producer token after both
+downstream transformations and the recorded installation order. The native
+run passed in 140.114 seconds and restored the original SDK inventory.
+[Installed editor verification](DEVCONTAINERS.md#open-the-feature-workspace-in-vs-code)
+
+## Four-service Compose project networking
+
+On November 23, the signed DockAir CLI ran Docker Compose 5.8.0's unchanged
+`internal/e2e/fixtures/network-test/compose.yaml` on Apple Silicon. All four
+original Linux/ARM64 images ran. Linux boot IDs identified three VMs.
+MariaDB shared PostgreSQL's network namespace and reached PostgreSQL through
+loopback. The three services that requested `init: true` ran under `/.cz-init`.
+
+Docker Compose listed the four running services. Docker network inspection
+reported the four named networks and six endpoints. DNS returned the peer
+address on the caller's shared network. From MariaDB, the Java API answered
+on its database-side address. The web service was unreachable there both
+by name and by its actual IPv4 address. Through the Mac's published ports,
+both the web route `/words/noun` and the API route `/noun` returned a JSON
+word. A second project using the fixture's same explicit network names
+failed before it created any containers, and the first project kept serving.
+The service IDs, addresses, network IDs and port bindings survived
+a gateway restart. After `pod down --volumes`, Compose listed no members,
+the four networks disappeared and both TCP listeners closed.
+
+Run the verifier with stock Apple Container started, the original ARM64
+images and vminit snapshot in its store, and a local Compose 5.8.0 checkout.
+The verifier checks the fixture checksum and prints the image manifest
+digests, assigned ports and results. The pod command owns startup and
+teardown. The unmodified Docker CLI performs discovery, inspection and exec.
+
+```sh
+python3 runtime/pod/verify-project-network.py \
+  --compose "$COMPOSE_SOURCE/internal/e2e/fixtures/network-test/compose.yaml"
+```
+
+[Project networking commands and prerequisites](../runtime/pod/README.md#project-networking)
+
+With the final build on stock Apple Container, the service DNS regression
+passed in 60.60 s, published-port survival in 8.35 s and Compose Watch in
+36.09 s.
+
+## Attach VS Code to a running Compose pod
+
+On November 23 a private DockAir gateway exposed a Swift 6.3 Noble editor and
+PostgreSQL 17.6 Alpine from one opt-in pod. Docker listed and inspected both
+members. Docker Compose 5.8 found the editor by service name using the actual
+service hash from `docker compose config --hash`. Docker exec round-tripped
+2,097,152 binary bytes, kept stderr separate and returned guest exit code 37.
+An exec as UID 65534 used the requested working directory and environment, and
+a TTY exec observed a real terminal. Docker logs returned the last stderr line.
+
+The Dev Containers CLI discovered the editor from its workspace labels.
+`devcontainer up --expect-existing-container` returned the running pod's
+original Docker ID and executed the configured `postStartCommand` in its bind
+mount. `devcontainer exec` applied `workspaceFolder` and `remoteEnv`
+and wrote a file back to the Mac. VS Code
+1.147.0 with Dev Containers 0.469.0 then attached through its
+**Attach to Running Container** flow. Its document API saved two edits in
+`/workspace`. A fresh challenge in the second edit matched the Mac file.
+After restarting just the gateway, Docker resolved the same container ID and
+read the saved workspace file. Pod teardown removed both IDs.
+
+Use a running stock Apple Container service with the local ARM64 snapshots for
+`swift:6.3-noble` and `postgres:17.6-alpine`, a built DockAir CLI, and the
+Dev Containers CLI installed under `examples/devcontainers`. The editor option
+opens a disposable VS Code profile. Select **Got It** on its attachment prompt
+for this locally generated test workspace.
+
+```sh
+python3 runtime/pod/verify-gateway.py --editor
+```
+
+[Pod lifecycle and Docker client commands](../examples/compose-pod/README.md)
+
+## First pod start from a local image
+
+A Docker API image load imported a fresh ARM64 Python image whose final
+filesystem layer and environment each contained a new marker. After the
+load the Apple store contained the OCI manifest and layers and had no
+snapshot for that manifest. Ordinary `dockair compose pod up` unpacked the
+image through the stock Apple service and started the editor and PostgreSQL.
+The editor read both markers and queried the database over `127.0.0.1`,
+returning 42. Cleanup removed the generated tag and snapshot and restored
+the starting container, network, volume, image and snapshot inventories.
+
+```sh
+python3 runtime/pod/verify-first-up.py
+```
+
+## Upgrade PostgreSQL while editing in VS Code
+
+On November 23 the signed CLI started a two-service pod with
+`dockair compose pod up --live-replacement`. VS Code attached to the Swift
+editor and saved a document. From the editor, a SQL client authenticated
+to PostgreSQL 17.6 over loopback and committed a unique row to a named
+volume. After the Compose image changed, a second `dockair compose pod up`
+started PostgreSQL 17.12. Its executable checksum and Docker ID changed.
+The editor kept its PID namespace, PID 1 start time and VM boot ID. An
+already-open interactive command in that editor still exchanged messages.
+
+The PostgreSQL cluster identifier, the host volume inode and the saved row
+all matched. A repeated `up` kept the new provider ID. A subsequent update
+with a missing entrypoint failed and restored the running 17.12 provider
+under that same ID. VS Code then saved a fresh challenge into the original
+open document and the Mac read it back. Restarting the gateway preserved
+the editor ID. Teardown removed the pod from Docker's inventory.
+
+To run this check, also prepare the local ARM64 snapshot for
+`postgres:17-alpine` at a later 17.x version than `postgres:17.6-alpine`.
+The SQL test client uses Go and the version of lib/pq pinned in the fixture.
+
+```sh
+python3 runtime/pod/verify-gateway.py --editor --live-replacement
+```
+
+[How to enable live replacement](../runtime/pod/README.md)
+
+The November 23 stock regression run passed service DNS in 59.71 s,
+published-port survival in 7.76 s and Compose Watch in 39.16 s. Each case
+ran once. After the pod, image and networking checks, the stock inventory
+matched its original stopped builder, one network, zero volumes and 40
+image references. The Apple Container service returned to its stopped state.
+The final repository check passed 813 Swift tests, 179 Node tests and 15
+Bun tests, with 162 gated Swift tests skipped. All 14 Python pod-host
+regressions passed. The Swift suite includes a regression for releasing a
+socket alias directory lock as soon as an install or removal finishes.
+
+## PostgreSQL restart in a running Compose pod
+
+The signed `dockair compose pod` CLI started Python 3.12 Alpine and PostgreSQL
+17.6 Alpine in a single VM on Apple Silicon. They shared a boot ID and network
+namespace and had separate PID namespaces and mount namespaces. Python
+authenticated over loopback. PostgreSQL rejected an incorrect password
+with SQLSTATE `28P01`. The editor exchanged files with the Mac in both
+directions, and noninteractive exec preserved binary output and exit code 37.
+
+Sending SIGQUIT to the database's PID 1 triggered one automatic restart.
+The editor kept its original process, the database kept its writable root,
+and the committed row remained readable. A full pod down and up created a
+new VM and recovered the row from the named volume. A final
+`down --volumes` removed that volume. This exercises the explicit pod CLI.
+The stock Docker gateway continues to use the standard Apple runtime.
+
+```sh
+python3 runtime/pod/verify-compose.py
+```
+
+[Example and prerequisites](../examples/compose-pod/README.md)
+
+After the pod checks, the stock runtime passed service DNS (58.014 s),
+published-port survival across another network's lifecycle (8.055 s),
+and Compose Watch with gateway recovery (35.392 s). Each selected test
+ran exactly once. Postflight found the original stopped builder, one network,
+zero volumes and 40 image references. The Apple Container service was then
+stopped and its launch service was confirmed unloaded.
+
+`make check` passed 809 Swift tests, 179 Node tests and 15 Bun tests.
+The offline Swift run skipped 162 gated tests. The three Python pod-host
+tests also passed.
+
+## Named builders and Dev Container workspaces
+
+On stock Apple Container 1.7.1 the signed `dockair compose` CLI selected two
+independent BuildKit workers by name. The direct build and a linked Bake
+build on the selected worker saw the same worker identity and cached UUID.
+The second worker built an ordinary image and refused three requests for
+entitlements it had disabled. The CLI flag took precedence over
+`BUILDX_BUILDER`. The native test passed in 33.052 seconds. Across 40 files
+from Docker Compose 5.8.0, the upstream CLI normalized 37, and DockAir's
+full project validator accepted 34 of those. [Corpus and builder semantics](COMPOSE.md#coverage-of-upstream-compose-projects)
+
+The unchanged `build-test/privileged` and `build-test/entitlements` projects
+from that checkout each built from scratch on their own named Apple worker.
+The Dockerfile printed an effective capability mask of `000001ffffffffff`,
+including `CAP_SYS_ADMIN`. Both resulting Alpine 3.24.4 images ran through
+the gateway with the ordinary runtime mask `00000000a80425fb`. Teardown
+restored the original inventory.
+
+Binding a workspace and one of its files separately passed all four
+read-only and read-write combinations in both mount orders. The Dev
+Containers CLI then opened a read-only checkout with a writable child file.
+The guest changed the declared file, and writes to its sibling failed.
+The mount behavior survived restart. The test passed in 31.089 seconds.
+The broader workspace regression also passed in 43.602 seconds. Its twelve
+host atomic-replace and rename observations took 0.861–1.229 seconds to
+reach the guest. Workflows that require immediate visibility still need a
+Linux-volume checkout.
+[Workspace examples](DEVCONTAINERS.md#workspace-consistency-on-stock-apple-container)
+
+The official Docker-outside-of-Docker Feature 1.10.3 ran on the Swift
+Ubuntu Noble image. From the workspace, Linux Docker CLI 29.10.0 used the
+fixture's forwarded DockAir socket to create a separate Alpine container,
+run a job on a host bind, inspect its zero exit status and remove it. Both
+the Mac and the Dev Container read the job's output. The tagged Feature
+image and the native runtime inventory were restored. The test passed in
+41.096 seconds.
+
+```sh
+DOCKAIR_TEST_COMPOSE_BUILD_ENTITLEMENTS=1 make test-native FILTER=nativeDockAirComposeSelectsBuilderAndEnforcesEntitlements
+DOCKAIR_TEST_WORKSPACE_BINDS=1 make test-native FILTER=nativeDevContainersWorkspaceAndFileBinds
+DOCKAIR_TEST_DEVCONTAINERS_OUTSIDE_DOCKER=1 make test-native FILTER=nativeDevContainersOutsideDocker
+```
+
+## Shared loopback in an opt-in VZ pod
+
+On the same Mac, Apple's Containerization 0.54.0 SDK booted two predeclared
+Python containers in one `LinuxPod`. Each had its own writable ext4 clone.
+The client read a fresh challenge from the server over HTTP and exchanged
+a second challenge over UDP on `127.0.0.1`. Both reported the same boot ID
+and network namespace, different PID and mount namespaces, and could read
+only their own root-file markers. The experiment used the stock guest init
+and kernel with no NIC or host directory mounts. The client completed both
+protocol checks 715 ms after pod creation began. A fresh run with the
+standalone verifier built from the repository completed them in 724 ms.
+Both runs shut down the pod and removed all three private disk clones.
+
+This probe exercises the SDK directly. DockAir's stock runtime creates one
+VM per container. In the opt-in pod, the gateway presents the members as
+distinct Docker containers and rediscovers them after a gateway restart.
+The optional live-replacement mode stages a new provider root over VirtioFS
+and attaches it as a guest loop device. [Run the pod verification](../runtime/pod/README.md)
+
+## Building the official Python and PostgreSQL Dev Container image
+
+DockAir built the app from the published Dev Containers `postgres` template
+3.0.2 with `dockair compose build --builder WORKER`, with no service name.
+The Compose file matched upstream byte for byte. The Dockerfile used the
+template's default `3.15-trixie` substitution. The loaded image ran Python
+3.15.2, returned 42 from a SQLite query and retained `PYTHONUNBUFFERED=1`.
+The build created no service containers, networks or volumes. On the stock
+runtime, `up` rejected the template's shared service network namespace
+before allocating resources.
+[Upstream template at the verified revision](https://github.com/devcontainers/templates/tree/21724ab04e0d7c580070c693f707105e33fc246c/src/postgres)
+
+A subsequent native run started the full template through the explicit
+`dockair compose pod up` command. The Compose file retained its original
+SHA-256, `7bd74fb4c472aa2f2d6252cf6d324784536631b6cc5d7d6a97df358171fd04e0`.
+The app ran Python 3.15.2 and connected as `postgres` to PostgreSQL 19.0
+at `127.0.0.1`. Edits crossed the upstream `/workspaces` bind in both
+directions. A second pod generation reopened the same ext4 volume and read
+the committed row. `down --volumes` removed the volume, and the final
+Apple Container inventory matched the starting inventory. In a later run,
+Dev Containers CLI 0.89.0 discovered the editor from the unchanged upstream
+workspace configuration. Ordinary `devcontainer up --workspace-folder .`
+returned the prestarted editor's original ID. `devcontainer exec` used
+`/workspaces/project` as the `vscode` user, wrote a file to the Mac and
+committed and retrieved a PostgreSQL row. Both commands used the workspace
+path alone.
+[Opt-in pod commands](../examples/compose-pod/README.md)
+
+A second native build used a profile-hidden dependency for its base image.
+The named and unscoped builds reused the same cached step. Editing the
+producer changed both image IDs and the value printed by its child.
+The test passed in 21.417 seconds and restored all 40 native image references.
+[Build selection and profile behavior](COMPOSE.md#build-an-image-from-a-sibling-service)
+
+The final SDK inventory matched the starting state across the named builds,
+Dev Container workflows and pod experiments. It contained one stopped
+builder, one network, zero volumes and 40 image references. The Apple
+Container service returned to its original stopped state.
+
+## Compose internal networking on the stock Mac
+
+The internal networking test ran three services on stock Apple Container
+1.7.1. The private-only guest and a dual-homed peer exchanged HTTP responses
+by service alias. The private-only guest timed out against a healthy endpoint
+on the routed subnet and against the same public Docker Hub address that the
+dual-homed peer reached on TCP 443. Apple reported the private network as
+`hostOnly` and the routed network as `nat`. The Mac fetched the dual-homed
+service through its published loopback port. The private-only service had
+no effective port mapping or Apple port forward.
+
+The first run exposed a DNS selection error. The dual-homed service had
+selected a helper attached only to the private network. After the fix, the
+guest used the routed helper and received eight IPv4 answers for the
+registry. The private-only guest's helper returned SERVFAIL with zero answers
+for both the registry and a fresh unknown name. The complete check took
+52.110 seconds. In the upstream Compose bridge project, one-off jobs from
+both service definitions read their declared config or secret from the
+expected path. [Run the isolation check](COMPOSE.md#internal-networks) · [Resolver selection](SERVICE_DNS.md)
+
+Gateway priority, multi-network service DNS, and DNS plus published ports
+on the default bridge passed their native regressions. Postflight matched
+the original container, network, volume and image inventory, and the Mac's
+Apple Container service returned to its original stopped state.
+`make check` passed 805 Swift, 179 Node and 15 Bun tests. The offline
+Swift run skipped 159 gated tests. An earlier run exceeded the two-second
+wall-clock assertion in the BuildKit solve-order test. The complete rerun
+passed with the same assertion.
+
+## Upstream Compose builds and host-backed named volumes
+
+On stock Apple Container 1.7.1, the signed CLI built the child from Docker
+Compose 5.8.0's `build-dependencies` project. Running the child printed the
+file inherited from its producer. After the local tags were removed and the
+file was edited in the checkout, another build produced a different image
+digest and the child printed the new text. Both builds used the local
+managed builder.
+
+The upstream Watch fixture built its inline Alpine Dockerfile. An edit under
+`./data` reached the running container at `/app/data`. The container ID and
+start time stayed the same. In the upstream nginx fixture, data written to the
+named bind volume was visible in both directions and survived `down --volumes`.
+A separate Redis and read-only backup pair shared a host directory and
+retained its database file after teardown.
+
+The upstream SSH fixture built with its own sample identity and compared
+the forwarded public key with the one in the checkout. In the upstream
+`attach-restart` fixture the failing Alpine process printed exactly three
+lines, exhausted its two retries and returned status 1. This check used
+detached startup, inspect, logs and wait.
+
+A signed CLI test passed a Dockerfile on stdin with its original whitespace
+and dollar signs, read files from its regular context, and rejected a
+`COPY` blocked by `.dockerignore` while the running service remained
+available. The native SSH test required a named grant, built with a disposable
+SSH agent, and verified the resulting Ed25519 signature on the Mac.
+[Compose coverage and examples](COMPOSE.md#coverage-of-upstream-compose-projects) · [Host-backed volumes](LINUX_VOLUMES.md#automatic-backing-for-named-volumes)
+
+The sibling regression also verified cache reuse. An unchanged producer
+step returned the same generated UUID while both image digests changed
+and the child returned the updated file. Separate native checks passed for
+DNS and a published port on the default bridge, Watch rebuild, file secrets,
+cross-worker cache transfer and per-platform SBOMs. The run restored the
+starting inventory of one stopped builder, one network, zero volumes and
+40 image references. The offline `make check` passed 799 Swift, 179 Node
+and 15 Bun tests. The 158 gated Swift tests were skipped in that offline run.
+
+## Upstream lib/pq against PostgreSQL 18
+
+The signed DockAir CLI started the `pg18` service from lib/pq v1.12.3's
+original Compose file on stock Apple Container 1.7.1. The release's SQL
+and TLS setup ran with its declared `postgres:18` image and loopback port
+5432. Go built Linux ARM64 test binaries on the Mac and ran them as the
+`postgres` user inside the database guest. The TLS hostname aliases existed
+only in that disposable guest.
+
+All six test-bearing packages passed, including 157 top-level tests and
+examples and 812 subtests. None skipped. Changing a disposable copy of
+`TestSimpleQuery` to select 42 made its original expectation of 1 fail.
+Restoring the original source made the test pass on the same database
+boot. The documented one-command verifier reproduced the full run, the
+intentional failure and recovery, and restored its starting inventory.
+[Repeat the lib/pq qualification](../examples/upstream-libpq/README.md)
+
+## Compose cache transfer between independent workers
+
+The signed `dockair compose build` used `build.cache_from` to import a
+local OCI cache from an isolated Apple worker. Running the resulting
+image returned the same UUID the other worker had generated in its
+Dockerfile. For a new input, the managed builder generated another UUID
+and exported it with `build.cache_to`. The separate worker recovered
+that UUID from the exported cache. Its `--no-cache` build generated a
+third UUID. The stock native check took 14.050 seconds and restored the
+original builder state and 40 native image references. [Native cache test](../Tests/DockAirCoreTests/NativeComposeBuildCacheTests.swift)
+
+A separate signed Compose check stopped and resumed a service that used
+`stop_signal: SIGUSR1` and `stop_grace_period: 3.75s`. Docker inspect
+reported the requested signal and a three-second timeout. The handler
+finished a delayed write during shutdown. The restored container read
+it back, and its dependency kept its boot ID through the targeted stop.
+With `init: true`, the dependency ran Apple's `/.cz-init` as PID 1 and
+its `sleep 300` workload as a direct child. The service with `init: false`
+ran its shell as PID 1. The final 10.922-second check restored the starting
+container, network, volumes and all 40 native image references, and the
+Apple service returned to its original stopped state. [Stop and resume a service](COMPOSE.md#stop-and-resume-services)
+
+## Build a named Compose service for ARM64 and AMD64
+
+The signed `dockair compose build app` built the requested service while an
+unselected sibling named a missing Dockerfile. Both platforms loaded under
+one local tag. The test exported the tag with `docker image save`, hashed
+the saved descriptors and checked each platform's software bill of materials
+against the package actually installed in its filesystem. Syft 1.51.0 listed
+the corresponding npm package at version 1.2.3 on both architectures.
+Each maximum-level provenance statement named the correct runnable manifest
+and contained three build steps. The check took 10.451 seconds and restored
+the stopped builder and original image references. [Native verifier](../Tests/DockAirCoreTests/NativeDockerDriverSBOMTests.swift)
+
+## Compose rebuilds with updated provenance
+
+Four signed `dockair compose up --build` runs on stock Apple Container
+exercised a running ARM64 service. Switching from minimum to maximum
+provenance changed both the installed image index and the
+provenance statement digest. The runnable manifest and Linux boot ID
+stayed the same. A second maximum-provenance build also preserved the live
+container. After editing a file copied into the image, the next build
+installed a different runnable manifest and replaced the guest. The new
+guest returned the edited bytes through `docker exec`. The test read each provenance statement
+from the native content store, checked its subject and restored the
+original inventory. The four builds took 20.508 seconds together.
+[Native rebuild check](../Tests/DockAirCoreTests/NativeComposeAttestedRebuildTests.swift)
+
+## Linux capabilities in a Compose service
+
+The signed DockAir CLI and Docker Compose 5.8.0 both applied the two
+capability drops used in the SwiftNIO SSL checkout. In the stock Linux guest,
+the workload's effective, permitted and bounding masks changed from
+`a80425fb` to `a80401fb`. Dropping `ALL` and adding back `CHOWN`,
+`IPC_LOCK` and `NET_BIND_SERVICE` produced `4401` in all three masks.
+The control service kept its container ID and its original masks.
+
+Adding an exact duplicate preserved the worker in both clients. Reversing
+the two distinct drops preserved the running worker in DockAir and caused
+Docker Compose to replace it. Both workers received identical Linux
+capabilities. The checks took 38.336 seconds with DockAir and 51.337
+seconds with Docker Compose. [Service configuration](COMPOSE.md#set-linux-capabilities-for-a-service) · [Native verifier](../examples/compose-development/verify-capabilities.mjs)
+
+## Read-only services and host aliases in Compose
+
+DockAir Compose and Docker Compose 5.8.0 both started a read-only Python
+service on the stock runtime. Writing to the root filesystem returned
+`EROFS` even as root. The non-root process wrote to an 8 MiB `/tmp`, a
+16 MiB `/var/tmp` and `/dev/shm`. A 4 MiB read-only tmpfs denied writes.
+The guest reported the declared mount flags and modes. Repeating `up` kept
+the container and its scratch files. Raising `shm_size` from 12 to 24 MiB
+recreated the service, applied the new capacity and cleared its scratch files.
+[Filesystem verifier](../examples/compose-development/verify-tmpfs.mjs)
+
+In a separate two-service checkout, both clients applied `extra_hosts` from
+map and list syntax. A non-root process looked up IPv4 and IPv6 entries and
+made HTTP requests using the configured names. The `host-gateway` entry
+matched the guest's default IPv4 route. Equivalent declarations kept the
+existing app. Moving an alias from the peer to loopback replaced only the
+app, and the next HTTP request returned the app's own response. Both checkouts
+restored the initial runtime inventory. [Host alias verifier](../examples/compose-dns/verify-extra-hosts.mjs)
+
+The subsequent stock-runtime acceptance run passed eleven individual native
+checks covering Compose capability controls in both clients, attested rebuilds,
+two-platform builds and SBOMs, build secrets, Watch, DNS and published ports,
+host aliases, tmpfs and one-off jobs. Watch kept both HTTP replicas available
+after a failed build, then served the corrected image on both replicas while
+their dependency kept its boot ID. Each named check ran once in its own
+process. The final inventory matched the initial stopped builder, one network,
+zero volumes and all 40 image references and digests. The Apple service
+returned to its initial stopped state. The accompanying `make check` passed
+784 Swift, 179 Node and 15 Bun tests, with 152 opt-in Swift tests skipped in
+that command. [Watch verifier](../examples/compose-watch/verify-dockair.mjs) · [Inventory check](../Tests/DockAirCoreTests/NativePhase2ProfileTests.swift)
+
+## VS Code rebuild of a Compose workspace
+
+The installed VS Code Dev Containers extension rebuilt the Python app in the
+Python/PostgreSQL checkout on stock Apple Container 1.7.1. The editor saved
+a document and the app committed a row through its database connection.
+After a Dockerfile change, VS Code dispatched `remote-containers.rebuildContainer`.
+The new app had a different container ID, image digest and Linux boot ID.
+The editor read the original text and completed a second clean save 13.361
+seconds after the command. Both lifecycle hooks ran once in each app guest.
+
+The database kept its container, boot ID, cluster ID, ext4 volume and committed
+row. The check read the row through the replacement app and independently from
+PostgreSQL. The full native case took 53.873 seconds with a 2 GiB editor guest.
+Closing the isolated profile restored both the gateway and Apple inventories.
+[Run the editor check](DEVCONTAINERS.md#compose-workspace-in-vs-code)
+
+## One-off Compose jobs on stock Apple Container
+
+The signed CLI and Docker Compose 5.8.0 both ran a maintenance job with a
+quoted `--entrypoint`, including an empty argument. Clearing the entrypoint
+with `--entrypoint=` ran the supplied command directly. On a separate Node
+service whose image declares both process defaults, both clients applied
+`entrypoint: []` and `command: []` across two service generations. The tests
+checked the running process's argument vector in `/proc/1/cmdline`.
+
+The same project set `deploy.resources.limits` for that Node service. The
+first container's `cpu.max` was `100000 100000` and `memory.max` was
+268435456 bytes (256 MiB). After increasing both limits, the replacement
+had `200000 100000` and 402653184 bytes (384 MiB). An unchanged `up` kept
+the replacement ID and the database-serving primary kept its original ID.
+The expanded case took 75.560 seconds with DockAir and 76.328 seconds with
+Docker Compose. [Native verifier](../examples/compose-run/verify.mjs)
+
+The signed `dockair compose run` CLI and Docker Compose 5.8.0 both passed
+the same migration on Apple Container 1.7.1. A detached `--no-deps`
+maintenance job started before either the primary service or its dependency.
+It took its own name and had no service aliases or published ports. A second
+job waited for a healthy HTTP seed service, read a pipeline through EOF,
+combined the input with service and command-line environment values, and
+committed the result to SQLite. A newly started primary service read the
+same database from its named volume and served it over loopback.
+
+A preview job inherited the primary's command, opted into the service aliases
+and published ports, and served the database on a second loopback port. A
+failing job preserved empty and option-like arguments, returned exit code
+37, and delivered its diagnostic to stderr. Both foreground jobs used
+`--rm`. The primary kept its original ID, guest boot and port, and the
+detached maintenance job stayed running. Final cleanup restored all 40
+native image references and the starting container, network and volume
+inventory for each client. DockAir took 41.454 seconds and Docker Compose
+took 45.263 seconds. A separate run of the documented migration example
+returned `migration-ready` from a second job after the first had exited.
+[Run the migration example](COMPOSE.md#run-a-one-off-migration-or-test) · [Native verifier](../examples/compose-run/verify.mjs)
+
+## Private GHCR and ECR with macOS Keychain
+
+On November 22, 2026, DockAir pushed the same Linux ARM64 fixture to private
+repositories on GitHub Container Registry and Amazon ECR in Thailand. The
+GitHub Packages API reported private visibility. Both providers reported the
+same OCI index digest and both returned HTTP 401 for an anonymous read.
+
+For each provider, `docker login` reached DockAir's `/v1.45/auth` and
+received HTTP 200. A scoped helper stored the credential under a temporary
+loopback authority using Docker's upstream `osxkeychain` v0.9.3. After the
+local fixture was removed, `docker pull` retrieved the credential from
+Keychain and pulled the private index by digest. The imported root and
+Linux ARM64 platform matched on both runs. `docker logout` erased each
+temporary item, and the local image inventory returned to its starting state.
+[Repeat the private pull](INSTALLATION.md#verify-a-pull-from-a-private-registry)
+
+## Private Amazon ECR in Asia Pacific (Thailand)
+
+On November 22, 2026, DockAir pushed a scratch Linux ARM64 image to a new
+private ECR repository in `ap-southeast-7` with immutable tags. AWS
+`DescribeImages` and `BatchGetImage` reported the same OCI index digest.
+Hashing the returned manifest bytes independently reproduced that digest.
+The sole child matched the ARM64 manifest from the local fixture.
+
+The registry's HTTPS responses for both the tag and digest omitted the
+`Docker-Content-Digest` header. Both response bodies were 654 bytes and
+hashed to the index digest reported by AWS. After removing the local
+fixture, the Docker CLI retrieved a short-lived ECR password from an
+isolated helper, pulled the exact index through DockAir, and inspected it as
+`linux/arm64`. The anonymous manifest read returned HTTP 401.
+[Repeat the private pull](INSTALLATION.md#verify-a-pull-from-a-private-registry)
+
+## Live private Docker Hub push and pulls
+
+On November 22, 2026, the Docker CLI logged in through the signed DockAir
+gateway on stock Apple Container 1.7.1. DockAir inspected an existing
+private Linux AMD64 image. The repository digest matched Docker Hub's
+authenticated manifest response. Docker then used a temporary macOS
+Keychain entry to pull the same image by digest and verified its platform.
+
+The CLI also pushed a scratch Linux ARM64 image containing one synthetic text
+file to a new private tag. Docker Hub returned an index whose sole manifest
+matched the locally constructed ARM64 manifest by digest. After removing the
+local fixture references, DockAir pulled the published index by digest with
+the helper and inspected it as Linux ARM64. Docker Hub returned HTTP 401
+for each pinned image after an anonymous token exchange. The original AMD64
+tag kept its digest.
+
+Docker logout removed the temporary Keychain entry after each run. The
+final Apple Container inventory matched the starting container, network,
+volume and image lists, including all 40 image references.
+[Repeat the digest-pinned pull](INSTALLATION.md#verify-a-pull-from-a-private-registry)
+
+## Compose network priority on stock Apple Container
+
+The signed DockAir CLI and Docker Compose 5.8.0 each ran two rounds with an
+Alpine client attached to two bridges. In both rounds `front` had the higher
+attachment `priority` (10 versus 5), and Docker inspect reported it as the
+primary network for both clients.
+
+| Gateway setting | Default IPv4 route inside the guest | Guest interfaces observed |
+|---|---|---|
+| Both `gw_priority` values defaulted to zero | `192.168.66.1` on `front` | `front` on `eth0`, `back` on `eth1` |
+| `back` had `gw_priority: 20` | `192.168.65.1` on `back` | `back` on `eth0`, `front` on `eth1` |
+
+Docker inspect and the guest interfaces agreed in all four observations. The
+service-level MAC stayed on `front`, and the endpoint-specific MAC stayed on
+`back` when the interface names changed. From inside the guest, HTTP requests
+to `frontend.internal` and `backend.internal` returned the expected contents
+over their respective bridges in every round. DockAir passed in 94.359 seconds
+and Docker Compose in 87.579 seconds. Both restored the original native
+inventory, including all 40 image references.
+[Native priority verifier](../examples/compose-multinet/verify-priority.mjs) · [Compose configuration](COMPOSE.md#network-priorities-and-fixed-mac-addresses)
+
+## Dependency restarts on stock Apple Container
+
+The reference client was Docker Compose 5.8.0. Three networkless Alpine
+guests ran on the stock Apple runtime. Each case compared container IDs
+and `/proc/sys/kernel/random/boot_id` from inside the running guests.
+
+| Reference operation | Replaced containers | Guests that rebooted |
+|---|---|---|
+| `up -d --wait provider` after a provider edit | Provider | Provider |
+| Project-wide `up -d --wait` after a second provider edit | Provider | Provider and opted-in consumer |
+| Repeat unchanged project-wide `up` | None | None |
+| `restart provider` | None | Provider and opted-in consumer |
+| `restart --no-deps provider` | None | Provider |
+| Edit the provider's watched file under `watch --no-up provider` | None | Provider |
+| Edit the same file under project-wide `watch --no-up` | None | Provider and opted-in consumer |
+
+The consumer with an ordinary dependency edge kept its original ID and
+boot in all seven cases. Teardown restored the gateway inventory.
+[Restart usage](COMPOSE.md#restart-a-dependency-and-its-consumers)
+
+The signed DockAir CLI passed its stock-runtime test in 214.864 seconds.
+The final build repeated it in 214.423 seconds after the Watch retry path
+was updated to wait for a partially copied configuration to finish.
+A five-service checkout recorded each guest boot in its writable filesystem.
+The opted-in consumer rebooted exactly once on provider recreation, explicit
+restart, project-wide Watch restart, sync-and-restart, and a BuildKit rebuild.
+It retained its original container ID in every case. A Docker exec read the
+new baked marker from the rebuilt provider's new image. An unchanged `up`,
+`restart --no-deps provider` and a named provider Watch added no consumer
+boot. The ordinary consumer and the provider's prerequisite kept their
+original boots, and the separately stopped service stayed stopped through
+the restart and Watch checks. Teardown restored the stopped builder and
+all 40 native image references. To reproduce the full test, run
+`DOCKAIR_TEST_COMPOSE_RESTART=1 DOCKAIR_TEST_BUILD=1 make test-native FILTER=nativeDockAirComposeRestartPropagation`.
+[Native restart verifier](../examples/compose-restart/verify.mjs)
+
+### Startup order and replicated migrations
+
+A signed build before the readiness fix refused to start the app because a
+`service_started` prerequisite had exited with code 23. The control fixture
+used a separate health gate so that both one-shot jobs had already exited
+before the app could start. Docker Compose 5.8.0 and the corrected DockAir
+CLI both let the app start after exits 0 and 23. A separate project-wide
+`--wait` reported the failed readiness check while the app kept running.
+
+With two migration replicas, the fixture held replica 1 running and
+released only replica 2. Exit 0 allowed the consumer to run and
+`up --wait` to return. A subsequent `start --wait` reused the container
+IDs and replica 1's Linux boot. In a fresh project, exit 19 prevented the
+consumer from executing. Docker Compose left its container in the
+`created` state. DockAir had yet to create it. All five checks
+passed for Docker Compose in 80.734 seconds and for DockAir in 79.517
+seconds. Both restored the original native inventory.
+[Compare the two clients](../examples/compose-optional/verify-order.mjs) · [Dependency conditions](COMPOSE.md#run-a-migration-before-the-app)
+
+The full offline check passed 175 Node tests, 15 Bun tests and 763 enabled
+Swift tests. It skipped 138 gated Swift cases. After the native runs, the
+Apple SDK matched the original stopped builder, default network, zero
+volumes and all 40 image references and digests. Apple Container was
+returned to its initial stopped state.
+
+Run the native cases separately with the stock Alpine 3.22 image cached.
+
+```sh
+DOCKAIR_TEST_COMPOSE_ORDER_REFERENCE=1 make test-native FILTER=nativeDockerComposeDependencyOrderReference
+DOCKAIR_TEST_COMPOSE_ORDER=1 make test-native FILTER=nativeDockAirComposeDependencyOrder
+```
+
+## VS Code Rebuild Container on stock Apple Container
+
+The installed Dev Containers extension 0.469.0 in VS Code 1.147.0 ran
+`remote-containers.rebuildContainer` after a Dockerfile edit. A remote
+editor save before the rebuild reached the Mac checkout. A fresh extension
+host then opened the replacement guest, read its new baked marker and
+appended a second line to the original file. The second clean save
+completed 11.642 seconds after the command. Independent Docker exec and
+Mac reads matched both lines. The container, image digest and Linux boot
+ID all changed, and Docker reported the old workspace container removed.
+
+The first trial exposed a path comparison in the verifier. Foundation
+reported the checkout under `/tmp` while the fixture had opened it through
+`/private/tmp`. The verifier checks the writable guest destination, resolved
+host path, device and inode. In the second trial the old extension host
+deactivated during the command and canceled its outstanding promise.
+The successful run recorded one dispatch and required the new host to
+complete its own checks. Closing the private editor restored the baseline
+of zero containers and volumes, one network and 38 Docker-visible image
+references. The successful session is `/private/tmp/dockair-ide-QVvNVd/session.json`.
+[Reproduce the editor rebuild](DEVCONTAINERS.md#rebuild-a-dockerfile-workspace-from-vs-code)
+
+## Compose resource labels in the Python, PostgreSQL and Redis checkout
+
+The previous signed CLI rejected the `labels` field on the checked-in
+project's default network. On stock Apple Container 1.7.1, the updated
+CLI built its Python image and started all three services healthy from
+the same file. The Docker CLI found all three containers, the project
+bridge and both ext4 volumes by the user-supplied owner label. The same
+label was present on the built image. The Python service answered over
+its published port. A repeated `up` preserved all three container IDs.
+
+Changing the existing database volume's labels caused a conflict. All
+containers kept their IDs. Changing only the app service's labels replaced
+that container and updated its labels. PostgreSQL and Redis retained both
+their IDs and their stored values. The native case passed in 49.322 seconds
+and restored the initial SDK inventory. To reproduce with a running builder,
+use `DOCKAIR_TEST_BUILD=1 DOCKAIR_TEST_COMPOSE_LABELS=1 make test-native FILTER=nativeDockAirComposeResourceLabels`.
+[Label usage](COMPOSE.md#find-resources-by-label) · [Example Compose file](../examples/compose-rebuild/compose.yaml)
+
+### Docker Compose 5.8 event subscription
+
+The standard Compose client failed on this same project before starting
+the containers. Its event monitor read `GET /info` and reported that the
+daemon had supplied no system time. Direct requests to both `/info` and
+`/v1.45/info` confirmed the missing field. DockAir now includes the current
+UTC time with fractional seconds in `SystemTime`. The gateway regression
+reads both routes and checks that their timestamps advance.
+
+With the fix, standard `docker compose up --no-build --pull never --wait`
+brought up the project. Compose Watch rebuilt the app, the replacement
+served its edited file on a published port, and the unchanged database and
+cache retained their seeded values. The native run passed in 48.624 seconds.
+[Compose 5.8 event monitor](https://github.com/docker/compose/blob/v5.8.0/internal/logstream/monitor.go#L237-L259) · [Moby info response](https://github.com/moby/moby/blob/v28.5.2/daemon/info.go#L58)
+
+## Optional Compose dependencies on stock Apple Container
+
+Twelve reference cases ran through Docker Compose 5.8.0 against DockAir. A
+dependency missing from the file failed validation in both modes. A declared
+dependency in an inactive profile allowed the optional consumer to run and
+prevented the required consumer from starting. For both a job that exited
+with code 23 and a service with a failing health check, `up -d app` warned
+and started the optional consumer. `up -d --wait app` returned failure while
+the consumer was already running. Making the edge required blocked the
+consumer with either command. Each successful startup was checked inside
+the guest, and the run restored the initial inventory.
+
+The signed DockAir CLI passed the native comparison in 66.657 seconds using
+stock Alpine guests with a 256 MiB limit and the project's `x-stock` YAML
+anchor. The journal recorded three failed migrations and two successful
+retries in the same migration container. The required app first started
+after a successful retry. The optional health-check consumer answered three
+distinct TCP requests before the project readiness check, after that check
+failed and after the backend recovered. Its Linux boot ID stayed the same.
+The inactive profile created no guest. The test restored the original 40
+image references and the container, volume and network inventories. Run
+`DOCKAIR_TEST_COMPOSE_OPTIONAL=1 make test-native FILTER=nativeDockAirComposeOptionalDependencies`.
+[Dependency conditions](COMPOSE.md#run-a-migration-before-the-app) · [Native verifier](../examples/compose-optional/verify.mjs)
+
+The separate required-migration checkout passed in 19.206 seconds with the
+same signed release. Invalid SQL blocked the app. Two successful retries
+ran in the original migration container, and the app served the committed row
+over its original published port. [SQLite checkout](../examples/compose-migration/compose.yaml)
+
+## Compose replicas on stock Apple Container
+
+The previous signed DockAir CLI rejected `up --scale`. It started the
+initial web container in the upgrade test. The new release added a second
+replica while preserving the first container's ID, Linux boot ID and
+published port. Indexed exec reached each guest, and the client resolved
+both guest addresses by service name. A named directory carried writes
+between guests while their anonymous cache volumes remained independent.
+
+Watch delivered a host edit to both guests. Scaling up while the host tree
+was idle initialized the third guest, and a subsequent edit reached all three.
+An overlay with `deploy.replicas: 2` and a new environment value replaced
+the first two guests with their original caches and removed the third.
+After a gateway restart, stop and start resumed both replicas with their
+original container IDs. Scaling to zero removed all service DNS answers,
+kept the dependent client and detached the anonymous disks. Bringing one
+replica back gave it a fresh cache and preserved the shared data.
+The native upgrade test passed in 133.479 seconds with an unchanged SDK inventory.
+
+An independent run with Docker Compose 5.8 on the same Mac also kept its
+healthy client and both detached anonymous volumes after scaling its
+dependency from two to zero. To repeat the DockAir case, use
+`DOCKAIR_TEST_COMPOSE_REPLICAS=1 make test-native FILTER=nativeDockAirComposeReplicas`.
+Set `DOCKAIR_TEST_PREVIOUS_BINARY` to the signed pre-replica CLI to exercise
+the upgrade path. [Replica example and CLI usage](COMPOSE.md#scale-a-service)
+
+The native Watch rebuild case deliberately broke a Dockerfile `COPY` while
+two replicas served HTTP. Both original guests kept serving their original
+image. Restoring the edited file triggered one successful build. Both
+replacement guests served the corrected image, with a distinct loopback
+port for each. The dependency kept its ID, start time and Linux boot ID.
+The case passed in 74.078 seconds. Reproduce with
+`DOCKAIR_TEST_COMPOSE_ENGINE_WATCH=1 DOCKAIR_TEST_BUILD=1 make test-native FILTER=nativeDockAirWatchRebuild`.
+
+The single-replica Watch regression also passed in 41.463 seconds. It exercised
+atomic saves, rename and delete, an unprivileged hook, retry after a failed
+hook, restart and reattachment. All three native cases ran once with zero
+skips. The final Apple SDK inventory matched the stopped builder, default
+network, zero volumes and 40 image references and digests recorded at startup.
+Apple Container returned to its initial stopped state. The full local
+`make check` passed 175 Node tests, 15 Bun tests and 743 enabled Swift
+tests, with 133 gated Swift cases skipped. Native reports are under
+`.build/temp/compose-replicas-S7XRBVbm/`.
+
+## Shared Compose volumes, service startup, routing and Dev Container groups
+
+The previous release started Redis on an automatically chosen ext4 disk,
+then returned HTTP 409 when its read-only backup service started. The
+updated release received the Compose file on stdin and started only Redis
+first. It chose a shared directory when creating the named volume. After
+Redis saved a key, the second service validated the Redis dump and read
+the same SHA-256 checksum. The backup's write attempt failed on its read-only
+mount. Redis kept its original container ID. An unchanged `up` preserved both
+containers. The native case passed in 17.351 seconds. The SQLite migration also
+passed across a failed first run and two successful runs. A single PostgreSQL
+container retained an ext4 data directory with owner `postgres` and mode 0700.
+[Share a Compose volume](COMPOSE.md#share-a-named-volume-between-running-services)
+
+The previous release refused a Compose network attachment with `gw_priority`.
+The updated CLI selected the frontend network as the default gateway for a
+client attached to both frontend and backend networks. The test compared the
+guest's actual IPv4 default route with the two inspected gateway addresses.
+The client also fetched the expected HTTP response by DNS on each network.
+The release test passed in 51.270 seconds.
+[Compose networking](COMPOSE.md#select-project-files-and-services)
+
+On stock Apple Container 1.7.1, `dockair compose start --wait reader` resumed
+the existing container after its Compose image and command changed. Its files
+and volume contents survived. A running dependency kept its Linux boot ID.
+After a full stop, the same command started the dependency and reader in order
+with their original container IDs. The release test passed in 58.975 seconds.
+[Stop and resume services](COMPOSE.md#stop-and-resume-services)
+
+The previous release rejected the Dev Containers CLI's `--group-add` request.
+With the release fix, PID 1 and a non-root `devcontainer exec` process received
+the requested groups. UID 1000 could read a group-owned file with mode 0440.
+A control file with the same mode and a different GID denied access. The
+Dev Containers CLI repeated both checks after a gateway restart in the same
+guest. The native test passed in 7.205 seconds.
+[Dev Container configuration](DEVCONTAINERS.md#read-group-owned-files-as-the-remote-user)
+
+`make check` passed with 175 Node tests, 15 Bun tests and 729 enabled Swift
+tests. The default Swift run skipped 132 gated cases. The six native workflow
+cases above ran individually with zero skips. The Apple SDK postflight matched
+all 40 image references and digests, the stopped builder, the default network
+and zero volumes. Apple Container returned to its original stopped state.
+The native xUnit reports are under `.build/temp/developer-workflows-sYHhBfvO/`.
+
+## Opossum host DNS and Testcontainers system socket on November 22
+
+On stock Apple Container 1.7.1, upstream Opossum 1.1.0 started Nginx,
+Python, PostgreSQL and Redis with DockAir's default network anchor running.
+The Mac resolved the gateway's project-qualified name to its guest address
+through a temporary `dockair.test` resolver. An ordinary-user `curl` got
+the PostgreSQL and Redis health results over both that name and the published
+loopback port. A GET, POST and second GET returned visit counts of 0, 1 and 1.
+The native test passed in 13.378 seconds and removed its project. The signed
+CLI removed the temporary DNS registration. [Run the Opossum check](../examples/compose-opossum/README.md#verify-upstream-ingress-on-a-configured-mac)
+
+Java, Go, Python and Node each discovered `/var/run/docker.sock` in a fresh
+profile with no Docker host override or saved context. Each client reported
+its selected socket, executed its own Alpine workload and matched its
+running Ryuk container to the same session. After client exit, the gateway's
+container, network and volume inventory returned to baseline in 12.2 s for
+Java, 11.2 s for Go, on the first poll for Python and in 12.2 s for Node.
+The signed CLI removed the temporary system alias and its ownership receipt.
+[Repeat the four-client check](TESTCONTAINERS.md#verify-how-the-four-clients-find-dockair)
+
+The original verifier compared resolved path strings. macOS allowed an
+ordinary user to connect through a restricted root-owned symlink while
+denying access to its target text. The verifier now compares the underlying
+socket's device and inode and queries DockAir through both endpoints. All
+three local regression tests passed. [Socket discovery regression](../examples/testcontainers/test_socket_discovery.py)
+
+After DockAir retired the test anchor, an independent Apple SDK check
+matched the original stopped builder, default network, zero volumes and all
+40 image references and digests. Apple Container returned to its initial
+stopped state. The local Opossum report, four-client log and SDK postflight
+receipt are under `.build/temp/attended-interop-2DTZLGAS/`.
+
+## Private manifest pins and Testcontainers socket selection
+
+The signed gateway pulled two exact references from a private loopback TLS
+registry using the macOS Keychain helper. For the index, Docker's local
+image ID matched the registry digest. For the standalone ARM64 manifest,
+the local index started with `sha256:9e3ce76f` and contained the requested
+manifest `sha256:edb49354`. The previous verifier required the local index
+ID to equal the manifest pin. The revised check matched the pinned name,
+local index, platform and full child digest. Both references were removed,
+logout cleared the test credential, and the registry denied anonymous reads.
+The [live Docker Hub run](#live-private-docker-hub-push-and-pulls) subsequently covered both Linux architectures. [Private ECR](#private-amazon-ecr-in-asia-pacific-thailand) passed on ARM64.
+[Pull a pinned private image](INSTALLATION.md#verify-a-pull-from-a-private-registry)
+
+All four Testcontainers libraries reported the socket selected by their
+client before starting their workload. The same stock gateway passed eight
+runs across two modes. Java, Go and Node discovered the per-user socket.
+Python used a saved context in that mode and selected the conventional system
+socket during its separate clean-profile check. All four also passed with an
+explicit private endpoint. Each run matched its guest execution and Ryuk
+identities and restored the starting inventory. The subsequent attended run
+above covers all four clients through `/var/run/docker.sock`. [Client discovery](TESTCONTAINERS.md#verify-how-the-four-clients-find-dockair)
+
+The upstream Opossum ingress test is now available from the checkout for
+a Mac with its project DNS domain configured. It checks ordinary hostname
+resolution, HTTP over that hostname and the published port, and the SQL and
+Redis responses. The first attempt stopped at the missing resolver before
+launching a project. The November 22 attended run above supplied the resolver
+and passed. [Run the upstream test](../examples/compose-opossum/README.md#verify-upstream-ingress-on-a-configured-mac)
+
+`make check` passed 175 Node tests, 15 Bun tests and 721 enabled Swift tests
+with 131 gated. Native postflight matched all 40 image references and digests,
+the stopped builder, one network and zero volumes. Local receipts are in
+`.build/temp/developer-acceptance-S1SAuqF7/`.
+
+## Four-service Compose, Testcontainers discovery and VS Code Source Control
+
+The Opossum example's inline Python failed to parse and its old health
+response did not query the databases. The repaired example starts Nginx,
+Python, PostgreSQL and Redis with the signed DockAir Compose CLI. Nginx
+published the only host port. The API reached both backends by service name
+and rejected incorrect PostgreSQL credentials with SQLSTATE 28P01. After
+all four containers were recreated, PostgreSQL returned the committed row
+and Redis returned the original visit count. The native test passed in
+51.101 s on stock Apple Container 1.7.1. [Run the example](../examples/compose-opossum/README.md)
+
+Java, Go and Node found the per-user Docker socket automatically in clean
+profiles while the system socket was absent. Python selected the system
+socket in a clean profile and passed after a Docker context was saved.
+Each workload ran with its own Ryuk and cleanup restored the native
+inventory. [Client versions, commands and cleanup times](TESTCONTAINERS.md#verify-how-the-four-clients-find-dockair)
+
+In VS Code 1.147.0, a non-root Dev Container user saved and staged an edit
+through the built-in Git extension. After the gateway restarted, the same
+window unstaged it. A guest Git process independently checked that the
+index returned to its baseline commit and that the edit remained on both
+Mac and guest. [Source Control verification](DEVCONTAINERS.md#stage-and-unstage-a-saved-file-in-source-control)
+
+Standalone Opossum 1.1.0 timed out reaching both ready databases by IP.
+Starting DockAir's normal default bridge anchor first restored authenticated
+SQL and Redis traffic in a fresh upstream project. The Mac had no registered
+Opossum DNS domain and guest service names still failed to resolve. A separate
+attempt to verify the whole upstream stack with a temporary split resolver
+and run all four clients through the system socket ended when administrator
+authentication timed out. The temporary registrations were absent afterward.
+[Bridge comparison](NETWORK_BRIDGE_COLLISION.md#opossum-on-a-fresh-project-network)
+
+`make check` passed 174 Node tests, 15 Bun tests and 720 enabled Swift
+tests. Another 130 Swift tests were gated. SDK postflight matched all
+40 image references and digests, the stopped builder, the default network
+and zero volumes. Apple Container returned to its initial stopped state.
+The editor build used the shared BuildKit cache. Local reports are in
+`.build/temp/developer-opossum-hQ4ZlW1i/`.
+
+## Compose exec and Testcontainers endpoint discovery
+
+The prior signed release rejected `dockair compose exec` during argument
+parsing. The new command resolves a running service owned by the project
+and pins its container ID before executing the guest command. The stock
+acceptance case pipes JSON into Python's formatter and exercises a real
+terminal. It checks separate stdout and stderr, an empty argument, guest
+flags, environment, working directory, non-root UID/GID, and exit codes
+17 and 37. Requests to a stopped service and a second project that names
+the same container are rejected. [Run a service command](COMPOSE.md#run-a-command-in-a-service)
+
+In the checked-in three-service example, `dockair compose exec -T client
+wget` returned `frontend-ready` and `backend-ready` from aliases on two
+different networks. Repeated startup and teardown passed in the same
+48.692 s test. The separate Compose Watch case passed in 40.488 s.
+The exec case also started a detached job and released it from a second
+command. The final exec test passed in 15.805 s. The secret-backed build
+and replacement case passed in 34.966 s after the CLI parser changes.
+
+Java, Go, Python and Node each ran Alpine and checked a unique marker
+with the client's normal Testcontainers and Ryuk settings on Apple
+Container 1.7.1. The verifier observed each live workload and its
+session's Ryuk, matched the ID against the client and checked that the
+starting container, network and volume inventory returned. The clients
+used clean settings with `DOCKER_HOST` selecting the private gateway.
+Mac administrator authentication timed out before the separate default
+socket check. Neither the system alias nor its registration was present
+afterward. [Run the four-client check](TESTCONTAINERS.md#verify-how-the-four-clients-find-dockair)
+
+Postflight matched all 40 image references and digests, the stopped
+builder, the default network and zero volumes. Apple Container returned
+to its initial stopped state. The full `make check` passed 173 Node,
+15 Bun and 720 enabled Swift tests. Another 129 Swift cases were gated.
+An earlier run exceeded the subprocess test's three-second elapsed-time
+assertion by 16 ms. The revised regression verifies the timed-out child
+PID actually disappears. The local reports are in
+`.build/temp/developer-compose-xjHROOj6/`.
+
+## Compose file grants and native two-platform builds
+
+On November 22, PostgreSQL 17.6 initialized through `POSTGRES_PASSWORD_FILE`
+on stock Apple Container 1.7.1. With SCRAM enabled for TCP, an incorrect
+password was rejected and the mounted value logged in to the `development`
+database as `dockair`. The macOS source stayed `0600`. Docker inspect showed
+the read-only bind path and contained no password. The project explicitly
+granted `mode: 0444` to the database service. Stock VirtioFS can show a
+private mode while allowing other processes in that guest to read the bind.
+DockAir rejects implicit grants of private files and requests for per-user
+read restrictions. [Compose file permissions](COMPOSE.md#mount-a-local-config-or-secret-file)
+
+The service grant and rotation case passed in 49.133 s. It covered a sibling
+service without a grant, a config edit, atomic secret replacement and
+teardown after source deletion. The build-only case passed in 34.300 s.
+A required BuildKit step failed with mismatched inputs, the existing app
+continued running, and the corrected build replaced it. The exported OCI
+configuration and every filesystem layer were checked for the synthetic
+secret. Four focused tests passed, including rotation while a dependency
+was starting. [Build-only files](COMPOSE.md#use-a-file-only-during-a-build)
+
+The stock managed Docker driver built, loaded and ran `linux/arm64` and
+`linux/amd64` variants of one image in 9.616 s with its existing Rosetta
+setting. Both Dockerfile `RUN` steps generated unique UUIDs. Each no-pull
+container run returned its corresponding UUID and architecture. Buildx
+advertised only `linux/arm64` on that worker. [Reproduce the two-platform build](BUILDKIT.md#build-or-load-a-two-platform-image-through-the-docker-driver)
+
+Four stock networking checks passed again with the updated release. DockAir
+Compose service DNS passed in 33.334 s, published HTTP across unrelated
+network teardown in 7.912 s, Compose Watch in 44.805 s, and peer DNS plus
+published HTTP on the anchored default bridge in 7.466 s.
+
+Dev Containers CLI cloned an offline repository as the non-root `vscode`
+user on a named ext4 disk. The first Linux read after rename saw the new
+file, and replacement of the workspace container preserved both the commit
+and uncommitted edits in 16.782 s. [Use a Linux-volume checkout](DEVCONTAINERS.md#keep-the-git-checkout-on-a-linux-volume)
+
+The native inventory matched its preflight snapshot after cleanup, including
+all 40 image references and digests, the stopped builder, the default
+network and zero volumes. The Apple service returned to its original stopped
+state. Local test reports are in `.build/temp/developer-platforms-yj0rGB5G/`.
+The default `make check` passed 173 Node tests, 15 Bun tests and 719 enabled
+Swift tests. Swift skipped 128 gated cases in that default run. The eight
+named native cases above ran separately and each produced an unskipped
+passing report.
+
+## Explicit Compose names, managed build caches and VS Code extensions
+
+On November 22 the pre-change release rejected `container_name` while parsing
+the checked-in Opossum Compose file. The updated CLI accepts all four names.
+The native test ran a separate two-service project against the signed gateway
+on stock Apple Container 1.7.1. Its peer resolved both the service key and
+the configured container name to the same IP. Repeated startup kept both
+container IDs. After an environment change recreated the backend, both DNS
+names returned its new IP and the peer kept its ID. The case passed in
+44.516 s. Three focused tests covered configuration parsing, name conflicts
+and existing projects. [Compose names and lifecycle](COMPOSE.md#dockair-compose-cli)
+
+The updated Compose CLI also passed its stock Watch test in 39.202 s. The
+published HTTP endpoint reflected an edit, an atomic save, a rename and a
+deletion. Reattaching Watch observed another edit in the same container.
+The dedicated published-port test also passed in 7.653 s while an unrelated
+network's containers started and stopped.
+[Watch fixture](../examples/compose-watch/verify-dockair.mjs)
+
+Three multi-stage builds through Buildx's default Docker driver verified
+cache isolation and reuse on the managed Apple builder in 8.751 s. The
+fixture recovered the original guest-generated UUID and restored the
+builder to its initial stopped state. [Managed build cache](BUILDKIT.md#docker-driver-build-and-load-through-one-socket)
+
+VS Code 1.147.0 installed Prettier 12.4.0 through the Dev Container's
+`customizations.vscode.extensions`. The Linux extension host recorded its
+activation. Prettier formatted two JavaScript files on either side of an
+8.145 s private gateway reconnect. The Mac and guest independently read the
+same formatted bytes. [Editor configuration and results](DEVCONTAINERS.md#format-javascript-with-a-remote-workspace-extension)
+
+After cleanup the SDK matched all 40 image references and digests, the
+stopped builder, the default network and zero volumes. Apple Container
+returned to its original stopped state. The native results and formatter
+receipt are in `.build/temp/developer-workspace-IruXPqQc/`.
+
+The final `make check` passed strict formatting, 173 Node tests, 15 Bun
+tests and 715 enabled Swift tests. The default run skipped 124 gated Swift
+cases. In the first full run a subprocess timeout assertion took 3.224 s
+against a 3 s limit. It passed alone in 0.111 s and in the final full suite
+in 2.747 s.
+
+## Shared bridge ownership and private registry inspection
+
+On November 22, two signed release gateway processes shared the built-in
+bridge on stock Apple Container 1.7.1. The original release lost the helper
+when its owner restarted with the anchor disabled. The updated release
+kept it for the second gateway, which successfully resolved a service alias
+and served published HTTP. The owner automatically retired the helper after
+the borrower released it. The native case passed in 12.757 seconds and
+restored its initial inventory. [Two-gateway steps and results](NETWORK_BRIDGE_COLLISION.md#two-dockair-gateways-sharing-the-built-in-bridge)
+
+The signed gateway also served private registry metadata to Docker's Python
+SDK over both Basic and Bearer HTTPS authentication. A retag changed the
+registry lookup, while an explicit digest still returned the original index.
+The registry saw no layer downloads and no image appeared in the native
+store. A 4,194,844-byte index previously returned HTTP 502 because Apple's
+convenience registry client buffered at most 4 MiB. The final release read
+the same index with both authentication modes. The metadata limit is 8 MiB.
+[Inspect a registry descriptor](BUILDKIT.md#publish-from-the-docker-driver)
+
+The private provider pull verifier passed six offline checks. The installed
+Docker CLI requested the expected helper entry for Docker Hub, GHCR and
+private ECR, using synthetic credentials and a local Engine fixture. A
+failed pull with a cached digest still failed verification. Each real
+provider needs its own authorized image digest and helper before its live
+case can be signed off. [Run a private pull](INSTALLATION.md#verify-a-pull-from-a-private-registry)
+
+All 15 stock Phase 2 developer cases passed after the bridge change, along
+with the preflight and postflight inventory checks. The profile exercised
+Compose service DNS (62.967 s), published HTTP through two unrelated network
+lifecycles (8.391 s), Compose Watch across a gateway restart (36.420 s), and
+the web, PostgreSQL and Redis stack (48.506 s). [Profile coverage](PHASE2.md#covered-native-cases)
+
+The signed-release logs, passing xUnit results and binary hashes are under
+`.build/temp/developer-shared-bridge-Q2EcImAB/`. The first failing control
+retained its replacement helper because the fixture compared the literal
+paths `/tmp` and `/private/tmp`. Its original gateway retired it. With the
+cleanup paths resolved, the pre-change release repeated the bridge failure
+and restored the complete initial inventory.
+
+During default verification one oversized image-pull request missed the
+expected HTTP 413. Its original curl exit status was unavailable. A wire
+check reproduced a related problem: the gateway sent `100 Continue` for a
+declared 2 MiB body even though the route accepts 1 MiB. Curl uploaded
+1,062,912 bytes before rejection. The updated handler rejects the declared
+length before sending Continue. In 35 focused repetitions, curl received
+413 with zero bytes uploaded in that handshake. Ordinary curl and chunked
+requests also received 413, and a valid 2 MiB image import succeeded.
+The wire results are in `.build/temp/http-413-continue-wire-before.log`
+and `.build/temp/http-413-after.log`.
+
+The final `make check` passed 173 Node tests, 15 Bun tests and 712 enabled
+Swift tests. Swift skipped 122 gated cases in the default run. During a
+diagnostic run two additional checks failed, one on reacquiring a temporary
+TCP port and one on a subprocess timing bound. Both passed in the final
+suite. The full outputs are `check-diagnostic.log` and `release-check.log`
+under the run directory above.
+
+The final signed executable repeated the two-process bridge check in 12.737 s
+and passed both Docker SDK registry scenarios with the 4,194,844-byte index.
+The SDK inventory matched the original one stopped builder, one network,
+zero volumes and 40 image references and digests. The stock Apple API service
+then returned to its original unregistered state. The executable hash is in
+`binaries.json` and the final receipts are in `release-smoke/`.
+
+## Ordinary macOS DNS for a Compose service
+
+With administrator approval, the signed release temporarily registered `dockair.test` with macOS on loopback port 10553. Ordinary `getaddrinfo` returned the running guest's IPv4 address. A Mac `curl` request to the project-qualified name on unpublished port 8080 fetched `dockair-fresh`. After teardown and recreation with Docker Compose, the same URL returned `docker-recreated` from the new container. A final `down` made the system lookup return `ENOTFOUND`. The fixture also checked direct UDP and TCP lookups. The native case passed in 20.845 s on stock Apple Container 1.7.1.
+
+The signed uninstaller removed the resolver file. The verifier removed the empty directory it had created and confirmed that the macOS resolver registration was gone, TCP and UDP port 10553 were free, and the Apple SDK inventory matched its starting state. The logs and xUnit result are under `.build/temp/host-dns-developer-elKJTdZJ/`. [Set up and verify host DNS](SERVICE_DNS.md#resolve-a-service-from-the-mac)
+
+## Compose stop and Dev Container Feature order
+
+The signed `dockair compose stop reader` command stopped a profile-only reader twice while its dependency kept the same Linux boot ID. Resuming the reader preserved its original writable file and the shared volume marker. An all-service stop kept both original container IDs and the volume. The native case passed in 36.627 s. An earlier assertion compared Docker's `exited` representation with Apple's `stopped` label. The final test reads the actual Apple SDK status for that assertion. [Stop and resume services](COMPOSE.md#stop-and-resume-services)
+
+Dev Containers CLI built two local Features on the cached Alpine base with build networking disabled. Without an order declaration, the consumer installer failed because its producer had yet to run. Adding `installsAfter` produced the order `producer`, `consumer`. `devcontainer exec` read back the consumer's copy of the producer's fresh token as UID 1000. The native case passed in 20.191 s and restored the original builder and image inventory. [Local Feature example](DEVCONTAINERS.md#order-two-local-features)
+
+## VS Code forwarded HTTP across a gateway restart
+
+VS Code 1.147.0 and Dev Containers 0.469.0 opened a stock Apple Container 1.7.1 Compose checkout. Mac port 62575 refused connections before Code opened. With the window connected, the Mac fetched the first guest challenge on that port. After an eight-second gateway outage, the same port returned a new challenge. The listener identity, guest boot, app and database container identities and VS Code process stayed the same. Both remote editor saves reached the Mac checkout. Docker inspection showed zero published port bindings before and after. The private client's inspection recovered in 8.315 seconds. [Reproduce the editor check](DEVCONTAINERS.md#compose-service-across-a-gateway-restart)
+
+The first attempt started its HTTP listener with detached Docker exec. DockAir cancels detached exec sessions during graceful gateway shutdown. The subsequent connection was refused inside the guest. The passing fixture starts the listener inside the app process. The transcripts and `editor-forward-receipt.json` are in `.build/temp/host-dns-developer-elKJTdZJ/`. [Exec lifetime](COMPATIBILITY.md)
+
+The final stock-runtime regressions verified published HTTP across two unrelated network lifecycles (7.84 s), Compose Watch file delivery and gateway recovery (36.05 s), and DNS plus published HTTP on the anchored bridge (7.30 s). Each ran once with its gate enabled. The SDK inventory matched the initial stopped builder, one network, zero volumes and all 40 image references and digests. The Apple Container API service returned to its original unregistered state. The default `make check` passed 167 Node, 15 Bun and 703 enabled Swift tests. Swift skipped 121 gated cases. [Bridge and Watch coverage](PHASE2.md#covered-native-cases)
+
+## System-wide Docker socket on macOS
+
+With administrator approval, the signed release installed its conventional system socket alias at `/var/run/docker.sock` on this Mac. An ordinary-user `docker --host unix:///var/run/docker.sock version` reached the temporary DockAir gateway and reported `DockAir 26.1.0`. The release removed the alias and its root-owned registration. A separate filesystem check confirmed both entries were gone. The log is `.build/temp/buildx-developer-3BUnKolN/cli/system-alias-verified.log`. [Socket setup and removal](../README.md#quick-start-without-installing)
+
+## Buildx private base images and SSH forwarding
+
+On November 22, stock Apple Container 1.7.1 and Buildx 0.39.1 passed three native cases.
+
+| Developer workflow | What the test observed | Time |
+|---|---|---:|
+| Managed Docker driver, private `FROM` | An anonymous pull failed. After helper login, the registry recorded an authenticated download of the newly seeded layer. Builds by tag and by manifest digest exported the private file and the separate build-context file. The Mac used HTTPS for login and the worker read the registry over guest-loopback HTTP. | 9.459 s |
+| Remote driver, private `FROM` over HTTPS | One worker published a base to a separate registry VM and was deleted. A fresh worker rejected an invalid credential, then downloaded the base layer over verified HTTPS and exported its exact file. The registry cache import and its uncached control also passed. | 9.867 s |
+| Managed Docker driver, SSH agent | A network-disabled `RUN` signed a fresh challenge with a disposable Ed25519 agent. The Mac verified the signature. Omitting the agent caused the required mount to fail. The socket was absent in the following `RUN`. | 15.182 s |
+
+Each case ran exactly once with its native gate enabled. The Apple SDK matched the original 40 image references and digests, one stopped builder, one network and zero volumes after the tests. Apple Container returned to its original stopped state. The managed builder retains its normal internal build cache. The local logs and xUnit reports are under `.build/temp/buildx-developer-3BUnKolN/`. [Private base commands](BUILDKIT.md#build-from-a-private-base-image) · [SSH agent command](BUILDKIT.md#forward-an-ssh-agent-into-a-build-step)
+
+## Named Rosetta workers through the release CLI
+
+`dockair buildkit --worker NAME` now exposes a selected running Apple Container worker through a private Buildx remote socket. Previously only the test harness could select that worker. Buildx identified two separately labeled workers through the signed release CLI. An arm64 Dockerfile step populated a cache mount. A later two-platform build ran arm64 and amd64 binaries and recovered the marker in both steps. After deleting the first worker, the second one recovered a cached UUID from a local cache export. Its uncached control produced a different UUID. The native test passed in 7.920 s. An absent worker and a stopped default builder each produced a startup error without opening a socket.
+
+Two earlier attempts exposed a misspelled BuildKit worker-label flag in the test and a wait in the test's child-process cleanup after the builds had completed. The final run uses the pinned daemon's label flag and reaps the test-owned proxy with a bounded wait. The local results are `.build/temp/buildx-developer-3BUnKolN/cli/final.log` and `final-swift-testing.xml` in the same directory. [Rosetta worker setup](BUILDKIT.md#run-an-amd64-dockerfile-step-on-apple-silicon)
+
+After the named-worker and system-socket checks, an independent SDK comparison matched the starting inventory. Apple Container returned to its original stopped state. `make check` passed strict formatting, 167 Node tests, 15 Bun tests and 702 enabled Swift tests. Swift skipped 119 gated cases in this default run. The release binary passed strict signature verification.
+
+## Developer checkout checks on stock Apple Container
+
+The signed CLI attached a Compose consumer to a custom bridge and a local volume created by an
+independent owner. The consumer reached the owner's HTTP endpoint by its network alias, read the
+owner's file and wrote a reply to the shared volume. Repeated `up` preserved the consumer ID.
+Two `down --volumes` calls preserved the provider, its network, its volume metadata and the reply.
+The final native case passed in 19.390 s, including cleanup of its own bridge helper. A separate run against a real older gateway verified that the
+new CLI refuses teardown before stopping either service when that gateway cannot protect a disk
+reclassified as external. Both containers kept their IDs and the data remained readable.
+[External resource example](COMPOSE.md#attach-to-an-existing-network-and-volume)
+
+DockAir Compose started a checkout with a bind at `/app` and a target-only anonymous volume
+at `/app/node_modules`. The container saw the checkout and wrote to its own dependency volume.
+An unchanged `up` kept the same container. Editing the service environment replaced it and
+preserved the dependency volume and its contents. Ordinary `down` retained the detached volume,
+while the next `up` allocated a fresh one. `down --volumes` removed the fresh volume and left
+the original host files intact. The signed native test passed in 37.720 s.
+[Compose volume behavior](COMPOSE.md#dockair-compose-cli)
+
+A fresh Node 22 Alpine checkout began without a `node_modules` directory. With networking
+disabled, npm installed a local file dependency onto the anonymous volume. Node loaded the
+physical package before and after service recreation. The Mac checkout acquired an empty mount
+directory and contained neither the installed package nor a generated lockfile. This native
+case passed in 43.762 s.
+
+Dev Containers CLI 0.89.0 loaded a non-root user's login profile on the stock guest. The client's
+ordinary `exec` found a profile-only tool by name and read a fresh value before and after restarting
+the private gateway. Plain Docker exec and the explicit no-probe control lacked both. The test
+kept the same container ID, start time and guest boot ID and passed in 6.880 s.
+[Dev Containers coverage](DEVCONTAINERS.md)
+
+Three JUnit cases ran against Apple Container 1.7.1 with Testcontainers defaults and Maven
+offline. Nginx served the test file, the PostgreSQL JUnit extension returned 42 over JDBC, and
+the session's privileged Ryuk removed a running Alpine container and its network after the JVM
+exited. The optional reuse case was skipped in this run. The Apple SDK confirmed the original
+40 image references and digests, one stopped builder, one network and zero volumes after cleanup.
+[Java cases and reproduction](TESTCONTAINERS.md#testcontainers-for-java)
+
+The installer was exercised with the installed Docker CLI and two disposable Docker configurations.
+With an empty configuration, Docker could run but could find neither Compose nor Buildx. Registering
+Homebrew's plugin directory made both version commands succeed. The installer reported each result
+and preserved the contents of both configurations. [Plugin setup](INSTALLATION.md#guided-installation-and-prerequisite-check)
+
+`make check` passed 167 Node tests, 15 Bun tests and 702 enabled Swift tests. Swift skipped
+117 gated cases in the default run. The native workflows above ran with their gates enabled.
+The final stock Compose Watch run served published HTTP, delivered edits and atomic saves, ran
+a hook as UID 1000 and reattached to the original service after Ctrl-C in 40.893 s. The final
+Apple SDK check matched the initial 40 image references and digests, one stopped builder, one
+network and zero volumes. The API service was restored to its original unregistered state.
+
+## Layered Compose projects and service profiles
+
+The release CLI merged a base file with an override on standard input, used the second of two
+`--env-file` inputs and resolved a bind relative to `--project-directory`. Docker exec inside the
+app read the expected environment value and the expected file contents. A default start ran
+only the app. Starting the inactive `tools` service by name included its app dependency. Enabling
+two profiles added the metrics service and preserved both existing container IDs. After teardown,
+a cold start by service name again created just the app and tools. The native case finished in
+60.273 s and restored its starting inventory. [Project flags and teardown](COMPOSE.md#dockair-compose-cli)
+
+On the same Mac, Compose service DNS passed in 63.822 s. The app's published port survived an
+unrelated network teardown in 8.139 s. Compose Watch passed in 36.172 s, including file delivery
+through a gateway restart. After these runs, the Apple SDK matched the original 40 image references
+and digests, one stopped builder, one network and zero volumes. Apple Container was restored to its
+original stopped state and its API service was absent from the user's launchd domain.
+
+The release binary passed signature verification. `make check` passed strict Swift formatting,
+167 Node tests, 15 Bun tests and 698 enabled Swift tests. The default Swift run skipped 112
+gated cases. The native checks above ran separately with their gates enabled.
+
+## Developer workspace mounts and macOS Keychain
+
+The signed gateway ran a Docker and Dev Containers workspace matrix on Apple Container 1.7.1.
+All six combinations of mounting a directory twice, mounting a file twice and mounting sibling files
+kept the writable target writable and rejected writes through the read-only target, in both declaration
+orders. Before the fix, reversing the order could make the writable target read-only. An in-place
+host edit was visible on the first guest read. Atomic replacements and renames took 0.91–1.21 s
+to appear. DockAir accepts `cached` and `delegated`, and returns HTTP 501 for explicit strict
+consistency and for a directory mounted alongside one of its immediate files. The native case
+passed in 35.056 s. [Workspace modes, example and verifier](DEVCONTAINERS.md#workspace-consistency-on-stock-apple-container)
+
+Docker login stored a disposable credential with the upstream macOS Keychain helper. DockAir
+pulled an arm64 image from the test HTTPS registry and matched its seeded OCI index digest.
+An incorrect login created no item. After logout the helper reported that the credential was
+absent and an independent HTTPS manifest request received HTTP 401. This exercised the Mac's
+unlocked Keychain with a private client configuration and loopback registry. Later provider
+checks covered [Docker Hub](#live-private-docker-hub-push-and-pulls) and [private ECR](#private-amazon-ecr-in-asia-pacific-thailand).
+[Keychain setup and reproduction](INSTALLATION.md#use-macos-keychain-for-one-registry)
+
+## Compose configuration changes and PostgreSQL data
+
+The release CLI replaced an image-only app after an environment edit. Before the fix,
+a repeated `up` returned HTTP 409 and required the project to be taken down.
+The new app answered on the same fixed port, and its sibling kept its container ID
+and shared-volume contents. A missing replacement image left the original app healthy.
+The fixture's `$$REVISION` shell expression expanded to `first` and `second` inside the
+respective containers. This native case passed in 40.981 s.
+[Service recreation and reproduction](COMPOSE.md#apply-a-service-configuration-change)
+
+The checked-in Python and PostgreSQL project built and started through DockAir's Compose
+engine using its requested 1 GiB ext4 volume. An HTTP POST committed one visit. Changing
+the declared size to 2 GiB failed while the original database and app kept serving.
+After an ordinary `down` and `up`, a fresh database container returned the same visit
+through SQL. Explicit `down --volumes` removed the volume and its disk. This case passed
+in 44.041 s. After both runs the Apple SDK found the original 40 image references and
+digests, one stopped builder, one network and zero volumes. The same checkout passed the
+ordinary Docker Compose regression in 40.380 s, including a host edit, app recreation and
+database persistence across `down` and `up`. [Run the PostgreSQL example](../examples/compose-development/README.md)
+
+## Registry build cache on a fresh Apple worker
+
+Two independent stock Apple BuildKit workers used Buildx remote-driver connections to the same
+authenticated HTTPS registry. The first worker exported seven cache records and four layers with
+`--cache-to type=registry,mode=max`. It was deleted, including its disk. The second worker
+imported the cache and returned the exact random UUID generated in the first build. Both an
+uncached build and a change to the input produced different UUIDs. Invalid credentials left the
+cache tag absent. An independent TLS client verified the manifest and config digests.
+The native case passed in 11.355 s and restored the original resources.
+[Buildx cache commands and verifier](BUILDKIT.md#share-a-build-cache-through-a-private-registry)
+
+Apple's managed worker also passed both `type=registry` directions through the standard
+Docker driver in 12.714 s. It recovered an independent worker's UUID from the registry,
+then built a changed input and exported a new seven-record, four-layer cache. The independent
+worker recovered the new UUID from those registry bytes, and `--no-cache` produced a third
+UUID. This fixture uses authenticated HTTP on the managed worker's own loopback and a
+certificate-verified HTTPS connection for host-side registry inspection.
+
+## VS Code debugging and default Node Testcontainers cleanup
+
+VS Code's bundled JavaScript debugger attached to a non-root Node process in the
+Python/PostgreSQL Dev Container. Before and after a private gateway restart, the debugger
+stopped at the source breakpoint, read the running Linux process's variables and
+resumed it. Both computed totals matched the independently read output, and the app and
+database kept their container IDs and start times. [Debugger setup and results](DEVCONTAINERS.md#attach-the-nodejs-debugger)
+
+Node Testcontainers 12.1.0 started a working HTTP service using only `DOCKER_HOST` to
+select DockAir and a private Docker client configuration. The native test required every
+`TESTCONTAINERS_*` and `RYUK_*` setting to be absent. Ryuk reclaimed both workload
+containers, their volume and network in 11.428 s after normal exit and 11.419 s after
+SIGKILL. Unrelated resources survived and the original SDK inventory matched.
+[Testcontainers configuration and results](TESTCONTAINERS.md)
+
+The `make check` run accompanying the debugger and Testcontainers checks passed strict Swift
+formatting and the default suites. Node passed 167 tests and Bun passed 15. Swift reported 805 cases, including
+110 skipped by its default configuration. The native cases above ran separately with their
+gates enabled. The final native inventory matched the original and Apple Container returned
+to its stopped, unregistered state. Ordinary build entries remain in the shared BuildKit cache.
+
+## Publish a build and run it from the registry
+
+On stock Apple Container 1.7.1 the original Docker-driver solve failed with
+`Unimplemented` for `push=true`. With the updated release binary, the same
+unmodified Buildx 0.39.1 client published two tags in one build. Both registry
+tags, both locally saved indexes, `--iidfile` and `--metadata-file` matched
+`sha256:c625bb89a00278225ea9aa23712b75b29c015d2a4e1fb9e1880f1e85f0a46680`.
+The test verified the child manifests, configs and layer bytes, then pulled
+previously unseen names and ran both programs. They returned the unique
+marker and the expected Linux machine types, `aarch64` and `x86_64`.
+
+The default build published a provenance statement with the correct subject
+for each architecture. The single-platform case returned the registry
+manifest digest. Explicit `store=false` published the index and created
+zero local tags. The anonymous control reached the registry, failed and
+left its remote tag absent. Its locally built image was available to retry.
+
+The managed worker published to an authenticated HTTP registry bound to its
+own loopback interface. The Mac inspected and pulled from the same registry
+through a TLS relay with a fixture-specific CA. The managed-worker test
+passed in 26.771 s and restored every original image reference and digest,
+one stopped builder, one network and zero volumes. [Buildx commands and reproduction](BUILDKIT.md)
+
+A separate 3.305 s test used Buildx's remote driver and an isolated Apple
+builder with a per-registry CA. The wrong CA caused a certificate error,
+and the registry returned 404 for that tag. With the correct CA, the worker
+published over verified HTTPS. A separate TLS client hashed the returned
+manifest and matched the registry header and Buildx metadata at
+`sha256:9ee55212a92787feb571286ed49909118daff443bfe0efee564cb7872d154e44`.
+The test configured trust only inside its disposable worker.
+
+The release build and `make check` passed. Node passed 166 tests and Bun
+passed 15. Swift reported 797 tests, including 106 skipped by the default
+environment. The native publishing, TLS and Compose checks ran separately.
+
+## Two architectures in one DockAir Compose project
+
+The release CLI previously rejected the two-platform list during project
+validation. The new stock native run built one local image through the
+DockAir Compose CLI, removed the Dockerfile, then ran both services with
+`up -d --no-build`. Both returned their compiled architecture and exited
+zero. They shared index `sha256:48b4f01291331f4aedc6211f233e7eb1e9cfff184c827c3f5dc4a4411c61114a`.
+The 10.822 s check restored the starting inventory.
+[Compose example and reproduction](COMPOSE.md#build-one-tag-for-arm64-and-amd64)
+
+## Multi-platform builds through the ordinary Docker socket
+
+On stock Apple Container 1.7.1, the original Docker-driver build rejected
+both a two-platform OCI file export and an explicit two-platform `--load`.
+The same unmodified Buildx 0.39.1 client now writes the OCI archive and loads
+a tagged index through the DockAir Docker socket. The test confirmed the
+selected driver was `docker` and that a file-only build created no native tag.
+
+The archive verifier matched the descriptors, configurations and both Linux
+executables to the source bytes. The default tagged build retained one
+in-toto provenance statement per architecture. After both default and explicit
+loads, `docker run --pull=never` executed the arm64 and amd64 programs.
+Each returned the run's unique marker, the compiled architecture and the
+matching guest machine type. The index ID also matched `--iidfile` and
+`--metadata-file`. Explicit load with two tags made the same index available
+under both names. The final multi-platform check passed in 18.883 s and
+restored all 40 original image references, one stopped builder, one network
+and zero volumes. The existing single-platform context, secret, derived
+local-image and filesystem export suite passed in 25.951 s.
+[Build commands and reproduction](BUILDKIT.md)
+
+## Docker credential-helper token transfers
+
+Using the release CLI, stock Apple Container 1.7.1 and ORAS 1.4.0, an
+isolated Docker credential helper supplied an OAuth refresh token for a
+two-platform image on a local HTTPS registry. An arm64-only pull retained
+the source index identity. Pushing that partial image published its arm64
+child and exact layer bytes. A pre-issued registry token then retrieved
+the amd64 image. Pushing both platforms reproduced the original index
+byte for byte at `sha256:f5fe68ffd0150021225236a2851669516dee6d686634ad71213468bff771f771`.
+
+The fixture checked the repository scopes, rejected invalid tokens and
+verified that a different token-service origin and a redirect received
+zero requests. ORAS read its registry credential from a pipe. The stock
+Basic and Bearer cases also passed login, push, pull, Compose startup
+and partial-platform push. All credentials in that fixture were disposable.
+Subsequent live runs covered [Docker Hub](#live-private-docker-hub-push-and-pulls)
+and [Amazon ECR](#private-amazon-ecr-in-asia-pacific-thailand).
+
+With Apple Container running, use these commands in the checkout to repeat
+the stock and opt-in checks.
+
+```sh
+python3 scripts/verify-registry-credentials.py --dockair ./bin/dockair --challenge both
+python3 scripts/verify-registry-credentials.py --dockair ./bin/dockair --challenge tokens --oras "$(command -v oras)"
+```
+
+The release build and `make check` passed. Node passed 166 tests and Bun
+passed 15. Swift reported 790 tests, including 103 skipped in the default
+environment. The native Buildx and registry checks above ran separately.
+An independent inventory comparison after both sets of tests matched every
+original image reference and digest, container state, network and volume.
+Apple Container was stopped and unregistered again, matching the starting
+state. The native logs are in `.build/temp/docker-driver-index.MwPO57/`.
+
+## Compose migration dependency
+
+On stock Apple Container 1.7.1, invalid SQL made the migration exit 1.
+DockAir Compose reported the exit code and kept the dependent app from
+starting. With the SQL corrected, `up -d --wait` started the app and a
+host HTTP client read the committed SQLite row. Another `up` produced a
+second migration record while the app kept its ID, start time, named
+volume and loopback port 34167. The test passed in 19.247 s.
+`down --volumes` and an independent SDK postflight restored one stopped
+builder, one network, zero volumes and 40 image references. Apple Container
+was stopped and unregistered after the run. [Run the migration example](COMPOSE.md#dockair-compose-cli)
+
+## Non-root VS Code edit and execution
+
+On the stock guest, VS Code saved a Python file into the bind-mounted
+checkout and executed it through a workspace task. The program reported
+Linux, effective UID 503, user `developer`, working directory `/app`,
+and the digest of its saved source. A different challenge passed on the
+same app and PostgreSQL instances after the private gateway restarted.
+The editor reconnected in 8.267 s. [Reproduce the non-root session](DEVCONTAINERS.md#non-root-editor-tasks)
+
+## Pre-start network aliases on stock Apple Container
+
+Before this change, Node Testcontainers 12.1.0 received HTTP 501 from its
+`withNetworkAliases` request. On Apple Container 1.7.1, two fresh guests
+now retain both their built-in bridge and their private network interfaces.
+The client resolved `private-api`, fetched the expected HTTP response over
+the private network and resolved the peer alias. The test passed in 12.159 s.
+
+A second test copied 60 binary bytes into a created container and moved its
+image tag from Python to Alpine before calling `docker network connect`.
+The Docker ID and original image digest survived, and the guest checked its
+hostname. It copied the file to its named volume and served the identical
+bytes from the assigned loopback port. This test passed in 15.368 s.
+Both tests restored the original stopped builder, one network, zero volumes
+and 40 image references. [Reproduction and limits](TESTCONTAINERS.md)
+
+The published-port isolation test passed in 7.831 s, the stock Compose Watch
+test in 36.176 s, and the two-network DockAir Compose lifecycle in 46.562 s.
+The first lifecycle invocation failed while the debug CLI was being relinked.
+The rerun passed with the completed binary. An independent SDK inventory
+matched the baseline before Apple Container returned to its original stopped
+state.
+
+The final release build and `make check` passed with the migration, non-root
+editor and network changes together. The default suite passed 166 Node and
+15 Bun tests. Swift Testing reported 781 tests with 101 skipped in the
+default environment. The native cases above ran separately.
+
+Fixture regressions cover aborted staging, cleanup across gateway replacement,
+ownership changes, and removal of an obsolete resolver file after commit or
+rollback. Connecting a running or previously started workload still requires
+recreating it. Raw before/after logs and native test reports are under
+`.build/temp/node-network-aliases.opGX77/`.
+
+## Host DNS on stock Apple Container
+
+The release CLI on macOS resolved a running Compose service and its Docker
+container name to `192.168.65.3` over UDP and TCP. A host HTTP client reached
+the guest's unpublished port 8080 and read the expected body. The same
+listener returned NXDOMAIN after stopping the service, then answered for
+a different container created through standard Docker Compose and serving
+different content. A private network alias and an unrelated project name
+stayed outside the Mac's DNS records.
+
+The 25.49-second native test also started a private background gateway with
+the listener enabled on port 55752. An identical `start` reused it. Requesting
+a different port reported the conflict. Stopping the gateway removed its
+socket. The stock inventory matched its original one stopped builder, one
+network, no volumes and 40 image references and digests.
+[Setup and reproduction](SERVICE_DNS.md#resolve-a-service-from-the-mac)
+
+The existing two-network guest DNS test passed in 45.52 seconds. Independent
+postflight confirmed the full native inventory, then Apple Container returned
+to its original stopped state. The Mac had no installed split resolver for the
+test zone. The separate native test for system `getaddrinfo` and hostname-based
+`curl` still requires an administrator-approved registration. The direct DNS,
+HTTP and inventory reports are in `.build/temp/host-dns.ybP7ho/`.
+
+The final `make check` passed strict Swift formatting, 166 Node tests and
+15 Bun tests. Swift Testing reported 764 tests with 98 skipped in the default
+environment. The release installed under a temporary prefix, handled matching
+and conflicting DNS options against a local gateway fixture, and uninstalled
+cleanly.
+
+## DockAir Compose Watch on the stock guest
+
+On November 22 the release CLI started a fresh Python service through DockAir's
+Compose engine on Apple Container 1.7.1. The app ran as UID 1000. An ordinary save,
+an atomic save, a rename and a deletion all changed its inotify-backed HTTP response.
+A guest-only file under an ignore rule survived. A `sync+exec` hook saw the new file
+contents as UID 1000. Both restart actions changed the application's boot token.
+Two clean Ctrl-Cs and a service-scoped `watch --no-up` reattachment preserved the
+app container and its published port. The native test passed in 40.81 seconds.
+[Run the Watch example](COMPOSE.md#watch-a-local-project)
+
+A separate checkout deleted a file required by Dockerfile `COPY`. The watcher
+reported the failed build, and the original app continued serving on loopback port
+37573. Restoring the file through the same watcher built a different image and
+served the new contents on port 42366. The test passed in 37.71 seconds. Standard
+Docker Compose Watch also passed in 38.65 seconds, including a gateway replacement.
+The independent postflight matched the original stopped builder, one network, zero
+volumes and all 40 image references and digests.
+
+The initial native run caught a macOS path mismatch. The initial copy succeeded,
+but the first live edit timed out. FSEvents reported the physical `/private/tmp`
+path while the filter used `/tmp`. The watcher now resolves the physical event
+root, including the existing parent of a source file that has yet to be created.
+Native transcripts and xUnit reports are in `.build/temp/managed-compose-watch.4niVbR/`.
+
+The release binary passed a temporary-prefix install and uninstall. The installed
+bytes matched the build, and its Compose help exposed the new command. The full
+`make check` passed strict Swift formatting, 166 Node tests and 15 Bun tests.
+Swift Testing reported 751 tests with 96 skipped in the default environment. Three filesystem-backed
+regressions cover partial transfers, deletion after a failed hook and restart
+retry on a replaced container.
+
+The final release repeated the stock-guest sync test with a lint hook that
+rejected a new file after it reached the guest. Deleting the host file removed
+the guest copy and let the hook succeed on the same running app. The native
+case passed in 42.29 seconds. Its final inventory matched the initial
+inventory and the Apple service returned to its initial stopped state.
+
+Node Testcontainers 12.1.0 also started two guests on a private network and
+reached an unpublished HTTP port by the server's container name. The resolved
+IPv4 address matched the inspected endpoint, and the server observed the
+peer's private address. The 10.92-second native test removed both containers
+and the network. The independent SDK comparison matched its baseline.
+[Run the two-container test](TESTCONTAINERS.md#nodejs-service-name-dns-on-a-custom-network)
+
+## Dockerfile checkout on stock Apple Container
+
+The release build and `make check` passed after the Compose image and volume changes. The check
+reported 166 Node tests, 15 Bun tests, strict Swift formatting and 735 Swift tests with the native
+opt-ins disabled. The native outcomes below were run separately.
+
+On November 22 DockAir built a fresh copy of the Compose HTTP example, served three different versions, and recovered from a missing Dockerfile input without interrupting the original service. The first container kept its ID and loopback port 33194 through cached startup and a failed forced build. The corrected build served its new file on port 38469. A standalone build created zero workloads and later served its baked output on port 47549 with `up --no-build`. The native case passed in 61.54 seconds. Its before/after SDK inventories matched across 40 image references, the stopped builder, one network and zero native volumes. A separate fixture used a cached build-backed image to verify that a recreated service retained all 300,000 bytes in its image-declared ext4 volume. [Reproduction](COMPOSE.md#build-from-a-checkout)
+
+After the final image-tag and volume changes, a fresh native checkout repeated the build, failure, recovery and standalone-build sequence in 59.00 seconds. The inventory matched again. The Dev Containers CLI also opened the checked-in Python/PostgreSQL project using an ordinary macOS temporary directory. Its 22.21-second run verified a published HTTP write against PostgreSQL, file sharing, lifecycle commands, restart and project teardown. Both named xUnit reports recorded one test and zero skips or failures. [Open the project in VS Code](../examples/compose-development/README.md#open-in-vs-code)
+
+## November 22 developer checkout
+
+`make check` passed with 166 Node tests, 15 Bun tests, strict Swift formatting and 728 reported Swift tests. The opt-in native cases have separate results. A client disconnect with a blocked BuildKit reader had previously left the gateway waiting for EOF. The regression reproduced the hang and completed in 9 ms after the bridge began closing stdin on disconnect.
+
+`make build` produced the release binary in `bin/dockair`. The non-interactive installer installed it under a fresh temporary prefix. The installed executable matched the build's SHA-256, reported version 0.21.0 and exposed the Compose, Watch, socket-alias and BuildKit commands. Uninstall removed the link. This smoke test used the development Mac's existing runtime and toolchain.
+
+The stock [15-case developer profile](PHASE2.md#verified-evidence-and-inventory) passed. A subsequent Node Testcontainers run used automatic host selection and verified Ryuk cleanup after normal exit and SIGKILL in 22.09 s. The image-based Dev Containers CLI verified workspace sharing, lifecycle commands, exec and restart in 5.39 s. Both preserved the original native inventory. Apple Container returned to its original stopped state after verification. The Node 22 Alpine base image remains cached for the framework examples.
+
+## Stock runtime log recovery and private registry transfers
+
+On 2026-11-22, `DOCKAIR_TEST_RUNTIME=/usr/local/bin/container make test FILTER=nativeGatewayRestartRecovery` verified independent stdout and stderr from a real non-TTY Docker workload. `docker logs -f` delivered each stream on its matching CLI descriptor. The guest wrote to both descriptors while the gateway was down following SIGKILL. After restart, `docker logs` replayed the complete history, stream-specific HTTP requests returned the correct Docker frame IDs, and `docker start -a` attached to the new run. The same check verified TTY input and resize recovery.
+
+Run `python3 scripts/verify-registry-credentials.py` with a debug build, the stock Apple Container service, Docker CLI, Compose v2 plugin, Go 1.24 or later, and OpenSSL. The fixture starts an in-memory OCI Distribution registry bound to `127.0.0.1`. It gives the gateway a process-local CA and the CLI a new Docker config with a file-backed test credential helper. Each run generates its own workload, credentials and image tags and removes them on exit.
+
+The release verification used `python3 scripts/verify-registry-credentials.py --dockair bin/dockair`. Both HTTPS Basic and scoped Bearer challenges passed. A wrong password produced a rejected login and Docker push/pull error records with HTTP 401. The valid login used the fixture credential helper. The CLI pushed a generated image, pulled a remote-only tag and recovered the original config label and layer digest. With the same credentials, `dockair compose up -d --wait` pulled and ran another remote-only tag with the default policy and with explicit `missing`. For `never`, the registry saw zero requests and the project had zero containers, networks or volumes.
+
+An extension used Docker CLI 29.10.0 and an isolated credential helper to test the username and automatic personal access token format produced after a Docker Hub device login. DockAir accepted the post-login authentication payload against the local registry. The separate legacy helper record with username `<token>` received HTTP 501 before the registry received a request. Interactive device sign-in remains unverified. A later [live Docker Hub run](#live-private-docker-hub-push-and-pulls) verified a personal access token with real transfers. [Credential behavior](COMPATIBILITY.md)
+
+For each challenge the registry also served an ARM64/AMD64 index. After pulling only ARM64, `docker push` published a one-entry index containing the original ARM64 child, config and layer bytes. The registry received one manifest write under the requested target tag on that push. A repeat push preserved the index digest. The Basic run produced `sha256:c82693eaa8431b52f0d5f4f6b1422b7d2355f2c7406a29b4106ffa9f75dd8aae` and the Bearer run produced `sha256:b82cbec1300e7af7d5902a65a2dd2b57a995c0aecc31f1a0d890a48879f1eab3`. Each fixture embeds a fresh random marker in its image config, so digests vary between runs.
+
 ## Image tag/push/pull identity, interrupted export, and a live Engine comparison
 
 **Source contract.** In Moby v26.1.0, both the [classic tag path](https://raw.githubusercontent.com/moby/moby/v26.1.0/daemon/images/image_tag.go) and the [containerd tag path](https://raw.githubusercontent.com/moby/moby/v26.1.0/daemon/containerd/image_tag.go) publish the image ID and familiar tagged target. [Pull](https://raw.githubusercontent.com/moby/moby/v26.1.0/distribution/pull.go) and [push](https://raw.githubusercontent.com/moby/moby/v26.1.0/distribution/push.go) publish the familiar reference and repository; [image event logging](https://raw.githubusercontent.com/moby/moby/v26.1.0/daemon/images/image_events.go) adds readable config labels before setting `name`. DockAir uses the `ClientImage` returned by the native tag RPC for the ID, not a later alias lookup. A later lookup supplies labels only if its descriptor still matches. Pull reuses the existing post-pull inspection. A failed optional metadata read does not undo a successful operation.
@@ -322,7 +2651,7 @@ Four focused tests passed unskipped. API fixtures covered idle and used custom n
 
 **Final pass:**
 - Immich, Paperless-ngx, Mattermost and Supabase pass.
-- Plausible fails on ClickHouse's `chown` of its log volume, and Authentik on its worker's `chown` of its bind folders. Both are VirtioFS share-root limits with no `VOLUME` signal.
+- In the original stock configuration, ClickHouse could not change the owner of its Plausible log volume, and the Authentik worker could not change the owner of its bind directories. Follow-up tests passed with an ext4 log volume for Plausible and an ownership-aware guest for Authentik. [Plausible results](#plausible-analytics-on-stock-apple-container) · [Authentik results](#authentik-and-linux-ownership-across-two-vms)
 - n8n fails at the pull, on Apple's cross-domain registry-authentication policy.
 
 **Not reproduced:** one Paperless run failed `db` name resolution for its whole wait, after other stacks' networks had come and gone. Every later run passed, including through the harness alone.
@@ -2711,7 +5040,7 @@ The Ctrl-C harness waits for the guest child to signal readiness before interrup
 
 The successful native suites removed their temporary containers and networks. The three stopped containers left by the initial crashed run were also removed. Pulled images remain cached.
 
-Container output uses Apple's persistent combined stdout/stderr log. Non-TTY exec preserves separate streams. Stdin attachment depends on the gateway that started the container, and restart reconciliation remains a compatibility limit. See [COMPATIBILITY.md](COMPATIBILITY.md).
+In 0.3.0, container output used Apple's persistent combined stdout/stderr log. Non-TTY exec preserved separate streams. Stdin attachment depended on the gateway that started the container. See [current behavior](COMPATIBILITY.md).
 
 ## 0.2.2: lifecycle honesty and contract mismatches
 

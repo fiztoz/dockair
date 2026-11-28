@@ -19,6 +19,7 @@ import Testing
     }
     #expect(try source(absent + ":/var/run/docker.sock", host: absent) == resolvedEngine)
     #expect(try source(directory + "/absent/./docker.sock:/var/run/docker.sock", host: absent) == resolvedEngine)
+    #expect(try source(absent + ":/var/run/docker.sock:ro,delegated", host: absent) == resolvedEngine)
     #expect(!FileManager.default.fileExists(atPath: absent))
 
     // An existing host engine socket is used as it is.

@@ -1,4 +1,4 @@
-.PHONY: build test check-syntax test-scripts test-native test-phase2 check format clean
+.PHONY: build pod-bundle test check-syntax test-scripts test-native test-phase2 check format clean
 
 # Full Xcode includes Swift Testing; do not change the user's global xcode-select.
 DEVELOPER_DIR ?= $(shell if test -d /Applications/Xcode.app/Contents/Developer; then echo /Applications/Xcode.app/Contents/Developer; else xcode-select -p; fi)
@@ -13,6 +13,9 @@ build:
 	mkdir -p bin
 	cp .build/release/dockair bin/.dockair.new
 	mv -f bin/.dockair.new bin/dockair
+
+pod-bundle: build
+	/usr/bin/python3 -B runtime/pod/build_bundle.py
 
 test:
 	$(SWIFT) test -j $(JOBS) $(if $(FILTER),--filter "$(FILTER)")

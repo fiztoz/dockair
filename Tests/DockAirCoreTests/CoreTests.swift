@@ -319,11 +319,21 @@ func ensureNativeImage(_ runtime: NativeRuntime, _ reference: String, platform: 
 }
 
 @Test func subprocessTimeoutStopsTheChild() async throws {
-    let start = ContinuousClock.now
-    await #expect(throws: DeadlineExceeded.self) {
-        _ = try await ProcessRunner(binary: "/bin/sleep").run(["30"], timeout: .milliseconds(100))
+    let directory = try temporaryDirectory()
+    defer { try? FileManager.default.removeItem(atPath: directory) }
+    let pidFile = directory + "/child.pid"
+    // exec preserves the PID and prevents a second process from holding the output pipes open.
+    let command = #"printf '%s' "$$" > "$1" && exec /bin/sleep 60"#
+    let deadline = ContinuousClock.now + .seconds(20)
+    try await #require(throws: DeadlineExceeded.self) {
+        _ = try await ProcessRunner(binary: "/bin/sh").run(["-c", command, "sh", pidFile], timeout: .seconds(2))
     }
-    #expect(ContinuousClock.now - start < .seconds(3))
+    let pid = try #require(Int32(try String(contentsOfFile: pidFile, encoding: .utf8)))
+    // Foundation can deliver pipe EOF before its process monitor finishes reaping the child.
+    while kill(pid, 0) == 0 && ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(20)) }
+    let gone = kill(pid, 0) == -1 && errno == ESRCH
+    #expect(gone, "Timed-out child PID \(pid) still exists")
+    #expect(ContinuousClock.now < deadline, "Timeout must return well before the 60-second sleep finishes")
 }
 
 private struct OutputArrived: Error {}
@@ -414,6 +424,25 @@ private struct OutputArrived: Error {}
     #expect(inspect["State"]["Dead"].bool)
     #expect(inspect["HostConfig"]["NetworkMode"].string == "bridge")
     #expect(inspect["Config"]["ExposedPorts"].object.keys.contains("80/tcp"))
+}
+
+@Test func systemInfoReportsTheDaemonClockForComposeEventSubscriptions() async throws {
+    let directory = try temporaryDirectory()
+    defer { try? FileManager.default.removeItem(atPath: directory) }
+    let gateway = Gateway(store: try Store(directory: directory), runtime: FixtureRuntime())
+    var previous: Date?
+    for path in ["/info", "/v1.45/info"] {
+        let before = Date()
+        let response = await gateway.handle(try Request(method: "GET", uri: path))
+        let after = Date()
+        try #require(response.status == 200)
+        let info = try JSON.decode(response.body)
+        let time = try #require(parsedDate(info["SystemTime"].string))
+        #expect(time >= before.addingTimeInterval(-0.001) && time <= after.addingTimeInterval(0.001))
+        if let previous { #expect(time > previous) }
+        previous = time
+        if path == "/info" { try await Task.sleep(for: .milliseconds(10)) }
+    }
 }
 
 @Test func danglingImageFilterMatchesUntaggedDigests() async throws {

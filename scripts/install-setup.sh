@@ -37,6 +37,7 @@
 #   setup_build_ready / setup_build_status / setup_build_detail
 #   setup_runtime_ready / setup_runtime_status / setup_runtime_detail
 #   setup_docker_ready / setup_docker_status / setup_docker_detail
+#   setup_compose_status / setup_buildx_status   optional client plugins
 #   setup_container_bin        absolute path of the compatible container CLI
 #   setup_container_version    its version (e.g. 1.7.1)
 #
@@ -70,6 +71,8 @@ setup_runtime_detail=""
 setup_docker_ready=0
 setup_docker_status="Missing"
 setup_docker_detail=""
+setup_compose_status="Not checked"
+setup_buildx_status="Not checked"
 setup_container_bin=""
 setup_container_version=""
 
@@ -265,6 +268,19 @@ _setup_detect_docker() {
   return 0
 }
 
+# Plugin discovery follows the caller's Docker CLI configuration. Version commands
+# work before an engine starts. Keep plugin diagnostics out of setup_ready so a
+# developer using only the Engine API can still install and run the gateway.
+_setup_plugin_status() {
+  if [ "$setup_docker_ready" != 1 ]; then
+    printf '%s\n' 'Not checked (Docker CLI unavailable)'
+  elif docker "$1" version >/dev/null 2>&1; then
+    printf '%s\n' 'Ready'
+  else
+    printf "Unavailable (run 'docker %s version' and see docs/INSTALLATION.md for plugin setup)\n" "$1"
+  fi
+}
+
 setup_detect() {
   setup_build_ready=0
   setup_build_status="Missing"
@@ -278,6 +294,8 @@ setup_detect() {
   _setup_detect_build
   _setup_detect_runtime
   _setup_detect_docker
+  setup_compose_status=$(_setup_plugin_status compose)
+  setup_buildx_status=$(_setup_plugin_status buildx)
   return 0
 }
 
@@ -286,6 +304,8 @@ setup_report() {
   printf '  build toolchain: %s (%s)\n' "$setup_build_status" "$setup_build_detail"
   printf '  Apple Container: %s (%s)\n' "$setup_runtime_status" "$setup_runtime_detail"
   printf '  Docker CLI:      %s (%s)\n' "$setup_docker_status" "$setup_docker_detail"
+  printf '  Compose plugin:  %s\n' "$setup_compose_status"
+  printf '  Buildx plugin:   %s\n' "$setup_buildx_status"
   return 0
 }
 

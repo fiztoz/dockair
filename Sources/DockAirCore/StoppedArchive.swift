@@ -150,14 +150,19 @@ final class ArchiveInitialBundle: Sendable {
         else { throw conflict("initial container bundle changed during archive transfer") }
     }
 
-    func stage(disk: ArchiveDiskClone, directory: String) throws -> URL {
+    func stage(
+        disk: ArchiveDiskClone, directory: String, preservingBootFilesFrom bootBundle: ContainerResource.Bundle? = nil
+    )
+        throws -> URL
+    {
         try verify()
         let stagedPath = URL(fileURLWithPath: directory).appendingPathComponent("bundle")
         try privateDirectory(stagedPath.path)
         var rootfs = configuration.containerRootFilesystem!
         rootfs.source = disk.cloned
         let staged = try ContainerResource.Bundle.create(
-            path: stagedPath, initialFilesystem: configuration.initialFilesystem, kernel: configuration.kernel,
+            path: stagedPath, initialFilesystem: bootBundle?.initialFilesystem ?? configuration.initialFilesystem,
+            kernel: bootBundle?.kernel ?? configuration.kernel,
             containerConfiguration: configuration.containerConfiguration, containerRootFilesystem: rootfs,
             options: configuration.options)
         // Bundle.create embeds absolute paths. Point them at the final location

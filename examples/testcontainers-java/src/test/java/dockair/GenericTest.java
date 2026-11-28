@@ -11,9 +11,12 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
+import java.util.Arrays;
 import java.util.concurrent.CopyOnWriteArrayList;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
 import org.junit.jupiter.api.io.TempDir;
+import org.testcontainers.DockerClientFactory;
 import org.testcontainers.containers.GenericContainer;
 import org.testcontainers.containers.Network;
 import org.testcontainers.containers.output.OutputFrame;
@@ -100,6 +103,26 @@ class GenericTest {
     }
 
     @Test
+    void ryukCleansSession() {
+        // Leave this session's running container and network to the default resource reaper.
+        var network = Network.newNetwork();
+        var workload = new GenericContainer<>("alpine:3.22")
+                .withNetwork(network)
+                .withCommand("sleep", "300");
+        workload.start();
+        var client = workload.getDockerClient();
+        var session = workload.getContainerInfo().getConfig().getLabels().get(DockerClientFactory.TESTCONTAINERS_SESSION_ID_LABEL);
+        assertEquals(DockerClientFactory.SESSION_ID, session);
+        var reaper = client.listContainersCmd().exec().stream()
+                .filter(container -> Arrays.asList(container.getNames()).contains("/testcontainers-ryuk-" + session))
+                .findFirst().orElseThrow();
+        assertEquals(Boolean.TRUE, client.inspectContainerCmd(reaper.getId()).exec().getHostConfig().getPrivileged());
+        assertTrue(workload.isRunning());
+        System.out.println("JUnit session left a running Alpine workload and network for privileged Ryuk");
+    }
+
+    @Test
+    @EnabledIfEnvironmentVariable(named = "TESTCONTAINERS_REUSE_ENABLE", matches = "(?i)true")
     void reuse() {
         var first = new GenericContainer<>("alpine:3.22").withCommand("sleep", "600").withReuse(true);
         first.start();

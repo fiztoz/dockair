@@ -1,0 +1,32 @@
+services:
+  web:
+    image: node:22-alpine
+    pull_policy: never
+    network_mode: bridge
+    ports:
+      - "127.0.0.1::5173"
+    volumes:
+      - type: bind
+        source: ./node_modules
+        target: /opt/vite/node_modules
+        read_only: true
+        bind:
+          create_host_path: false
+    command:
+      - sh
+      - -ec
+      - |
+        while :; do
+          if [ -f /.dockair-sync/main.js ]; then
+            exec node /opt/vite/node_modules/vite/bin/vite.js /.dockair-sync --host 0.0.0.0 --port 5173 --strictPort
+          elif [ -f /.dockair-sync/server.mjs ]; then
+            cd /.dockair-sync
+            exec node /opt/vite/node_modules/nodemon/bin/nodemon.js --watch . --ext mjs --delay 0.05 server.mjs
+          elif [ -f /.dockair-sync/pages/index.jsx ]; then
+            ln -s /opt/vite/node_modules /node_modules
+            cd /.dockair-sync
+            export NEXT_TELEMETRY_DISABLED=1
+            exec node /node_modules/next/dist/bin/next dev --webpack --hostname 0.0.0.0 --port 5173
+          fi
+          sleep 0.1
+        done

@@ -158,7 +158,9 @@ private func stoppedFixture(_ directory: String) async throws -> (Gateway, Fixtu
                 method: "PUT", uri: "/containers/archive/archive?path=/tmp",
                 body: tarEntry(name: "file", content: "payload")))
     }
-    for _ in 0..<200 where !(await session.closePending) { try await Task.sleep(for: .milliseconds(5)) }
+    // Alone the upload reaches cleanup in milliseconds; in the full parallel
+    // suite it has taken 2.7-3.5 s, so wait for the state rather than ~1 s.
+    try await eventually(timeout: .seconds(30)) { await session.closePending }
     #expect(await session.closePending)
     task.cancel()
     let deletion = Task { await gateway.handle(try Request(method: "DELETE", uri: "/containers/archive")) }

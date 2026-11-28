@@ -1,5 +1,56 @@
 import assert from "node:assert/strict";
 
+// Use Dev Containers' resolver log, independently of the control client's inspect.
+// Both commands must belong to the same resolver attempt in the same window log.
+export function verifyResolverInspection(logs, wrapper, container, outage, firstSave, secondSave) {
+  const stop = Date.parse(outage.startedAt), absent = Date.parse(outage.inspectionStartedAt);
+  const restart = Date.parse(outage.gatewayStartRequestedAt), saved = Date.parse(secondSave);
+  const ready = Date.parse(outage.gatewayReadyAt), complete = Date.parse(outage.completedAt);
+  assert.ok(Date.parse(firstSave) <= stop && stop <= absent && absent < restart
+    && restart <= ready && ready <= complete && complete <= saved);
+  const command = "Run: " + wrapper + " inspect --type container " + container;
+  let receipt;
+  for (const log of logs) {
+    let attempt, inspectStarted, inspectEnded;
+    for (const line of log.split("\n")) {
+      const match = /^\[([^\]]+)\] (.*)$/.exec(line);
+      if (!match) continue;
+      const at = Date.parse(match[1]);
+      if (!(at >= stop && at <= saved)) continue;
+      const message = match[2].replace(/^Stop \(\d+ ms\): /, "Stop: ");
+      if (message.includes("Container no longer exists")) assert.fail("Dev Containers reported the live workspace missing");
+      if (/^Start: Reconnection attempt \d+$/.test(message)) {
+        attempt = message.slice("Start: ".length);
+        inspectStarted = inspectEnded = undefined;
+      } else if (attempt && message === "Start: " + command && at < restart) {
+        inspectStarted = at;
+      } else if (attempt && inspectStarted !== undefined && at >= restart && message === "Stop: " + command) {
+        inspectEnded = at;
+      } else if (attempt && message === "Stop: " + attempt) {
+        if (inspectEnded !== undefined) receipt ??= { attempt, inspectMs: inspectEnded - inspectStarted,
+          socketUnavailableMs: restart - Math.max(absent, inspectStarted) };
+        attempt = undefined;
+      }
+    }
+  }
+  assert.ok(receipt, "The editor resolver did not inspect the workspace container across the missing socket");
+  return receipt;
+}
+
+export function validateNodeDebugEvidence({ event, ready, done, source, file, uid }) {
+  const line = source.split("\n").findIndex(text => text.includes("const total = units * 7;")) + 1;
+  assert.ok(line > 0, "debugger breakpoint must belong to the workload source");
+  assert.match(event.challenge, /^[a-f\d]{8}-[a-f\d]{4}-[a-f\d]{4}-[a-f\d]{4}-[a-f\d]{12}$/i);
+  assert.ok(Number.isInteger(ready.pid) && ready.pid > 0);
+  assert.ok(Number.isSafeInteger(uid) && uid >= 0);
+  assert.deepEqual(ready, { pid: ready.pid, uid, address: "127.0.0.1", port: 9229 });
+  const units = 1 + Number.parseInt(event.challenge.slice(0, 2), 16);
+  const expected = { file, line, pid: ready.pid, uid, units, orderId: event.challenge, total: units * 7 };
+  assert.deepEqual(event.debuggerResult, expected);
+  assert.deepEqual(done, { orderId: event.challenge, units, total: expected.total, pid: ready.pid, uid, platform: "linux" });
+  return expected;
+}
+
 // Validate producer-shaped evidence before any live Docker/content checks. This
 // is a bounded responsiveness check, never a manual editor-ready certification.
 export function validateAPIEvidence(entries, checks = [], { recovery = false } = {}) {

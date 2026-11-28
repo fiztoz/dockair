@@ -61,21 +61,22 @@ extension Gateway {
         }
 
         let runtime = runtime
-        let loaded: [String]
+        let loaded: [LoadedImage]
         do {
-            loaded = try await withTimeout(.seconds(300)) { try await runtime.loadImages(from: archive) }
+            loaded = try await withTimeout(.seconds(300)) { try await runtime.loadImageDescriptions(from: archive) }
         } catch is DeadlineExceeded {
             throw APIError(504, "native image import timed out")
         }
         let id: String
         do {
             guard loaded.count == 1 else { throw APIError(502, "native image loader returned \(loaded.count) images") }
-            id = try imageIdentity(try await runtime.image(loaded[0]))
+            id = try imageIdentity(try await runtime.image(loaded[0].reference))
         } catch {
             // Remove what this request created; a tag it replaced cannot be restored.
-            for name in loaded { try? await runtime.deleteImage(name) }
+            for image in loaded { try? await runtime.deleteImage(image.reference) }
             throw error
         }
+        try recordImageUpdates(loaded)
         // Moby's `ImportImage` tags first, through `TagImage`, which logs `tag`
         // for the image ID with the familiar name; `import` follows.
         if let normalized { emit("image", "tag", id, labels: ["name": .string(familiarImageName(normalized))]) }

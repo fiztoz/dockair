@@ -32,29 +32,53 @@ extension Gateway {
         do { patterns = try (filters["name"] ?? []).map { try NSRegularExpression(pattern: $0) } } catch {
             throw invalid("invalid name filter")
         }
-        let snapshot = store.snapshot()
-        let records = try containerListWindow(request, filters: filters, snapshot: snapshot)
-        let native = try await runtime.containers()
+        let pods = try await podMembers()
+        var snapshot = store.snapshot()
+        let onlyPods = !pods.isEmpty && snapshot.containers.isEmpty
+        try snapshot.includePodMembers(pods)
+        var records = try containerListWindow(request, filters: filters, snapshot: snapshot)
+        let native = onlyPods ? [] : try await runtime.containers()
         let byName = Dictionary(native.map { ($0["id"].string, $0) }, uniquingKeysWith: { _, new in new })
+        // Use the new logical membership if the native inventory already saw a completed replacement.
+        let latest = store.snapshot()
+        if records.contains(where: { record in
+            guard byName[record.runtimeName] == nil, let current = latest.containers[record.id] else { return false }
+            return current.runtimeName != record.runtimeName && byName[current.runtimeName] != nil
+        }) {
+            snapshot = latest
+            try snapshot.includePodMembers(pods)
+            records = try containerListWindow(request, filters: filters, snapshot: snapshot)
+        }
         var result: [JSON] = records.compactMap { record in
+            let pod = pods[record.id]
             let native = byName[record.runtimeName]
-            let state = dockerContainerState(record, native)
+            let state = pod?.state ?? dockerContainerState(record, native)
+            let stateMatches =
+                pod == nil
+                ? stateFilter.matches(record, native: native, state: state)
+                : stateFilter.matches(state: state, confirmedExit: record.exitCode)
             guard
                 request.flag("all") || limit != nil || stateFilter.includesStopped
                     || ["running", "restarting"].contains(state),
-                stateFilter.matches(record, native: native, state: state),
+                stateMatches,
                 matchesContainerMounts(record.mounts, filters["volume"]),
-                matchesContainerNetworks(record, networks: snapshot.networks, filters["network"]),
-                portFilter.matches(record),
+                pod?.matchesNetwork(filters["network"], networks: snapshot.networks)
+                    ?? matchesContainerNetworks(record, networks: snapshot.networks, filters["network"]),
+                pod?.matchesPorts(portFilter) ?? portFilter.matches(record),
                 taskFilter != true,
-                matches(filters["health"], { (healthStates[record.id]?.status ?? "none") == $0 }),
+                matches(
+                    filters["health"],
+                    {
+                        (pod != nil
+                            ? pod?.health?["Status"].string ?? "none" : healthStates[record.id]?.status ?? "none") == $0
+                    }),
                 matchesLabels(record.config["Labels"], filters["label"]),
                 matches(filters["id"], { record.id.hasPrefix($0) }),
                 matches(
                     filters["ancestor"],
                     {
                         $0 == record.config["Image"].string
-                            || $0 == native?["configuration"]["image"]["descriptor"]["digest"].string
+                            || $0 == (pod?.imageID ?? native?["configuration"]["image"]["descriptor"]["digest"].string)
                     })
             else { return nil }
             // Moby matches the name with and without its slash (daemon/list.go), so an
@@ -67,7 +91,8 @@ extension Gateway {
                         }
                     })
             else { return nil }
-            return containerSummary(record, native, networks: snapshot.networks, health: healthStates[record.id]?.json)
+            return pod?.summary
+                ?? containerSummary(record, native, networks: snapshot.networks, health: healthStates[record.id]?.json)
         }
         if let limit { result = Array(result.prefix(limit)) }
         if includeSize {
@@ -81,6 +106,7 @@ extension Gateway {
     }
 
     func createContainer(_ request: Request) async throws -> Response {
+        try store.checkComposeVolumeInstances(request)
         var config = try request.json()
         // Dockerode and Docker.DotNet.Enhanced serialize query options into the JSON body,
         // using lower- and upper-case initial letters respectively. Validate every echo
@@ -92,6 +118,7 @@ extension Gateway {
             }
             config = .object(config.object.filter { $0.key != key })
         }
+        if let response = try await createEnginePodMember(request, config: config) { return response }
         try validateCreate(config)
         let id = newID()
         let name = request.value("name").isEmpty ? "dockair-" + newID().prefix(12) : request.value("name")
@@ -104,6 +131,10 @@ extension Gateway {
         if snapshot.containers.values.contains(where: { $0.name.lowercased() == name.lowercased() }) {
             throw conflict("container name is already in use: \(name)")
         }
+        if let pod = try await podMember(String(name)), pod.record.name.lowercased() == name.lowercased() {
+            throw conflict("container name is already in use: \(name)")
+        }
+        let inheritedMounts = try composeInheritedMounts(request, config: config, snapshot: snapshot)
         var platform = request.value("platform")
         _ = try nativePlatform(platform)
         let image = try await runtime.image(config["Image"].string)
@@ -126,18 +157,34 @@ extension Gateway {
         var volumes = config["Volumes"].object
         for target in imageConfig["Volumes"].object.keys { volumes[target] = [:] }
         config["Volumes"] = .object(volumes)
+        let requestedNetworks = Set(config["NetworkingConfig"]["EndpointsConfig"].object.keys)
+            .union([config["HostConfig"]["NetworkMode"].string])
+        try await rejectPodNetworkAttachments(requestedNetworks)
         let network = try resolveContainerNetwork(&config, networks: snapshot.networks)
-        try await verifyMultipleNetworkOwnership(Set(config["NetworkingConfig"]["EndpointsConfig"].object.keys))
-        let bindings = try requestedPortBindings(config)
+        let serviceLinks = try resolveContainerLinks(config, network: network, snapshot: snapshot)
+        var attachments = Set(config["NetworkingConfig"]["EndpointsConfig"].object.keys)
+        if attachments.isEmpty { attachments.insert(network == "default" ? "bridge" : network) }
+        let internalNames = try await verifyMultipleNetworkOwnership(
+            attachments,
+            resolveSingle: !attachments.isDisjoint(with: snapshot.networks.values.map { $0["Name"].string })
+                || !config["ExposedPorts"].isEmpty || !config["HostConfig"]["PortBindings"].isEmpty)
+        let internalOnly = attachments.isSubset(of: internalNames)
+        let bindings = try internalOnly ? [] : requestedPortBindings(config)
         let hasDynamicPorts = bindings.contains { $0.hostPort == 0 }
         if hasDynamicPorts && network == "none" { throw unsupported("automatic ports with network mode none") }
         let nativePorts = hasDynamicPorts ? try await runtime.containers() : []
         let reservations = try allocatePublishedPorts(
             &config, bindings: bindings, excluding: reservedHostPorts(snapshot: snapshot, native: nativePorts))
         defer { reservations.release() }
-        let (mounts, created) = try store.resolveMounts(
+        var mounts: [ResolvedMount]
+        let created: [String]
+        (mounts, created) = try store.resolveMounts(
             config, imageVolumes: imageDataPaths(imageConfig),
-            imageWorkingDirectory: imageConfig["WorkingDir"].string, engineSocket: engineSocket)
+            imageWorkingDirectory: imageConfig["WorkingDir"].string, engineSocket: engineSocket,
+            inheritedAnonymous: inheritedMounts)
+        for index in mounts.indices where mounts[index].type == "volume" {
+            if inheritedMounts[mounts[index].destination] == mounts[index].name { mounts[index].anonymous = true }
+        }
         // A renamed Docker container retains its native identity. Compose can
         // then reuse the old Docker name while both VMs still exist. Apple's
         // container IDs are at most 63 characters (`ManagedContainer.nameValid`).
@@ -148,15 +195,12 @@ extension Gateway {
             id: id, name: String(name), runtimeName: runtimeName,
             created: Date().ISO8601Format(.init(includingFractionalSeconds: true)),
             config: config, platform: platform, mounts: mounts)
+        record.serviceLinks = serviceLinks.isEmpty ? nil : serviceLinks
+        record.internalAttachments = internalNames.isEmpty ? nil : internalNames
         var nativeCreated = false
         do {
-            if let owned = snapshot.networks.values.first(where: { $0["Name"].string == network }) {
-                if discoveryName(record.name) == "dockair-dns-ready.invalid" {
-                    throw invalid("reserved container DNS name")
-                }
-                if mounts.contains(where: { $0.destination == "/etc" || $0.destination == "/etc/resolv.conf" }) {
-                    throw unsupported("mounts over /etc or /etc/resolv.conf on a service DNS network")
-                }
+            if let owned = primaryServiceDNSNetwork(record, networks: snapshot.networks) {
+                try validateServiceDNSMounts(record)
                 record.serviceDNSPath = try await prepareServiceDNS(record, network: owned)
             }
             if !config["HostConfig"]["ExtraHosts"].strings.isEmpty {
@@ -171,6 +215,19 @@ extension Gateway {
             }
             try await runtime.create(record, network: network)
             nativeCreated = true
+            // The image tag may move between the initial config lookup and Apple's own creation.
+            // Only the resulting native container identifies the index and platform actually used.
+            if request.flag("dockairManifest"), let native = try? await runtime.container(record.runtimeName),
+                native["configuration"]["labels"]["io.dockair.id"].string == record.id
+            {
+                let root = native["configuration"]["image"]["descriptor"]
+                if let child = try? await runnableImageManifest(
+                    root: root, platform: native["configuration"]["platform"], runtime: runtime)
+                {
+                    record.imageManifest = ContainerImageManifest(root: root["digest"].string, descriptor: child)
+                }
+            }
+            try Task.checkCancellation()
             try await copyImageContent(record)
             try store.update {
                 $0.containers[id] = record
@@ -199,6 +256,9 @@ extension Gateway {
 
     func lifecycle(_ request: Request, ref: String, action: String) async throws -> Response {
         let (record, native) = try await lookup(ref)
+        if let native, native["configuration"]["labels"]["io.dockair.id"].string != record.id {
+            throw conflict("container ownership changed before \(action)")
+        }
         let running = containerState(native) == "running"
         if action == "start" && running { return Response(304) }
         let timeout = try stopTimeout(request, config: record.config)
@@ -236,6 +296,9 @@ extension Gateway {
         }
         if record.serviceDNSPath != nil && discoveryName(name) == "dockair-dns-ready.invalid" {
             throw invalid("reserved container DNS name")
+        }
+        if let pod = try await podMember(name), pod.record.name.lowercased() == name.lowercased() {
+            throw conflict("container name is already in use: \(name)")
         }
         try store.update { snapshot in
             guard !snapshot.containers.values.contains(where: { $0.name.lowercased() == name.lowercased() }) else {
@@ -367,7 +430,8 @@ extension Gateway {
 
     func deleteContainer(_ request: Request, ref: String, automatic: Bool = false) async throws -> Response {
         if request.flag("link") { throw unsupported("container links") }
-        let record = try store.container(ref)
+        let record = try await stockContainer(ref)
+        if record.networkReplacementCleanup != nil { try await finishNetworkReplacement(record.id) }
         let native: JSON?
         do { native = try await runtime.container(record.runtimeName) } catch {
             guard runtimeError(error).status == 404 else { throw error }
@@ -404,10 +468,11 @@ extension Gateway {
         // known result for a same-gateway retry, but do not finish waiters yet.
         observedExits.setPendingRemovalCode(container: record.id, code: removalCode)
         await removeExecs(container: record.id)
-        if automatic {
+        if automatic || request.flag("v") {
             // Retain the container record until anonymous-volume cleanup and
             // metadata persistence succeed, so reconciliation can retry errors.
-            for mount in record.mounts where mount.anonymous {
+            let keep = Set(request.query["dockair-keep-volume"] ?? [])
+            for mount in record.mounts where mount.anonymous && !keep.contains(mount.name) {
                 let snapshot = store.snapshot()
                 guard snapshot.volumes[mount.name] != nil,
                     !snapshot.containers.values.contains(where: {
@@ -418,6 +483,7 @@ extension Gateway {
             }
         }
         try store.update { $0.containers.removeValue(forKey: record.id) }
+        WorkloadLog.remove(directory: store.directory, id: record.id)
         if let path = record.serviceDNSPath,
             let network = primaryServiceDNSNetwork(record, networks: store.snapshot().networks),
             path == (try? serviceDNSDirectory(network["ID"].string)).map({ $0 + "/" + record.id + ".resolv" })
@@ -437,9 +503,6 @@ extension Gateway {
         monitorStarts.removeValue(forKey: record.id)
         observedExits.retire(container: record.id, exitCode: removalCode)
         ConsoleInput.remove(directory: store.directory, id: record.terminalID)
-        if request.flag("v") && !automatic {
-            for mount in record.mounts where mount.anonymous { try store.removeVolume(mount.name) }
-        }
         var eventLabels = record.config["Labels"]
         eventLabels["image"] = record.config["Image"]
         eventLabels["name"] = .string(record.name)

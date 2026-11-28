@@ -1,4 +1,5 @@
 import Foundation
+import NIOPosix
 import Synchronization
 import Testing
 
@@ -8,6 +9,30 @@ func buildKitFixture() async -> FixtureRuntime {
     let runtime = FixtureRuntime()
     await runtime.replaceSnapshot("buildkit", with: ["status": ["state": "running"]])
     return runtime
+}
+
+@Test func buildKitDisconnectClosesStdinBeforeJoiningTheReader() async throws {
+    let group = MultiThreadedEventLoopGroup(numberOfThreads: 1)
+    let link = try await BuildKitLink.make(on: group.next(), mode: .server, streams: HTTPConnections())
+    let console = try ConsoleSession(openStdin: true)
+    let reader = try #require(await console.stdin)
+    // Model a failed input stream while the native dial-stdio process waits for EOF.
+    link.raw.continuation.finish(throwing: POSIXError(.ECONNRESET))
+    let bridge = Task {
+        try await link.raw.bridge(console: console, detachKeys: [], closeStdin: true, closeOnDisconnect: true) { _ in
+            while try await !readChunk(reader).isEmpty {}
+        }
+    }
+    do {
+        try await eventually { await !console.acceptsInput }
+    } catch {
+        Issue.record("The disconnected bridge kept the stdin writer open while waiting for the reader")
+        await console.closeInput()
+    }
+    await #expect(throws: POSIXError.self) { try await bridge.value }
+    await console.finish()
+    await link.close()
+    try await group.shutdownGracefully()
 }
 
 @Test func buildKitRequiresRunningReachableBuilder() async throws {

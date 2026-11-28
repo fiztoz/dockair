@@ -3,6 +3,7 @@ import ContainerImagesServiceClient
 import ContainerPersistence
 import ContainerResource
 import ContainerXPC
+import Containerization
 import ContainerizationError
 import ContainerizationExtras
 import ContainerizationOCI
@@ -26,7 +27,12 @@ public protocol ContainerRuntime: Sendable {
     func containers() async throws -> [JSON]
     func container(_ name: String) async throws -> JSON
     func create(_ record: ContainerRecord, network: String) async throws
+    /// Prepare a second, never-started native configuration. The caller publishes its
+    /// native name only after success and owns recovery of either side of the transaction.
+    func stageNetworkReplacement(from previous: ContainerRecord, to next: ContainerRecord, primary: String) async throws
     func start(_ name: String, stdin: FileHandle?) async throws -> any RuntimeProcess
+    func start(_ name: String, stdin: FileHandle?, stdout: FileHandle?, stderr: FileHandle?) async throws
+        -> any RuntimeProcess
     func reconnect(_ name: String) async throws -> any RuntimeProcess
     func stop(_ name: String, seconds: Int32, signal: String?) async throws
     func kill(_ name: String, signal: String) async throws
@@ -42,10 +48,16 @@ public protocol ContainerRuntime: Sendable {
     )
         async throws -> Int32
     func images() async throws -> [JSON]
+    func imageReferenceNames() async throws -> Set<String>
     func image(_ reference: String) async throws -> JSON
     func pull(
         _ reference: String, platform: String,
         progress: @escaping @Sendable (ImagePullProgress) async -> Void) async throws
+    /// Root identity returned by the pull itself, if the adapter can attest it.
+    func pullWithIdentity(
+        _ reference: String, platform: String,
+        progress: @escaping @Sendable (ImagePullProgress) async -> Void
+    ) async throws -> LoadedImage?
     /// The ext4 image holding a created container's root filesystem, read for volume copy-up.
     func rootFilesystem(_ record: ContainerRecord) async throws -> String?
     /// Runnable platforms (`os/arch[/variant]`) of a stored or remote image, without pulling layers.
@@ -54,6 +66,9 @@ public protocol ContainerRuntime: Sendable {
     /// Descriptor returned by the tag operation itself, never inferred from a subsequent lookup.
     func tagWithIdentity(_ reference: String, target: String) async throws -> String?
     func push(_ reference: String) async throws
+    /// Returns the published platforms if the native store had a partial index.
+    func push(_ reference: String, auth: BasicAuthentication) async throws -> [String]
+    func push(_ reference: String, client: any ContentClient) async throws -> [String]
     func deleteImage(_ reference: String) async throws
     /// Apple's image store usage: all allocated content and snapshot bytes, and
     /// the bytes not referenced by the given exact store references.
@@ -76,6 +91,8 @@ public protocol ContainerRuntime: Sendable {
     func collectImageGarbage() async throws -> Int64
     /// Load a validated OCI-layout tar into the shared native image store.
     func loadImages(from archive: String) async throws -> [String]
+    /// Image references and root descriptors returned by the import itself.
+    func loadImageDescriptions(from archive: String) async throws -> [LoadedImage]
     /// Save an OCI-layout tar of exact native store references to `archive`.
     func saveImages(_ references: [String], to archive: String) async throws
     /// Read immutable OCI content for a build session's authorized descriptors.
@@ -100,6 +117,23 @@ public protocol RuntimeArchiveSession: Sendable {
 }
 
 extension ContainerRuntime {
+    public func imageReferenceNames() async throws -> Set<String> {
+        Set(try await images().map(imageStoreReference))
+    }
+    public func loadImageDescriptions(from archive: String) async throws -> [LoadedImage] {
+        try await loadImages(from: archive).map { LoadedImage(reference: $0, descriptor: nil) }
+    }
+    public func stageNetworkReplacement(from previous: ContainerRecord, to next: ContainerRecord, primary: String)
+        async throws
+    {
+        throw unsupported("pre-start network changes in this runtime")
+    }
+    public func start(_ name: String, stdin: FileHandle?, stdout: FileHandle?, stderr: FileHandle?) async throws
+        -> any RuntimeProcess
+    {
+        guard stdout == nil && stderr == nil else { throw unsupported("separate workload output in this runtime") }
+        return try await start(name, stdin: stdin)
+    }
     public func imageBlobSize(_ digest: String) async throws -> Int64 {
         throw unsupported("native image content in this runtime")
     }
@@ -115,6 +149,12 @@ extension ContainerRuntime {
         throw unsupported("runtime process reconnection")
     }
     public func normalizeImageReference(_ reference: String) throws -> String { reference }
+    public func push(_ reference: String, auth: BasicAuthentication) async throws -> [String] {
+        throw unsupported("request-scoped registry push in this runtime")
+    }
+    public func push(_ reference: String, client: any ContentClient) async throws -> [String] {
+        throw unsupported("request-scoped registry client in this runtime")
+    }
     public func imagePlatforms(_ reference: String) async throws -> [String] { [] }
     public func rootFilesystem(_ record: ContainerRecord) async throws -> String? { nil }
     public func imageDiskUsage(activeReferences: Set<String>) async throws -> (total: Int64, reclaimable: Int64) {
@@ -152,12 +192,19 @@ extension ContainerRuntime {
     public func pull(_ reference: String, platform: String) async throws {
         try await pull(reference, platform: platform, progress: { _ in })
     }
+    public func pullWithIdentity(
+        _ reference: String, platform: String, progress: @escaping @Sendable (ImagePullProgress) async -> Void
+    ) async throws -> LoadedImage? {
+        try await pull(reference, platform: platform, progress: progress)
+        return nil
+    }
 }
 
 public struct NativeRuntime: ContainerRuntime {
-    private let client = ContainerClient()
+    let client = ContainerClient()
     private let networkClient = NetworkClient()
-    private let config: ContainerSystemConfig
+    let config: ContainerSystemConfig
+    private let appRoot: URL
     private let initImage: String?
     private let logger = Logger(label: "io.dockair.runtime")
 
@@ -167,6 +214,7 @@ public struct NativeRuntime: ContainerRuntime {
             throw invalid("DOCKAIR_INIT_IMAGE must name a guest init image")
         }
         let health = try await ClientHealthCheck.ping(timeout: .seconds(10))
+        self.appRoot = health.appRoot
         guard compatibleRuntimeVersion(health.apiServerVersion) else {
             throw APIError(502, "DockAir requires Apple Container 1.7.x; found \(health.apiServerVersion)")
         }
@@ -213,13 +261,14 @@ public struct NativeRuntime: ContainerRuntime {
     func create(_ record: ContainerRecord, network: String, archiveFilesystem: Filesystem?) async throws {
         let q = record.config
         let h = q["HostConfig"]
+        let groupIDs = try supplementalGroupIDs(h)
         let explicitCommand =
             q["Entrypoint"] == .null
             ? nil
             : (q["Entrypoint"].strings == [""] ? [] : q["Entrypoint"].strings) + q["Cmd"].strings
         if let explicitCommand, explicitCommand.isEmpty { throw invalid("no command specified") }
         let process = Flags.Process(
-            cwd: q["WorkingDir"].optionalString, env: q["Env"].strings.filter { $0.contains("=") }, envFile: [],
+            cwd: q["WorkingDir"].optionalString, env: [], envFile: [],
             gid: nil, interactive: q["OpenStdin"].bool, tty: q["Tty"].bool, uid: nil, ulimits: try nativeUlimits(h),
             user: q["User"].optionalString)
         let capabilities = nativeCapabilities(h)
@@ -235,9 +284,15 @@ public struct NativeRuntime: ContainerRuntime {
             labels: [],
             maskedPaths: [], mounts: [], name: record.runtimeName,
             networks: containerNetworkOrder(record, primary: network), os: "linux",
-            platform: record.platform.isEmpty ? nil : record.platform, publishPorts: try publishedPorts(h),
+            platform: record.platform.isEmpty ? nil : record.platform,
+            publishPorts: try record.hasOnlyInternalNetworks ? [] : publishedPorts(h),
             publishSockets: [], readOnly: h["ReadonlyRootfs"].bool, readonlyPaths: [], remove: false,
-            rosetta: linuxVMArch(record.platform).rosetta, runtime: nil, ssh: false,
+            rosetta: linuxVMArch(record.platform).rosetta,
+            // The ad-hoc runtime and Apple's release-signed vmnet helper belong to different
+            // signing domains. Keep networked workloads and bridge anchors on Apple's handler.
+            runtime: network == "none" && ProcessInfo.processInfo.environment["DOCKAIR_BALLOON_RUNTIME"] == "1"
+                ? "container-runtime-dockair" : nil,
+            ssh: false,
             shmSize: h["ShmSize"].int > 0 ? String(h["ShmSize"].int) : nil,
             tmpFs: try tmpfsMounts(q),
             useInit: h["Init"].bool, virtualization: false,
@@ -264,13 +319,36 @@ public struct NativeRuntime: ContainerRuntime {
                 log: logger
             )
             var native = base
+            // Apple's flag parser merges image ENV and expands bare flags from the daemon's host.
+            // Apply the Engine config after image resolution so a bare name removes that image default.
+            let environment = mergedImageEnvironment(q["Env"].strings, image: base.initProcess.environment)
+            native.initProcess.environment = processEnvironmentOverrides(environment, tty: q["Tty"].bool)
+                .compactMap { key, value in value.map { key + "=" + $0 } }.sorted()
+            native.initProcess.supplementalGroups.append(contentsOf: groupIDs)
+            var ownershipBinds: [ResolvedMount] = []
+            var selectedInitSnapshot: String?
+            if let initImage, record.mounts.contains(where: { $0.type == "bind" && $0.filesystem == nil }) {
+                let guest = try await ClientImage.get(reference: initImage, containerSystemConfig: config)
+                let guestConfig = try await guest.config(for: .current)
+                selectedInitSnapshot = try await guest.getSnapshot(platform: .current).source
+                if guestConfig.config?.labels?["io.dockair.guest.bind-ownership"] == "1" {
+                    ownershipBinds = record.mounts
+                }
+            }
+            native.mounts = try nativeShareMounts(native.mounts, ownershipBinds: ownershipBinds)
             native.labels = nativeLabels(record)
-            if let hostname = attachmentHostname(record), let first = native.networks.first {
-                native.networks[0] = AttachmentConfiguration(
-                    network: first.network,
+            let hostname = attachmentHostname(record)
+            let endpoints = q["NetworkingConfig"]["EndpointsConfig"]
+            for (index, attachment) in native.networks.enumerated() {
+                let key = attachment.network == "default" ? "bridge" : attachment.network
+                let mac = try endpointMAC(endpoints[key])
+                guard (index == 0 && hostname != nil) || mac != nil else { continue }
+                let options = attachment.options
+                native.networks[index] = AttachmentConfiguration(
+                    network: attachment.network,
                     options: AttachmentOptions(
-                        hostname: hostname, macAddress: first.options.macAddress, mtu: first.options.mtu,
-                        aliases: first.options.aliases))
+                        hostname: index == 0 ? (hostname ?? options.hostname) : options.hostname,
+                        macAddress: mac ?? options.macAddress, mtu: options.mtu, aliases: options.aliases))
             }
             // Apple copied the image's STOPSIGNAL; Docker's StopSignal overrides it, as in Moby's merge.
             if !q["StopSignal"].string.isEmpty { native.stopSignal = q["StopSignal"].string }
@@ -286,6 +364,24 @@ public struct NativeRuntime: ContainerRuntime {
             try await client.create(
                 configuration: native, options: .init(autoRemove: archiveFilesystem != nil), kernel: kernel,
                 initImage: initImage)
+            if let selectedInitSnapshot {
+                // The service resolves the init tag again during create. Its prepared
+                // snapshot must match the image that selected the bind-mount protocol.
+                do {
+                    let path = appRoot.appendingPathComponent("containers").appendingPathComponent(record.runtimeName)
+                    let prepared = try ArchiveInitialBundle(path: path).configuration
+                    guard prepared.containerConfiguration?.labels["io.dockair.id"] == record.id,
+                        prepared.initialFilesystem.source == selectedInitSnapshot
+                    else { throw conflict("the selected init image changed while preparing the container") }
+                } catch {
+                    let actual = try await client.get(id: record.runtimeName)
+                    guard actual.configuration.labels["io.dockair.id"] == record.id, actual.status == .stopped,
+                        actual.startedDate == nil
+                    else { throw conflict("init image verification failed and the native container changed") }
+                    try await client.delete(id: record.runtimeName, force: false)
+                    throw error
+                }
+            }
         }
     }
 
@@ -312,7 +408,12 @@ public struct NativeRuntime: ContainerRuntime {
     }
 
     public func start(_ name: String, stdin: FileHandle?) async throws -> any RuntimeProcess {
-        let process = try await client.bootstrap(id: name, stdio: xpcTransferStdio([stdin, nil, nil]))
+        try await start(name, stdin: stdin, stdout: nil, stderr: nil)
+    }
+    public func start(_ name: String, stdin: FileHandle?, stdout: FileHandle?, stderr: FileHandle?) async throws
+        -> any RuntimeProcess
+    {
+        let process = try await client.bootstrap(id: name, stdio: xpcTransferStdio([stdin, stdout, stderr]))
         let observed = NativeProcess(containerID: name, processID: process.id)
         try await observed.start()
         return observed
@@ -357,7 +458,9 @@ public struct NativeRuntime: ContainerRuntime {
             workingDirectory: request["WorkingDir"].optionalString
                 ?? snapshot.configuration.initProcess.workingDirectory,
             terminal: request["Tty"].bool,
-            user: request["User"].optionalString.map { .raw(userString: $0) } ?? snapshot.configuration.initProcess.user
+            user: request["User"].optionalString.map { .raw(userString: $0) }
+                ?? snapshot.configuration.initProcess.user,
+            supplementalGroups: snapshot.configuration.initProcess.supplementalGroups
         )
         let stdout = Pipe()
         let stderr = Pipe()
@@ -410,6 +513,9 @@ public struct NativeRuntime: ContainerRuntime {
         }
     }
 
+    public func imageReferenceNames() async throws -> Set<String> {
+        Set(try await ClientImage.list().map(\.reference))
+    }
     public func images() async throws -> [JSON] {
         var result: [JSON] = []
         for image in try await ClientImage.list() {
@@ -454,6 +560,12 @@ public struct NativeRuntime: ContainerRuntime {
         _ reference: String, platform: String,
         progress: @escaping @Sendable (ImagePullProgress) async -> Void
     ) async throws {
+        _ = try await pullWithIdentity(reference, platform: platform, progress: progress)
+    }
+    public func pullWithIdentity(
+        _ reference: String, platform: String,
+        progress: @escaping @Sendable (ImagePullProgress) async -> Void
+    ) async throws -> LoadedImage? {
         let tracker = PullProgressTracker()
         let (updates, continuation) = AsyncStream.makeStream(
             of: ImagePullProgress.self, bufferingPolicy: .bufferingNewest(1))
@@ -464,8 +576,9 @@ public struct NativeRuntime: ContainerRuntime {
                 try? await Task.sleep(for: .milliseconds(100))
             }
         }
+        let image: ClientImage
         do {
-            _ = try await ClientImage.pull(
+            image = try await ClientImage.pull(
                 reference: reference, platform: try nativePlatform(platform), containerSystemConfig: config,
                 progressUpdate: { events in
                     if let update = tracker.update(events) { continuation.yield(update) }
@@ -477,6 +590,7 @@ public struct NativeRuntime: ContainerRuntime {
         }
         continuation.finish()
         await publisher.value
+        return LoadedImage(reference: image.reference, descriptor: try JSON.encode(image.description.descriptor))
     }
     public func imagePlatforms(_ reference: String) async throws -> [String] {
         try await ClientImage.platforms(reference: reference, containerSystemConfig: config).map(\.description)
@@ -492,6 +606,20 @@ public struct NativeRuntime: ContainerRuntime {
     public func push(_ reference: String) async throws {
         let image = try await ClientImage.get(reference: reference, containerSystemConfig: config)
         try await image.push(scheme: .https, containerSystemConfig: config, progressUpdate: nil)
+    }
+    public func push(_ reference: String, auth: BasicAuthentication) async throws -> [String] {
+        let client = try RegistryClient(
+            reference: reference, auth: auth,
+            tlsConfiguration: TLSUtils.makeEnvironmentAwareTLSConfiguration())
+        return try await push(reference, client: client)
+    }
+    public func push(_ reference: String, client: any ContentClient) async throws -> [String] {
+        let image = try await ClientImage.get(reference: reference, containerSystemConfig: config)
+        let ref = try Reference.parse(reference)
+        // Apple's push RPC reads Keychain. Use its OCI exporter on the same immutable native
+        // blobs so a Docker request can supply its own credentials without exporting a tar.
+        return try await pushRegistryImage(
+            ref, root: image.description.descriptor, contentStore: RemoteContentStoreClient(), client: client)
     }
     public func deleteImage(_ reference: String) async throws {
         try await ClientImage.delete(
@@ -531,10 +659,15 @@ public struct NativeRuntime: ContainerRuntime {
         return Int64(clamping: freed)
     }
     public func loadImages(from archive: String) async throws -> [String] {
+        try await loadImageDescriptions(from: archive).map(\.reference)
+    }
+    public func loadImageDescriptions(from archive: String) async throws -> [LoadedImage] {
         try Task.checkCancellation()
         let result = try await ClientImage.load(from: archive, force: false)
         guard result.rejectedMembers.isEmpty else { throw invalid("native image loader rejected archive members") }
-        return result.images.map(\.reference)
+        return try result.images.map {
+            LoadedImage(reference: $0.reference, descriptor: try JSON.encode($0.description.descriptor))
+        }
     }
     public func saveImages(_ references: [String], to archive: String) async throws {
         try Task.checkCancellation()

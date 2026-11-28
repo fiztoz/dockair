@@ -110,22 +110,6 @@ struct BuildKitMessages {
     }
 }
 
-/// Buildx treats this label as proof of Docker's containerd image-store
-/// integration. Apple's worker alone does not provide that engine contract.
-func dockerBuildKitWorkers(_ message: Data) throws -> Data {
-    var fields = try BuildKitField.parse(message)
-    for index in fields.indices where fields[index].number == 1 && fields[index].wire == 2 {
-        let worker = try BuildKitField.parse(fields[index].bytes)
-        let filtered = try worker.filter { field in
-            guard field.number == 2, field.wire == 2 else { return true }
-            let label = try BuildKitField.parse(field.bytes)
-            return label.last(where: { $0.number == 1 })?.string != "org.mobyproject.buildkit.worker.snapshotter"
-        }
-        fields[index].bytes = BuildKitField.encode(filtered)
-    }
-    return BuildKitField.encode(fields)
-}
-
 /// Apple may wrap an imported manifest in an index. Return the descriptor that
 /// actually entered its image store so --iidfile is immediately inspectable.
 func dockerBuildKitImageID(_ message: Data, descriptor: JSON) throws -> Data {
@@ -148,60 +132,84 @@ func dockerBuildKitImageID(_ message: Data, descriptor: JSON) throws -> Data {
 actor BuildKitExports {
     private struct Export {
         let ref: String
+        let exporterID: String
+        let soleExporter: Bool
+        let publishing: Bool
         var importing = false
         var descriptor: JSON?
     }
     private var exports: [String: Export] = [:]
 
-    /// A single Docker image exporter maps to one OCI-layout tar on the reverse
-    /// session. Explicit local/cache-only builds remain transparent.
-    func rewrite(_ message: Data) throws -> (Data, String?) {
+    /// BuildKit numbers its FileSend streams by exporter position. Only the
+    /// image archive goes to Apple's store; filesystem outputs go to Buildx.
+    func rewrite(_ message: Data, workerSupportsDirectPush: @Sendable () async throws -> Bool = { true })
+        async throws -> (Data, String?)
+    {
         var fields = try BuildKitField.parse(message)
         let exporters = fields.indices.filter { fields[$0].number == 13 && fields[$0].wire == 2 }
         let legacy = fields.last(where: { $0.number == 3 && $0.wire == 2 })?.string ?? ""
-        var selected: Int?
-        var attributes: [BuildKitField] = []
-        for index in exporters {
-            let exporter = try BuildKitField.parse(fields[index].bytes)
-            if exporter.last(where: { $0.number == 1 })?.string == "moby" {
-                selected = index
-                attributes = exporter.filter { $0.number == 2 }
-            }
+        let records = try exporters.map { try BuildKitField.parse(fields[$0].bytes) }
+        let types = records.map { $0.last(where: { $0.number == 1 && $0.wire == 2 })?.string ?? "" }
+        let ordinal = types.firstIndex(of: "moby")
+        guard ordinal != nil || (exporters.isEmpty && legacy == "moby") else { return (message, nil) }
+        guard
+            types.enumerated().allSatisfy({
+                $0.offset == ordinal || ["local", "tar", "oci", "docker"].contains($0.element)
+            })
+        else {
+            throw unsupported("Docker-driver builds support one native image load alongside file or directory outputs")
         }
-        guard selected != nil || (exporters.isEmpty && legacy == "moby") else { return (message, nil) }
-        guard exporters.count <= 1 else { throw unsupported("multiple exporters with Docker-driver image loading") }
-        if selected == nil {
+        let attributes: [BuildKitField]
+        if let ordinal {
+            attributes = records[ordinal].filter { $0.number == 2 }
+        } else {
             attributes = fields.filter { $0.number == 4 }.map { .init(number: 2, wire: $0.wire, bytes: $0.bytes) }
         }
-        for attribute in attributes {
-            let entry = try BuildKitField.parse(attribute.bytes)
-            let key = entry.last(where: { $0.number == 1 })?.string ?? ""
-            let value = entry.last(where: { $0.number == 2 })?.string ?? ""
-            switch key {
-            case "name":
-                for tag in value.split(separator: ",") { try checkReference(String(tag)) }
-            case "push", "push-by-digest", "unpack", "store":
-                guard value == "false" else { throw unsupported("Docker-driver exporter option \(key)=\(value)") }
-            default: throw unsupported("Docker-driver exporter option \(key)")
-            }
+        let options = try NativeImageExportOptions(attributes)
+        // Older workers are published by Buildx through the Engine API after Solve.
+        // Publishing in both paths would update the registry tags twice.
+        let directPush = options.push ? try await workerSupportsDirectPush() : false
+        if !options.store && !directPush { throw unsupported("Docker-driver store=false needs a direct registry push") }
+        // Filesystem exporters return no image metadata. An independent image
+        // archive can overwrite the release descriptor in BuildKit's merged map.
+        if !options.store && types.contains(where: { $0 == "oci" || $0 == "docker" }) {
+            throw unsupported("store=false cannot be combined with a separate OCI or Docker archive")
+        }
+        if options.insecure && !directPush {
+            throw unsupported("registry.insecure requires direct BuildKit publication")
         }
         let session = fields.last(where: { $0.number == 5 && $0.wire == 2 })?.string ?? ""
         let ref = fields.last(where: { $0.number == 1 && $0.wire == 2 })?.string ?? ""
         guard !session.isEmpty, !ref.isEmpty else { throw invalid("image build needs a session and build reference") }
         guard exports[session] == nil else { throw conflict("an image export is already active for this session") }
         guard exports.count < 32 else { throw APIError(503, "too many active Docker-driver image exports") }
-        if let selected {
-            fields[selected].bytes = BuildKitField.encode([.string(1, "docker")] + attributes)
+        let passthrough = ordinal.map { records[$0].filter { $0.number != 1 && $0.number != 2 } } ?? []
+        let oci = passthrough + [.string(1, "oci")] + options.image
+        let registry = passthrough + [.string(1, "image")] + options.image + options.registry
+        if let ordinal {
+            fields[exporters[ordinal]].bytes = BuildKitField.encode(options.store ? oci : registry)
+        } else if directPush {
+            fields.removeAll { $0.number == 3 || $0.number == 4 }
+            fields.append(.init(number: 13, wire: 2, bytes: BuildKitField.encode(options.store ? oci : registry)))
         } else {
             fields.removeAll { $0.number == 3 || $0.number == 4 }
-            fields.append(.string(3, "docker"))
-            fields += attributes.map { .init(number: 4, wire: $0.wire, bytes: $0.bytes) }
+            fields.append(.string(3, "oci"))
+            fields += options.image.map { .init(number: 4, wire: $0.wire, bytes: $0.bytes) }
         }
-        exports[session] = Export(ref: newID())
+        guard options.store else { return (BuildKitField.encode(fields), nil) }
+        if directPush {
+            // Preserve all client FileSend ordinals. BuildKit merges exporter responses
+            // in declaration order; the published descriptor must be the final one.
+            fields.append(.init(number: 13, wire: 2, bytes: BuildKitField.encode(registry)))
+        }
+        exports[session] = Export(
+            ref: newID(), exporterID: String(ordinal ?? 0), soleExporter: !directPush && exporters.count <= 1,
+            publishing: directPush)
         return (BuildKitField.encode(fields), session)
     }
     func contains(_ session: String, exporter: String) -> Bool {
-        exports[session] != nil && (exporter.isEmpty || exporter == "0")
+        guard let entry = exports[session] else { return false }
+        return exporter == entry.exporterID || (exporter.isEmpty && entry.soleExporter)
     }
     func claim(_ session: String, exporter: String) throws -> String? {
         guard contains(session, exporter: exporter), let entry = exports[session] else { return nil }
@@ -222,7 +230,90 @@ actor BuildKitExports {
         }
         return descriptor
     }
+    func solveResponse(_ message: Data, session: String) throws -> Data {
+        let imported = try descriptor(session)
+        if exports[session]?.publishing == true { return message }
+        return try dockerBuildKitImageID(message, descriptor: imported)
+    }
     func finish(_ session: String?) {
         if let session { exports.removeValue(forKey: session) }
+    }
+}
+
+/// BuildKit's image and OCI exporters share image commit options. Registry
+/// transport settings belong only on the exporter that actually publishes.
+private struct NativeImageExportOptions {
+    var image: [BuildKitField] = []
+    var registry: [BuildKitField] = []
+    var push = false
+    var store = true
+    var insecure = false
+
+    init(_ attributes: [BuildKitField]) throws {
+        var names = ""
+        var inlineAttestations = false
+        for attribute in attributes {
+            let entry = try BuildKitField.parse(attribute.bytes)
+            let key = entry.last(where: { $0.number == 1 })?.string ?? ""
+            let value = entry.last(where: { $0.number == 2 })?.string ?? ""
+            switch key {
+            case "name":
+                names = value
+                if !names.isEmpty {
+                    for tag in names.split(separator: ",", omittingEmptySubsequences: false) {
+                        try checkReference(String(tag))
+                    }
+                }
+            case "push":
+                push = try Self.bool(value, key: key)
+                continue
+            case "store":
+                store = try Self.bool(value, key: key)
+                continue
+            case "registry.insecure":
+                insecure = try Self.bool(value, key: key)
+                registry.append(attribute)
+                continue
+            case "push-by-digest", "unpack":
+                guard !(try Self.bool(value, key: key)) else {
+                    throw unsupported("Docker-driver exporter option \(key)=\(value)")
+                }
+                continue
+            case "prefer-image-digest":
+                guard try Self.bool(value, key: key) else {
+                    throw unsupported("Docker-driver exporter option \(key)=\(value)")
+                }
+                continue
+            case "attestation-inline":
+                inlineAttestations = true
+            case "oci-artifact", "oci-mediatypes", "compression", "compression-level", "force-compression",
+                "rewrite-timestamp", "source-date-epoch", "prefer-nondist-layers":
+                break
+            default:
+                // Unknown archive options otherwise silently become inert exporter metadata.
+                guard
+                    key.range(
+                        of: #"^annotation(?:-[a-z-]+)?(?:\[[A-Za-z0-9_/-]+\])?\.\S+$"#, options: .regularExpression)
+                        != nil
+                else { throw unsupported("Docker-driver exporter option \(key)") }
+            }
+            image.append(attribute)
+        }
+        if push && names.isEmpty { throw invalid("a tag is required when pushing a build to a registry") }
+        if !push && !registry.isEmpty { throw unsupported("registry.insecure requires a registry push") }
+        if !inlineAttestations { image.append(Self.attribute("attestation-inline", "true")) }
+        registry += [Self.attribute("push", "true"), Self.attribute("store", "false")]
+    }
+
+    private static func attribute(_ key: String, _ value: String) -> BuildKitField {
+        .init(number: 2, wire: 2, bytes: BuildKitField.encode([.string(1, key), .string(2, value)]))
+    }
+
+    private static func bool(_ value: String, key: String) throws -> Bool {
+        switch value {
+        case "", "1", "t", "T", "true", "TRUE", "True": return true
+        case "0", "f", "F", "false", "FALSE", "False": return false
+        default: throw invalid("invalid boolean for Docker-driver exporter option \(key)")
+        }
     }
 }

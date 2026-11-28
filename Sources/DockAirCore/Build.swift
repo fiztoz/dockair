@@ -71,9 +71,18 @@ extension Gateway {
         let command = arguments
         let runner = ProcessRunner(binary: buildRunner.binary, environment: settings.environment)
         let runtime = runtime
+        let protectDefaultBridge = anchorDefaultNetwork
         return Response(contentType: "application/json") { output in
             defer { try? FileManager.default.removeItem(atPath: directory) }
             do {
+                if protectDefaultBridge {
+                    // The CLI may create its default-network builder if a stopped builder cannot restart.
+                    // Re-read the inventory after the context has been extracted and the stream has opened.
+                    let native = try await runtime.containers()
+                    if !native.contains(where: { $0["id"].string == "buildkit" && containerState($0) == "running" }) {
+                        try checkDefaultBridgeAvailability(native)
+                    }
+                }
                 let withheld = Mutex(Data())
                 let code = try await runner.stream(command) { _, data in
                     guard quiet else {

@@ -9,6 +9,15 @@ actor FixtureRuntime: ContainerRuntime {
     var forcedDeletes: [String] = []
     var failingDeletes: Set<String> = []
     func failDelete(_ name: String) { failingDeletes.insert(name) }
+    func allowDelete(_ name: String) { failingDeletes.remove(name) }
+    private var failAfterNetworkStage = false
+    func failNetworkStage() { failAfterNetworkStage = true }
+    func stageNetworkReplacement(from previous: ContainerRecord, to next: ContainerRecord, primary: String) async throws
+    {
+        _ = try container(previous.runtimeName)
+        try await create(next, network: primary)
+        if failAfterNetworkStage { throw APIError(502, "fixture network replacement failure") }
+    }
     private var heldDeletion: String?
     private var deletionContinuation: CheckedContinuation<Void, Never>?
     var deletionPending: Bool { deletionContinuation != nil }
@@ -95,6 +104,11 @@ actor FixtureRuntime: ContainerRuntime {
         return data.subdata(in: start..<min(start + length, data.count))
     }
     var imageLoadReferences = ["docker.io/library/loaded:latest"]
+    var importDescriptor: JSON?
+    func setImportDescriptor(_ value: JSON) { importDescriptor = value }
+    func loadImageDescriptions(from archive: String) async throws -> [LoadedImage] {
+        try await loadImages(from: archive).map { LoadedImage(reference: $0, descriptor: importDescriptor) }
+    }
     var failImageLoad = false
     private var holdImageLoad = false
     private var imageLoadContinuation: CheckedContinuation<Void, Never>?
@@ -160,6 +174,7 @@ actor FixtureRuntime: ContainerRuntime {
     private var failCreate = false
     private var createContinuation: CheckedContinuation<Void, Never>?
     var createPending: Bool { createContinuation != nil }
+    func setCreateFailure(_ value: Bool) { failCreate = value }
     func pauseCreate(failing: Bool) {
         holdCreate = true
         failCreate = failing
@@ -227,10 +242,20 @@ actor FixtureRuntime: ContainerRuntime {
             ],
             "configuration": [
                 "labels": labels,
+                "mounts": .array(
+                    record.mounts.map { ["source": .string($0.source), "destination": .string($0.destination)] }),
                 "initProcess": ["executable": "sleep", "arguments": ["300"], "environment": []],
                 "image": ["descriptor": ["digest": "sha256:fixture"]],
             ],
         ]
+        // Native creation resolves the image again, even if the gateway already inspected the tag.
+        if let actual = imageLookupOverrides[record.config["Image"].string],
+            validBuildKitDescriptor(actual["configuration"]["descriptor"]),
+            let variant = imageVariant(actual, platform: record.platform)
+        {
+            records[record.runtimeName]?["configuration"]["image"]["descriptor"] = actual["configuration"]["descriptor"]
+            records[record.runtimeName]?["configuration"]["platform"] = variant["platform"]
+        }
         // Apple copies the image's STOPSIGNAL; Docker's StopSignal overrides it.
         let requested = record.config["StopSignal"].string
         let stopSignal = requested.isEmpty ? imageStopSignal : requested
@@ -393,7 +418,17 @@ actor FixtureRuntime: ContainerRuntime {
         _ reference: String, platform: String,
         progress: @escaping @Sendable (ImagePullProgress) async -> Void
     ) async throws {
-        if reference == failingTransferReference { throw APIError(502, "fixture pull failure") }
+        _ = try await pullWithIdentity(reference, platform: platform, progress: progress)
+    }
+    func pullWithIdentity(
+        _ reference: String, platform: String,
+        progress: @escaping @Sendable (ImagePullProgress) async -> Void
+    ) async throws -> LoadedImage? {
+        if let failingTransferReference,
+            try normalizeImageReference(reference) == normalizeImageReference(failingTransferReference)
+        {
+            throw APIError(502, "fixture pull failure")
+        }
         pullPlatforms.append(platform)
         await progress(.init(bytes: 250, totalBytes: 1000, blobs: 1, totalBlobs: 3))
         if holdPull { await withCheckedContinuation { pullContinuation = $0 } }
@@ -403,6 +438,7 @@ actor FixtureRuntime: ContainerRuntime {
             replaced["configuration"]["descriptor"]["digest"] = .string("sha256:" + String(repeating: "e", count: 64))
             imageLookupOverrides[reference] = replaced
         }
+        return LoadedImage(reference: reference, descriptor: image(reference)["configuration"]["descriptor"])
     }
     /// A pull that moves the reference to a new image, for Moby's "Downloaded newer image".
     var pullReplacesImage = false

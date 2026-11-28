@@ -14,18 +14,21 @@ actor GatewaySupervisor {
     private let store: Store
     private let runtime: NativeRuntime
     private let socket: String
+    private let logCollector: String?
     private var server: GatewayServer?
     private(set) var restarts = 0
 
-    init(store: Store, runtime: NativeRuntime, socket: String) {
+    init(store: Store, runtime: NativeRuntime, socket: String, logCollector: String?) {
         self.store = store
         self.runtime = runtime
         self.socket = socket
+        self.logCollector = logCollector
     }
 
     func start() async throws {
         guard server == nil else { return }
-        server = try await GatewayServer.start(gateway: Gateway(store: store, runtime: runtime), socket: socket)
+        server = try await GatewayServer.start(
+            gateway: Gateway(store: store, runtime: runtime, logCollector: logCollector), socket: socket)
     }
 
     /// Replace only this test's gateway server: a fresh `Gateway` over the same
@@ -36,7 +39,7 @@ actor GatewaySupervisor {
             server = nil
             await current.stop()
         }
-        server = try await GatewayServer.start(gateway: Gateway(store: store, runtime: runtime), socket: socket)
+        try await start()
         restarts += 1
     }
 
@@ -142,15 +145,16 @@ struct ComposeVerifierRun {
 /// gateway that it may ask to replace once through the handshake above.
 ///
 /// The fixture root holds the gateway socket, a fresh Store, a private Docker
-/// configuration whose only plugin is the Compose link, a private TMPDIR and a
-/// `fixture.json` naming `kind`. Nothing is built or pulled: every image in
-/// `images` must already be cached. After the verifier exits, only records in
+/// configuration with Compose, a private TMPDIR and a `fixture.json` naming
+/// `kind`. Every input image must already be cached. Build-enabled cases also
+/// get buildx and must restore the existing managed builder. Only records in
 /// the fresh Store authorize fallback deletion, and the complete native
 /// inventory (container states, networks, native volumes and every image
 /// reference/digest, including infrastructure images Apple's CLI hides) must
 /// match the one taken before the run.
 func runComposeVerifier(
-    kind: String, script: String, label: String, images: [String], timeout: Duration
+    kind: String, script: String, label: String, images: [String], timeout: Duration, arguments: [String] = [],
+    allowManagedBuild: Bool = false, logCollector: String? = nil
 ) async throws -> ComposeVerifierRun {
     let directory = try temporaryDirectory()
     defer { try? FileManager.default.removeItem(atPath: directory) }
@@ -158,6 +162,10 @@ func runComposeVerifier(
         .deletingLastPathComponent().path
     let runtime = try await NativeRuntime()
     let inventoryBefore = try await capturePhase2Profile(runtime)
+    let builder = inventoryBefore.containers["buildkit"]
+    if allowManagedBuild {
+        try #require(builder == "running" || builder == "stopped", "a managed buildkit worker must already exist")
+    }
     if let selectedInit = ProcessInfo.processInfo.environment["DOCKAIR_INIT_IMAGE"] {
         _ = try await runtime.image(selectedInit)
         print("\(label)-init: \(selectedInit)")
@@ -168,7 +176,7 @@ func runComposeVerifier(
     let node = try executablePath("node")
     let store = try Store(directory: directory + "/state")
     let socket = directory + "/docker.sock"
-    let supervisor = GatewaySupervisor(store: store, runtime: runtime, socket: socket)
+    let supervisor = GatewaySupervisor(store: store, runtime: runtime, socket: socket, logCollector: logCollector)
     try await supervisor.start()
     let handshake = GatewayControlHandshake(root: directory)
     handshake.removeFiles()
@@ -191,6 +199,11 @@ func runComposeVerifier(
         handshake.removeFiles()
     }
     func inventoryPreserved() async throws {
+        if allowManagedBuild, builder == "stopped",
+            try await runtime.container("buildkit")["status"]["state"].string == "running"
+        {
+            try await runtime.stop("buildkit", seconds: 10, signal: nil)
+        }
         #expect(
             try await capturePhase2Profile(runtime) == inventoryBefore,
             "native containers, networks, volumes and image references/digests must be preserved")
@@ -198,7 +211,7 @@ func runComposeVerifier(
     do {
         var environment = ProcessInfo.processInfo.environment.filter {
             !$0.key.hasPrefix("DOCKER_") && !$0.key.hasPrefix("COMPOSE_")
-                && !$0.key.hasPrefix("BUILDX_") && !$0.key.hasPrefix("DOCKAIR_")
+                && !$0.key.hasPrefix("BUILDX_") && !$0.key.hasPrefix("BUILDKIT_") && !$0.key.hasPrefix("DOCKAIR_")
                 && $0.key != "DEBUG"
         }
         environment["DOCKAIR_VERIFY_ROOT"] = directory
@@ -210,6 +223,12 @@ func runComposeVerifier(
         try privateDirectory(directory + "/docker-config/cli-plugins")
         try FileManager.default.createSymbolicLink(
             atPath: directory + "/docker-config/cli-plugins/docker-compose", withDestinationPath: compose)
+        if allowManagedBuild {
+            environment["DOCKER_BUILDKIT"] = "1"
+            try FileManager.default.createSymbolicLink(
+                atPath: directory + "/docker-config/cli-plugins/docker-buildx",
+                withDestinationPath: try executablePath("docker-buildx"))
+        }
         // `restartSupported` is the native promise behind the recovery handshake:
         // the verifier may ask this fixture to replace its gateway.
         let fixture: JSON = [
@@ -217,7 +236,7 @@ func runComposeVerifier(
         ]
         try fixture.data().write(to: URL(fileURLWithPath: directory + "/fixture.json"))
         let result = try await ProcessRunner(binary: node, environment: environment).run(
-            [root + "/" + script], timeout: timeout)
+            [root + "/" + script] + arguments, timeout: timeout)
         let output = String(decoding: result.stdout + result.stderr, as: UTF8.self)
         try #require(result.code == 0, "\(output)")
         print(output)

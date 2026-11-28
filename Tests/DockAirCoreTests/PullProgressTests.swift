@@ -31,14 +31,15 @@ import Testing
             [
                 "--silent", "--show-error", "--no-buffer", "--unix-socket", server.socket, "--request", "POST",
                 "http://localhost/v1.45/images/create?fromImage=alpine&tag=3.22",
-            ], timeout: .seconds(3)
+            ], timeout: .seconds(30)
         ) { stream, data in
             guard stream == 1 else { return }
             let receivedProgress = captured.withLock { buffer in
                 buffer.append(data)
                 return String(decoding: buffer, as: UTF8.self).contains("\"progressDetail\"")
             }
-            // A buffered-until-complete response deadlocks here and fails the deadline.
+            // A buffered-until-complete response deadlocks here and fails the deadline. The deadline only bounds
+            // that regression: a loaded full suite has pushed this spawn-and-round-trip past 3 s.
             if receivedProgress { await runtime.releaseImagePull() }
         }
         #expect(code == 0)

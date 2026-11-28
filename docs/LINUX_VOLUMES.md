@@ -4,7 +4,25 @@ DockAir 0.17 creates new anonymous volumes as sparse journaled ext4 disks. This 
 
 ## Automatic backing for named volumes
 
-A named volume created without options (`docker volume create NAME`, Compose's `volumes:` entries, or `-v NAME:/path` creating it) starts undecided. Its first mount chooses the backing:
+For an application that calls `chown` on a shared **bind directory**,
+the optional ownership-aware guest provides Linux owner, group and mode
+while the Mac and other VMs continue to share the underlying files.
+[Guest setup and limitations](../guest/README.md#linux-ownership-on-shared-mac-directories)
+
+DockAir Compose decides at creation when a new project-owned volume needs to be
+mounted by two services at the same time. It creates a shared host directory for
+those services, including a read-only sidecar. It counts each service once and
+keeps the automatic first-mount choice for jobs that must finish before their
+successor starts. Explicit driver options take precedence. Existing volumes
+keep their backing and contents.
+
+For a sidecar in an optional profile, enable that profile on the first `up` or
+declare `driver_opts: {type: directory}` when simultaneous access is required.
+A directory share has the guest ownership limits described below.
+[Compose usage and verification](COMPOSE.md#share-a-named-volume-between-running-services)
+
+A named volume created without a backing choice (`docker volume create NAME`, a
+single-consumer Compose volume, or `-v NAME:/path` creating it) starts undecided. Its first mount chooses the backing:
 
 - **ext4**, when the mount target is at or under a path the image declares as `VOLUME` (for example `postgres` at `/var/lib/postgresql/data`, `mariadb`/`mysql` at `/var/lib/mysql`, `mongo` at `/data/db`, `redis` at `/data`), or exactly at the image's `WORKDIR` (Valkey 9 declares no `VOLUME` but `chown`s its working directory `/data`), and the volume is still empty and unreferenced. The disk is sparse with a 64 GiB capacity, and `docker volume inspect` then reports `Options` `{"type":"ext4","size":"64G"}`.
 - **A shared host directory** otherwise, for good.
@@ -12,6 +30,21 @@ A named volume created without options (`docker volume create NAME`, Compose's `
 Why: Apple's shared directories (VirtioFS) cannot keep Linux owners. Inside a share, `chown` silently does nothing and every file shows as owned by root; on the share's root directory, `chown` and `chmod` fail with `Operation not permitted`. Database initializers `chown` their data directory and refuse one they do not own, so they fail on shared directories.
 
 `--opt type=directory` keeps a shared host directory and opts out; `--opt type=ext4` chooses ext4 up front. Volumes created by earlier DockAir versions keep their backing.
+
+To give a host directory a stable volume name, specify its absolute path as
+the local driver's device. Create the directory before the first workload
+mounts the volume. For example, to share files from the current checkout:
+
+```sh
+mkdir -p "$PWD/shared-data"
+docker volume create --driver local --opt type=none --opt o=bind \
+  --opt "device=$PWD/shared-data" project-data
+```
+
+In Compose, use the same three values under the volume's `driver_opts`.
+Set a service's mount to `project-data:/data:ro` for read-only access.
+`docker volume rm` and `dockair compose down --volumes` remove the volume
+registration. Files under `device` remain in the host directory.
 
 Docker Desktop, OrbStack, Colima and similar engines run every container in one Linux VM, where a volume is a directory on that VM's disk: many containers can share it and keep owners. Apple Container gives each container its own VM. Its kernel has no NFS client and no 9p transport other than virtio, and its container API mounts only block devices, VirtioFS and tmpfs, so DockAir cannot serve one Linux filesystem to several VMs at once (see apple/container #1413 and #1911). Shared host directories remain the way to share live data between running containers.
 
@@ -41,7 +74,7 @@ docker rm postgres
 # Reuse postgres-data in a new PostgreSQL container to retain the database.
 ```
 
-The `local` driver's supported options are `type=ext4` and optional `size`. Sizes are integer bytes or integers with K, M or G suffixes, interpreted in binary units, with either letter case. The request must be 64 MiB–64 GiB and aligned to 4096 bytes. The default is 1 GiB for `--opt type=ext4`; anonymous and automatically chosen ext4 volumes get 64 GiB, used only as data is written. This is the formatter's minimum content-capacity request: the 4 MiB ordered journal and 128 MiB block-group rounding can increase the logical disk size. Sparse disks consume host space as data is written; capacity does not reserve physical storage. Resizing existing volumes is unsupported.
+For `type=ext4`, the local driver accepts an optional `size`. Sizes are integer bytes or integers with K, M or G suffixes, interpreted in binary units, with either letter case. The request must be 64 MiB–64 GiB and aligned to 4096 bytes. The default is 1 GiB for `--opt type=ext4`; anonymous and automatically chosen ext4 volumes get 64 GiB, used only as data is written. This is the formatter's minimum content-capacity request: the 4 MiB ordered journal and 128 MiB block-group rounding can increase the logical disk size. Sparse disks consume host space as data is written; capacity does not reserve physical storage. Resizing existing volumes is unsupported.
 
 `docker volume inspect` reports the requested options and the backing image at `~/.dockair/volumes/NAME/data.ext4` as `Mountpoint`. macOS cannot browse that path as a directory. Access files through the owning container. Native filesystem settings use cached block I/O and fsync synchronization. Backing files are private mode 0600 and are synced before volume metadata is published.
 

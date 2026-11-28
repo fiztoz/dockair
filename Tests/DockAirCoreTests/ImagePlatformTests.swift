@@ -41,6 +41,32 @@ private func platformImage(_ name: String, _ platforms: [(String, String)]) -> J
     #expect(imageVariant(arm32) == nil)
 }
 
+@Test func imageInspectReportsDockerRootFSLayersForTheRequestedVariant() throws {
+    var image = platformImage("both", [("linux", "amd64"), ("linux", "arm64")])
+    var variants = image["variants"].array
+    variants[1]["config"]["rootfs"]["diff_ids"] = ["sha256:base", "sha256:child"]
+    image["variants"] = .array(variants)
+    #expect(try imageInspect(image, platform: "linux/amd64")["RootFS"] == ["Type": "layers", "Layers": []])
+    #expect(
+        try imageInspect(image, platform: "linux/arm64")["RootFS"] == [
+            "Type": "layers", "Layers": ["sha256:base", "sha256:child"],
+        ])
+}
+
+@Test func crossBuilt386ImageMetadataRemainsAvailableOnAnARM64Host() throws {
+    var image = platformImage("cross", [("unknown", "unknown"), ("linux", "386")])
+    var variants = image["variants"].array
+    variants[1]["config"]["config"]["Labels"] = ["owner": "builder"]
+    image["variants"] = .array(variants)
+    #expect(try imageInspect(image, platform: "")["Architecture"] == "386")
+    #expect(imageSummary(image)["Labels"] == ["owner": "builder"])
+    #expect(try imageHistoryRows(image).isEmpty)
+    #expect(imageVariant(image) == nil)
+    #expect(storedImageVariant(image, platform: "linux/arm64") == nil)
+    let multi = platformImage("multi", [("linux", "386"), ("linux", "amd64"), ("linux", "arm64")])
+    #expect(try imageInspect(multi, platform: "")["Architecture"] == "arm64")
+}
+
 @Test(.enabled(if: (try? executablePath("docker")) != nil))
 func imagePlatformsDockerClient() async throws {
     let directory = try temporaryDirectory()

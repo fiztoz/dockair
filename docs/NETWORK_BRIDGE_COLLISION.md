@@ -1,7 +1,6 @@
 # Native networking: bridge reuse across networks (mechanism observed)
 
-Status: **mechanism observed on this host; not fixed upstream; opt-in
-mitigation for the built-in bridge implemented**. This supersedes the "overlapping startup" framing in
+Status: **mechanism observed on this host; protection for DockAir-managed starts; upstream fix pending**. This supersedes the "overlapping startup" framing in
 [NETWORK_STARTUP.md](NETWORK_STARTUP.md): concurrency is not required. The fault
 is in the native Apple Container / vmnet stack, not in DockAir.
 
@@ -84,7 +83,15 @@ From the 1.7.1 source (trace in `.build/temp/bridge-collision/source-trace.md`):
 Where the remembered bridge name is stored inside vmnet is not visible from the
 source or from these probes.
 
-## Upstream state (checked 2026-11-13)
+## Upstream state
+
+On November 22, Apple still listed 1.7.1 as its latest release and the
+network-lifetime fix was still open. Independent native clients on that
+release continue to need an upstream fix. The DockAir protections below
+apply to gateways that participate in its bridge coordination.
+[Apple release](https://github.com/apple/container/releases/tag/1.7.1) · [Upstream change](https://github.com/apple/container/pull/2357)
+
+### November 13 investigation
 
 - [Issue #2051](https://github.com/apple/container/issues/2051) is open, labelled
   `stability` and assigned, with no maintainer comment. An August comment there
@@ -110,13 +117,16 @@ source or from these probes.
 
 ## Mitigation in DockAir
 
-Managed networks already have an anchor in practice: the
-[service DNS](SERVICE_DNS.md) helper starts before the first workload that
-selects the network as its primary and stays attached until the network is
-removed. The built-in bridge has no helper, so it is the exposed network.
+DockAir keeps a service DNS helper on each managed network selected by a workload,
+including secondary attachments. The resolver file still points to the primary
+network. A new network records its first helper start before the native RPC.
+Older records with unknown bridge history get the same conservative handling as
+previously used networks. If such a network is empty while another network has
+running guests, DockAir defers the helper start. Recreating the empty network
+gives it a fresh native identity.
 
-Set `DOCKAIR_DEFAULT_NETWORK_ANCHOR=1` in the gateway's environment to keep one
-idle helper VM, `dockair-anchor-default`, attached to the built-in network:
+The CLI gateway keeps an idle helper VM, `dockair-anchor-default`, attached to
+the built-in network by default:
 
 - It is ensured on every reconciliation pass, before supervision or service DNS
   can start a guest elsewhere, so it is up before the gateway accepts requests.
@@ -128,24 +138,79 @@ idle helper VM, `dockair-anchor-default`, attached to the built-in network:
   gateway is stopped.
 - `dockair status` prints its state; `GET /dockair/status` reports it as
   `defaultNetworkAnchor`.
-- Starting the gateway without the variable removes a helper it owns.
+- Setting `DOCKAIR_DEFAULT_NETWORK_ANCHOR=0` opts the CLI out. On reconciliation,
+  it retires only an anchor whose config mount belongs to the same state directory.
+  Gateways sharing that helper hold a shared file lock on its mounted configuration
+  directory. The owner must acquire an exclusive lock and recheck the native
+  container before removing it. It also defers removal if the helper is the last
+  built-in network attachment while another network has running guests.
+  `dockair status` explains a deferred removal. The opted-out owner retries
+  while running. macOS releases a gateway's shared lock when its process exits.
+  Embedded gateways opt in with `anchorDefaultNetwork: true`.
 
 The helper is **not started** while other networks have running guests and the
 built-in network has none, because starting the built-in network's first guest
 is itself the step that can take over another network's bridge. Status then
-reports it as deferred and the gateway retries every five seconds. Enable the
-option while no other network has running guests, for example after
-`docker compose down`.
+reports it as deferred and the gateway retries every five seconds. With protection
+enabled, a default-network workload start also checks live attachments and returns
+a conflict if it would make that unsafe transition. Retry once the other networks
+are idle or the built-in network is safely anchored.
 
 Not covered:
 
-- A managed network used only as a secondary attachment has no service DNS
-  helper and so no anchor.
-- Guests started by other clients of the runtime, and native networks DockAir
-  did not create.
+- Reattachment by an independent Apple client or an older DockAir gateway that
+  does not participate in the shared lock. Each DockAir store still tracks its
+  own managed-network history. Native networks DockAir did not create remain
+  outside this protection.
 - A helper that exits while it is its network's only guest leaves a short gap
-  before reconciliation restarts it.
+  until reconciliation can safely restart it.
 - State that had already collided before the helper started.
+
+### Opossum on a fresh project network
+
+On November 22, two fresh Opossum 1.1.0 projects used the same checked-in application and cached images on stock Apple Container 1.7.1. Opossum's dry run showed that it initializes each named database volume with a temporary container on the built-in network, then starts that database on the project network. This sequence crosses the two networks while services are starting. [Four-service example](../examples/compose-opossum/README.md)
+
+| Observation | Opossum alone | DockAir default anchor started first |
+| --- | --- | --- |
+| PostgreSQL and Redis inside their guests | Ready on loopback | Ready on loopback |
+| Python API to the actual database IPs | TCP timed out for PostgreSQL and Redis | Authenticated `SELECT 1` returned `1` and Redis `PING` returned `PONG` |
+| Guest lookup of `postgres`, `cache` and the project-qualified PostgreSQL name | Temporary resolution failure | Name did not resolve |
+| Project startup | API stayed unhealthy until the verifier interrupted startup at 150 seconds. Nginx never started. | Opossum started the three requested backend services in 4.69 seconds. |
+
+In each run Apple's host DNS server on `127.0.0.1:2053` returned the project-qualified IPs. The guest used its vmnet gateway as its nameserver. The Mac had no registered Opossum domain. With the anchor running, `bridge100` held the default gateway `192.168.64.1` and one guest. `bridge101` held `192.168.65.1` and all three Opossum guests. Host routes for both database IPs used `bridge101`. The unanchored peer timeouts were recorded while the backends were ready. The unanchored host route snapshot was collected after rollback, so it cannot identify the interface in use at the time of those timeouts.
+
+For this startup sequence, run `dockair start` first and confirm `Default network anchor: running` with `dockair status`. Name-based ingress through Nginx also needs a macOS resolver that sends the selected domain to Apple’s container DNS server. Opossum’s default domain can be registered once with `sudo container system dns create opossum`. [Opossum 1.1.0 DNS setup](https://github.com/suruseas/opossum/tree/v1.1.0#setup-once)
+
+Both runs removed their project resources. The anchored comparison also retired its private anchor and restored the original CLI inventory, including one stopped builder, the built-in network, zero volumes and 38 CLI-visible image references. The two local receipts are `.build/temp/developer-opossum-hQ4ZlW1i/upstream-x2gt0zpj/` and `.build/temp/developer-opossum-hQ4ZlW1i/anchored-teqvrux3/`.
+
+In a third run, the ordinary macOS resolver routed `dockair.test` to `127.0.0.1:2053` and DockAir’s normal default anchor held the built-in bridge. Opossum 1.1.0 started all four services. macOS resolved Nginx’s project-qualified hostname to its guest IP. Both that hostname and the published loopback port served the health response containing the authenticated PostgreSQL result and Redis `PONG`. The Redis counter advanced from zero to one through Nginx. Teardown restored the starting native inventory. The single `nativeUpstreamOpossumIngress` case passed in 13.378 seconds. Its local xUnit receipt is `.build/temp/attended-interop-2DTZLGAS/resolver-opossum-56cyakea/ingress-swift-testing.xml`. [Reproduce the upstream check](../examples/compose-opossum/README.md#verify-upstream-ingress-on-a-configured-mac)
+
+### Two DockAir gateways sharing the built-in bridge
+
+On stock Apple Container 1.7.1, two separately launched release CLI processes
+used different sockets and state directories. The first created the helper.
+The second started a service on a managed network and resolved its network
+alias. With the pre-change binary, restarting the first gateway with
+`DOCKAIR_DEFAULT_NETWORK_ANCHOR=0` removed the helper while the second was
+still running. Both controls observed the loss.
+
+With the current release, the helper kept its native start time. The second
+gateway started an HTTP service on the built-in bridge, served the expected
+body on its published Mac loopback port, and resolved the managed service
+alias again. After removing both workloads, the second gateway alone still
+held the helper. Its exit let the opted-out owner retire the helper. The test
+restored the starting native inventory and passed in 12.757 s.
+
+To repeat, use a started stock runtime, cached Python and CoreDNS images, and
+an initially absent `dockair-anchor-default` so the fixture can create its own
+helper. The executable comes from the current release build.
+
+```sh
+make build
+DOCKAIR_TEST_SHARED_ANCHOR=1 make test-native FILTER=nativeTwoGatewaysShareDefaultBridgeUntilLastConsumerExits
+```
+
+### Earlier single-gateway comparison
 
 Verified natively through a private gateway on 2026-11-13, two runs: with the
 option off, a peer-network container lost its gateway when a container started
@@ -209,6 +274,42 @@ How it was run, for a future repeat:
   A control run passed afterwards and containers, networks, volumes, CLI-visible
   images, the launch plist and the installed helper hash matched the pre-trial
   record.
+
+### Standalone LinuxPod on a stock managed network
+
+On November 23 a standalone LinuxPod and a stock container requested
+addresses on one disposable network created by the release-signed Apple
+Container 1.7.1 service. The supervisor used the pinned Containerization
+0.54.0 SDK and ad-hoc signing with the virtualization entitlement. The
+network helper allocated both addresses and its serialized vmnet reference
+deserialized successfully. VZ created the pod on macOS 27.2.1.
+
+Inside the pod, `eth0` reported carrier 0 and the TCP connection to the
+stock peer's verified listener failed with `EHOSTUNREACH`. At VM creation
+InternetSharing recorded `client and network are in different security domains`.
+The same signed binary reproduced the denial from both the checkout under
+Desktop and a temporary directory under `/var/tmp`. Closing the pod released
+its address while the peer kept its allocation.
+Removing the peer and network released the helper and restored the original
+inventory. This blocks a standalone ad-hoc supervisor from joining the
+stock managed bridge through this attachment path on the tested Mac.
+
+On the same host, two independent opt-in VMs communicated successfully on
+a separate, project-owned `VmnetNetwork`. When launched from Desktop,
+network creation failed with `VMNET_FAILURE` (1001). The pinned SDK's
+`ctr-example` guide recommends `/var/tmp` for this error. From that
+location the byte-identical executable created a host-only network using
+the virtualization entitlement. Both guests reported carrier 1, distinct
+boot IDs and different MAC addresses. Each initiated its own TCP connection
+and verified a response to a fresh challenge. Teardown removed the two
+interfaces, bridge, subnet route and private disks.
+
+DockAir now uses project-owned vmnet networks in the opt-in
+`dockair compose pod up --project-networking` mode. Docker Compose's
+four-service upstream fixture ran across three VMs and four such networks.
+The Mac reached both published ports. Guest DNS, shared database loopback
+and isolation between services on disjoint networks passed on the same run.
+[Compose networking and teardown results](VERIFICATION.md#four-service-compose-project-networking)
 
 ## Rebuilt-helper blocker (resolved)
 

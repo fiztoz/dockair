@@ -9,7 +9,7 @@ func imageEventReference(_ reference: String) -> (full: String, repository: Stri
 }
 
 func imageEventAttributes(_ snapshot: JSON?, name: String, platform: String = "") -> JSON {
-    var labels = snapshot.flatMap { imageVariant($0, platform: platform) }?["config"]["config"]["Labels"] ?? [:]
+    var labels = snapshot.flatMap { storedImageVariant($0, platform: platform) }?["config"]["config"]["Labels"] ?? [:]
     labels["name"] = .string(name)
     return labels
 }

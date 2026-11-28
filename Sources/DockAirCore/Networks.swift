@@ -11,23 +11,44 @@ private func volumeListDangling(_ values: [String]?) throws -> Bool? {
 }
 
 extension Gateway {
-    /// Secondary attachments need the same ownership check as the DNS-serving primary.
-    func verifyMultipleNetworkOwnership(_ names: Set<String>) async throws {
-        guard names.count > 1 else { return }
+    /// Resolve host-only attachments from the same live inventory used to verify ownership.
+    /// A single native network can also be used directly by Docker through NetworkMode.
+    @discardableResult
+    func verifyMultipleNetworkOwnership(_ names: Set<String>, resolveSingle: Bool = false) async throws -> [String] {
+        guard names.count > 1 || (resolveSingle && names.count == 1 && names != ["none"]) else { return [] }
         let stored = store.snapshot().networks.values
         let live = Dictionary(grouping: try await runtime.networks(), by: { $0["id"].string })
+        var internalNames: [String] = []
         for name in names {
+            if name == "bridge" || name == "default" {
+                guard names.count == 1 || live["default"]?.count == 1 else {
+                    throw conflict("built-in bridge network is missing")
+                }
+                if let network = live["default"]?.first, networkIsInternal(network, record: nil) {
+                    internalNames.append("bridge")
+                }
+                continue
+            }
             let owned = stored.filter { $0["Name"].string == name }
+            if names.count == 1 && owned.isEmpty {
+                if let network = live[name]?.first, networkIsInternal(network, record: nil) {
+                    internalNames.append(name)
+                }
+                continue
+            }
             guard owned.count == 1, let candidates = live[name], candidates.count == 1,
                 candidates[0]["configuration"]["labels"]["io.dockair.id"].string == owned[0]["ID"].string
             else { throw conflict("container network is missing or its ownership changed: \(name)") }
+            if networkIsInternal(candidates[0], record: owned[0]) { internalNames.append(name) }
         }
+        return internalNames.sorted()
     }
 
     func createVolume(_ request: Request) throws -> Response {
         let q = try request.json()
         try checkFields(q, allowed: ["Name", "Driver", "DriverOpts", "Labels"])
         try validateTypes(q, strings: ["Name", "Driver"], stringMaps: ["DriverOpts", "Labels"])
+        if let response = try createEnginePodVolume(q) { return response }
         let (volume, created) = try store.createVolume(
             name: q["Name"].string, labels: q["Labels"], options: q["DriverOpts"], driver: q["Driver"].string)
         if created { emitVolumeEvent("create", volume: volume) }
@@ -45,8 +66,13 @@ extension Gateway {
         let filters = try request.filters(["name", "label", "driver", "dangling"])
         let dangling = try volumeListDangling(filters["dangling"])
         let snapshot = store.snapshot()
-        let used = dangling == nil ? [] : Set(snapshot.containers.values.flatMap { $0.mounts.map(\.name) })
-        let volumes = snapshot.volumes.values.sorted { $0["Name"].string < $1["Name"].string }.filter { volume in
+        let used =
+            dangling == nil
+            ? []
+            : Set(snapshot.containers.values.flatMap { $0.mounts.map(\.name) }).union(
+                snapshot.enginePodVolumeNamesInUse)
+        let all = Array(snapshot.volumes.values) + snapshot.enginePodVolumes.values.map(publicEnginePodVolume)
+        let volumes = all.sorted { $0["Name"].string < $1["Name"].string }.filter { volume in
             if let dangling {
                 let isUnused = !used.contains(volume["Name"].string)
                 guard isUnused == dangling else { return false }
@@ -62,7 +88,7 @@ extension Gateway {
         let snapshot = store.snapshot()
         let native = try await runtime.networks()
         var customIDs: [String: String] = [:]
-        let result: [JSON] = try native.compactMap { native in
+        var result: [JSON] = try native.compactMap { native in
             let record = snapshot.networks.values.first { $0["Name"].string == native["id"].string }
             guard record != nil || native["id"].string == "default" else { return nil }
             let result = networkObject(native, record: record)
@@ -81,18 +107,30 @@ extension Gateway {
             }
             return result
         }
+        let projectNetworks = try await podNetworkObjects().filter { row in
+            matches(filters["name"], { row["Name"].string.contains($0) })
+                && matches(filters["id"], { row["Id"].string.hasPrefix($0) })
+                && matchesLabels(row["Labels"], filters["label"]) && matches(filters["driver"], { $0 == "bridge" })
+                && matches(filters["scope"], { $0 == "local" }) && matches(filters["type"], { $0 == "custom" })
+        }
+        result.append(contentsOf: projectNetworks)
         guard let dangling else { return try Response(json: .array(result)) }
         let attached = customIDs.isEmpty ? [] : try await runtime.containers()
         let used = usedNetworkListNames(customIDs: customIDs, snapshot: snapshot, native: attached)
         return try Response(
             json: .array(
                 result.filter { row in
+                    if snapshot.enginePodNetworks[row["Id"].string] != nil {
+                        return dangling == !enginePodNetworkInUse(row, snapshot: snapshot)
+                    }
                     let name = row["Name"].string
-                    return dangling == (customIDs[name] != nil && !used.contains(name))
+                    return dangling
+                        == (row["Containers"].object.isEmpty && customIDs[name] != nil && !used.contains(name))
                 }))
     }
     func createNetwork(_ request: Request) async throws -> Response {
         let q = try request.json()
+        if let response = try await createEnginePodNetwork(q) { return response }
         try checkFields(
             q,
             allowed: [
@@ -105,7 +143,12 @@ extension Gateway {
             maps: ["IPAM"], stringMaps: ["Options", "Labels"])
         let name = q["Name"].string
         try checkName(name)
-        if ["bridge", "default", "none", "host"].contains(name) { throw conflict("reserved network name") }
+        if try await podNetworkObjects().contains(where: { $0["Name"].string.lowercased() == name.lowercased() }) {
+            throw conflict("network already exists: " + name)
+        }
+        if ["bridge", "default", "dockair-default", "none", "host"].contains(name) {
+            throw conflict("reserved network name")
+        }
         if !["", "bridge"].contains(q["Driver"].string) || q["EnableIPv6"].bool || q["Attachable"].bool
             || q["Ingress"].bool || !q["Options"].isEmpty
         {
@@ -140,6 +183,8 @@ extension Gateway {
         let record: JSON = [
             "ID": .string(id), "Name": .string(name), "Created": .string(nowString()),
             "Labels": q["Labels"].isEmpty ? [:] : q["Labels"], "Internal": .bool(q["Internal"].bool),
+            // DockAir has never started a guest on this native network identity.
+            "BridgeUnused": true,
         ]
         do { try store.update { $0.networks[id] = record } } catch {
             do { try await runtime.deleteNetwork(name) } catch {
@@ -155,18 +200,27 @@ extension Gateway {
                 "Warning": "Service DNS starts one 256 MiB helper VM when the network is first used.",
             ])
     }
-    func networkRoute(_ request: Request, ref: String) async throws -> Response {
-        var name = "default"
-        var record: JSON?
-        if !["bridge", "default", "dockair-default"].contains(ref) {
-            let records = store.snapshot().networks.values.filter {
-                $0["ID"].string == ref || $0["Name"].string == ref || (ref.count >= 4 && $0["ID"].string.hasPrefix(ref))
-            }
-            guard !records.isEmpty else { throw missing("network", ref) }
-            guard records.count == 1 else { throw conflict("ambiguous network ID") }
-            record = records[0]
-            name = records[0]["Name"].string
+    func storedNetwork(_ ref: String) throws -> JSON? {
+        if ["bridge", "default", "dockair-default"].contains(ref) { return nil }
+        let records = store.snapshot().networks.values.filter {
+            $0["ID"].string == ref || $0["Name"].string == ref || (ref.count >= 4 && $0["ID"].string.hasPrefix(ref))
         }
+        guard !records.isEmpty else { throw missing("network", ref) }
+        guard records.count == 1 else { throw conflict("ambiguous network ID") }
+        return records[0]
+    }
+
+    func networkRoute(_ request: Request, ref: String) async throws -> Response {
+        if let network = try await podNetwork(ref) {
+            if request.method == "DELETE" {
+                try removeEnginePodNetwork(network)
+                return Response()
+            }
+            guard request.method == "GET" else { throw conflict("use compose pod down to remove a project network") }
+            return try Response(json: network)
+        }
+        let record = try storedNetwork(ref)
+        let name = record?["Name"].string ?? "default"
         if request.method == "DELETE" {
             guard name != "default", let record else { throw conflict("the default bridge cannot be removed") }
             try await removeNetwork(record)
@@ -221,11 +275,12 @@ extension Gateway {
     }
 
     /// Preserve the actor identity at publication; a replay can outlive the network.
-    private func emitNetwork(_ action: String, record: JSON) {
+    func emitNetwork(_ action: String, record: JSON, containerID: String? = nil) {
         var attributes = record["Labels"]
         attributes["name"] = record["Name"]
         attributes["type"] = "bridge"
-        emit("network", action, record["ID"].string, labels: attributes)
+        if let containerID { attributes["container"] = .string(containerID) }
+        emit("network", action, record["ID"].optionalString ?? record["Id"].string, labels: attributes)
     }
 
     /// Any DockAir container record, including stopped ones: Apple attaches
@@ -251,11 +306,20 @@ extension Gateway {
     }
 }
 
+func networkIsInternal(_ native: JSON, record: JSON?) -> Bool {
+    switch native["configuration"]["mode"].string {
+    case "hostOnly": true
+    case "nat": false
+    default: record?["Internal"].bool ?? false
+    }
+}
+
 func networkObject(_ native: JSON, record: JSON?) -> JSON {
     [
         "Id": record?["ID"] ?? "dockair-default", "Name": record?["Name"] ?? "bridge",
         "Created": record?["Created"] ?? native["configuration"]["creationDate"], "Scope": "local", "Driver": "bridge",
-        "EnableIPv6": false, "Internal": record?["Internal"] ?? false, "Attachable": false, "Ingress": false,
+        "EnableIPv6": false, "Internal": .bool(networkIsInternal(native, record: record)),
+        "Attachable": false, "Ingress": false,
         "IPAM": [
             "Driver": "default", "Options": [:],
             "Config": [["Subnet": native["status"]["ipv4Subnet"], "Gateway": native["status"]["ipv4Gateway"]]],

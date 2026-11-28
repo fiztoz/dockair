@@ -148,6 +148,13 @@ func nativeMultipleNetworksAndCompose() async throws {
             #expect(Set(limitEndpoints.object.values.map { $0["IPAddress"].string }).count == 4)
             #expect(try await runtime.container(limitName)["status"]["networks"].array.count == 4)
             _ = try await call(["rm", "-f", limitName])
+            let anchors = store.snapshot().networks.values.map { (serviceDNSName($0["ID"].string), $0["Name"].string) }
+            #expect(anchors.count == 4)
+            for (name, network) in anchors {
+                let helper = try await runtime.container(name)
+                #expect(containerState(helper) == "running")
+                #expect(helper["status"]["networks"].array.map { $0["network"].string } == [network])
+            }
             for name in limitNetworks { _ = try await call(["network", "rm", name]) }
             #expect(store.snapshot().containers.isEmpty && store.snapshot().networks.isEmpty)
             await recoveredServer.stop()

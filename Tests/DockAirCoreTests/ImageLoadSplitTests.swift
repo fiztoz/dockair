@@ -181,7 +181,10 @@ private func loadedLayout(_ archive: Data, in directory: String) throws -> (inde
     let runtime = FixtureRuntime()
     await runtime.queueImageLoads([["docker.io/library/split:1"], ["docker.io/library/other:1"]])
     let references = try await loadImageExport(SplitLayout().archive(), parent: directory, runtime: runtime)
-    #expect(references == ["docker.io/library/split:1", "docker.io/library/split:2", "docker.io/library/other:1"])
+    #expect(
+        references.map(\.reference) == [
+            "docker.io/library/split:1", "docker.io/library/split:2", "docker.io/library/other:1",
+        ])
     #expect(await runtime.imageCalls == ["load", "tag docker.io/library/split:2", "load"])
     #expect(await runtime.loadedImageArchives.count == 2)
     #expect(try FileManager.default.contentsOfDirectory(atPath: directory).allSatisfy { !$0.hasPrefix("archive-") })
@@ -218,4 +221,79 @@ private func loadedLayout(_ archive: Data, in directory: String) throws -> (inde
                 "com.apple.containerization.image.name": "a",
             ],
         ]) == "a")
+}
+
+@Test func buildImageExportKeepsTheRootReturnedByImportWhenTheTagMoves() async throws {
+    let directory = try temporaryDirectory()
+    defer { try? FileManager.default.removeItem(atPath: directory) }
+    let runtime = FixtureRuntime()
+    let root: JSON = [
+        "mediaType": "application/vnd.oci.image.index.v1+json",
+        "digest": .string("sha256:" + sha256Hex("imported multi-platform index")), "size": 512,
+    ]
+    await runtime.setImportDescriptor(root)
+    let images = try await loadImageExport(imageLoadArchive(), parent: directory, runtime: runtime)
+    let loaded = try #require(images.first)
+    #expect(loaded.descriptor == root)
+    #expect(await runtime.image(loaded.reference)["configuration"]["descriptor"] != root)
+}
+
+@Test func failedBuildImportRetainsPreexistingReferences() async throws {
+    let directory = try temporaryDirectory()
+    defer { try? FileManager.default.removeItem(atPath: directory) }
+    let runtime = FixtureRuntime()
+    let existing = "docker.io/library/split:1"
+    var image = fixtureImage
+    image["buildReference"] = .string(existing)
+    await runtime.addImage(image)
+    await runtime.queueImageLoads([[existing], ["docker.io/library/other:1"]])
+    await runtime.failImageLoadCall(2)
+    await #expect(throws: (any Error).self) {
+        _ = try await loadImageExport(SplitLayout().archive(), parent: directory, runtime: runtime)
+    }
+    #expect(await runtime.deletedImages == ["docker.io/library/split:2"])
+}
+
+@Test func buildImageExportInstallsAnExistingAliasFromItsReceiptWhenThePrimaryTagMoves() async throws {
+    let directory = try temporaryDirectory()
+    defer { try? FileManager.default.removeItem(atPath: directory) }
+    let runtime = FixtureRuntime()
+    let primary = "docker.io/library/split:1"
+    let alias = "docker.io/library/split:2"
+    var oldAlias = fixtureImage
+    oldAlias["buildReference"] = .string(alias)
+    await runtime.addImage(oldAlias)
+    var movedPrimary = fixtureImage
+    movedPrimary["configuration"]["descriptor"]["digest"] = .string("sha256:" + sha256Hex("concurrent build"))
+    await runtime.setImageLookupOverrides([primary: movedPrimary])
+
+    let original: JSON = [
+        "digest": .string("sha256:" + sha256Hex("original native index")), "size": 512,
+        "mediaType": "application/vnd.oci.image.index.v1+json",
+        "annotations": ["org.opencontainers.image.description": "keep this"],
+    ]
+    await runtime.setImportDescriptor(original)
+    await runtime.queueImageLoads([[primary], [alias]])
+    let layout = SplitLayout()
+    let descriptors = [primary, alias].map { layout.descriptor(layout.manifestA, name: $0) }
+    let body = layout.archive(index: #"{"schemaVersion":2,"manifests":[\#(descriptors.joined(separator: ","))]}"#)
+    let images = try await loadImageExport(body, parent: directory, runtime: runtime)
+
+    #expect(images.map(\.reference) == [primary, alias])
+    #expect(images.map { $0.descriptor?["digest"] } == [original["digest"], original["digest"]])
+    #expect(await runtime.imageLookups.isEmpty)
+    #expect(await runtime.tagCalls.isEmpty)
+    #expect(await runtime.deletedImages.isEmpty)
+    let archives = await runtime.loadedImageArchives
+    try #require(archives.count == 2)
+    let staged = try loadedLayout(archives[1], in: directory)
+    let manifests = staged.index["manifests"].array
+    try #require(manifests.count == 1)
+    let aliasRoot = manifests[0]
+    #expect(staged.blobs.isEmpty)
+    #expect(nativeLayoutName(aliasRoot) == alias)
+    #expect(aliasRoot["digest"] == original["digest"])
+    #expect(aliasRoot["size"] == original["size"])
+    #expect(aliasRoot["mediaType"] == original["mediaType"])
+    #expect(aliasRoot["annotations"]["org.opencontainers.image.description"] == "keep this")
 }

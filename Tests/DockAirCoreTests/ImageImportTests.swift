@@ -721,17 +721,23 @@ func taggedImportEmitsMobysTagEventBeforeImport(repo: String, tag: String, nativ
     let payload = directory + "/payload.tar"
     // Larger than the 1 MiB limit of ordinary bodies, which only imports raise.
     try rootfsTar([rootfsTarEntry("blob", content: Data(count: 2 << 20))]).write(to: URL(fileURLWithPath: payload))
-    func post(_ query: String, body: String? = nil) async throws -> (status: String, body: String) {
+    func post(_ query: String, body: String? = nil, headers: [String] = []) async throws -> (
+        status: String, body: String, uploaded: Int?, curl: String
+    ) {
         var arguments = [
             "--silent", "--show-error", "--unix-socket", server.socket, "--request", "POST",
-            "--write-out", "\n%{http_code}",
+            "--expect100-timeout", "10", "--write-out", "\n%{size_upload}\n%{http_code}",
         ]
+        for header in headers { arguments += ["--header", header] }
         if let body { arguments += ["--data-binary", "@" + body] }
         let result = try await ProcessRunner(binary: "/usr/bin/curl").run(
             arguments + ["http://localhost/v1.45/images/create?" + query], timeout: .seconds(20))
         let lines = String(decoding: result.stdout, as: UTF8.self).split(
             separator: "\n", omittingEmptySubsequences: false)
-        return (String(lines.last ?? ""), lines.dropLast().joined(separator: "\n"))
+        return (
+            String(lines.last ?? ""), lines.dropLast(2).joined(separator: "\n"), Int(lines.dropLast().last ?? ""),
+            "curl exited \(result.code): " + String(decoding: result.stderr, as: UTF8.self)
+        )
     }
     do {
         let pull = try await post("fromImage=alpine&tag=3.22")
@@ -745,7 +751,14 @@ func taggedImportEmitsMobysTagEventBeforeImport(repo: String, tag: String, nativ
         let neither = try await post("")
         #expect(neither.status == "400")
         // A pull has no body to buffer beyond the ordinary limit.
-        #expect(try await post("fromImage=alpine", body: payload).status == "413")
+        let oversized = try await post("fromImage=alpine", body: payload)
+        #expect(oversized.status == "413", "received HTTP \(oversized.status); \(oversized.curl)")
+        let declared = try await post("fromImage=alpine", body: payload, headers: ["Expect: 100-continue"])
+        #expect(declared.status == "413", "received HTTP \(declared.status); \(declared.curl)")
+        #expect(declared.uploaded == 0, "curl uploaded \(declared.uploaded ?? -1) bytes before the rejection")
+        let chunked = try await post("fromImage=alpine", body: payload, headers: ["Transfer-Encoding: chunked"])
+        #expect(chunked.status == "413", "received HTTP \(chunked.status); \(chunked.curl)")
+        #expect((chunked.uploaded ?? 0) > 1 << 20)
 
         let imported = try await post("fromSrc=-&repo=app", body: payload)
         #expect(imported.status == "200", "\(imported.body)")

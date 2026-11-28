@@ -3,21 +3,34 @@ import Foundation
 import Security
 import Synchronization
 
+/// The physical container to retire, before or after publishing a new native identity.
+struct NetworkReplacementCleanup: Codable, Sendable, Equatable {
+    let runtimeName: String
+    let resolverNetworkID: String?
+}
+
 public struct ContainerRecord: Codable, Sendable {
     public var id: String
     public var name: String
     public var runtimeName: String
+    var networkReplacementCleanup: NetworkReplacementCleanup? = nil
+    /// Host-only endpoints at native creation. Older guests keep their original NIC order.
+    var internalAttachments: [String]?
     public var created: String
     public var config: JSON
     public var platform: String
+    var imageManifest: ContainerImageManifest?
     public var mounts: [ResolvedMount]
     public var exitCode: Int32?
     public var finishedAt: String?
     public var runID: String?
     public var observedStart: String?
     public var terminalID: String?
+    /// Native start timestamp of the last DockAir run with a persistent two-stream journal.
+    var streamLogStart: String?
     /// Internal runtime settings; never read from Docker request fields.
     public var serviceDNSPath: String?
+    var serviceLinks: [ContainerServiceLink]?
     /// The `--add-host` file mounted at /etc/hosts; internal like `serviceDNSPath`.
     public var hostsPath: String?
     public var restartCount: Int = 0
@@ -27,16 +40,21 @@ public struct ContainerRecord: Codable, Sendable {
         case id = "ID"
         case name = "Name"
         case runtimeName = "RuntimeName"
+        case networkReplacementCleanup = "NetworkReplacementCleanup"
+        case internalAttachments = "InternalAttachments"
         case created = "Created"
         case config = "Config"
         case platform = "Platform"
+        case imageManifest = "ImageManifest"
         case mounts = "Mounts"
         case exitCode = "ExitCode"
         case finishedAt = "FinishedAt"
         case runID = "RunID"
         case observedStart = "ObservedStart"
         case terminalID = "TerminalID"
+        case streamLogStart = "StreamLogStart"
         case serviceDNSPath = "ServiceDNSPath"
+        case serviceLinks = "ServiceLinks"
         case hostsPath = "HostsPath"
         case restartCount = "RestartCount"
         case manuallyStopped = "ManuallyStopped"
@@ -48,6 +66,8 @@ public struct ResolvedMount: Codable, Sendable {
     var rw: Bool, anonymous: Bool
     /// Nil for existing host shares; ext4 for a private Linux block filesystem.
     var filesystem: String? = nil
+    /// Original -v mode when it specifies consistency. Other records report their resolved access.
+    var bindMode: String? = nil
     enum CodingKeys: String, CodingKey {
         case type = "Type"
         case name = "Name"
@@ -56,13 +76,14 @@ public struct ResolvedMount: Codable, Sendable {
         case rw = "RW"
         case anonymous = "Anonymous"
         case filesystem = "Filesystem"
+        case bindMode = "BindMode"
     }
     var docker: JSON {
         // A database bind backed by ext4 still reports its host folder, as Docker would.
         let shown = type == "bind" && filesystem == "ext4" ? (source as NSString).deletingLastPathComponent : source
         var result: JSON = [
             "Type": .string(type), "Source": .string(shown), "Destination": .string(destination),
-            "Mode": .string(rw ? "rw" : "ro"), "RW": .bool(rw), "Propagation": "rprivate",
+            "Mode": .string(bindMode ?? (rw ? "rw" : "ro")), "RW": .bool(rw), "Propagation": "rprivate",
         ]
         if type == "volume" {
             result["Name"] = .string(name)
@@ -77,15 +98,20 @@ extension ContainerRecord {
         id = try c.decode(String.self, forKey: .id)
         name = try c.decode(String.self, forKey: .name)
         runtimeName = try c.decode(String.self, forKey: .runtimeName)
+        networkReplacementCleanup = try c.decodeIfPresent(
+            NetworkReplacementCleanup.self, forKey: .networkReplacementCleanup)
+        internalAttachments = try c.decodeIfPresent([String].self, forKey: .internalAttachments)
         created = try c.decode(String.self, forKey: .created)
         config = try c.decode(JSON.self, forKey: .config)
         platform = try c.decodeIfPresent(String.self, forKey: .platform) ?? ""
+        imageManifest = try c.decodeIfPresent(ContainerImageManifest.self, forKey: .imageManifest)
         mounts = try c.decodeIfPresent([ResolvedMount].self, forKey: .mounts) ?? []
         exitCode = try c.decodeIfPresent(Int32.self, forKey: .exitCode)
         finishedAt = try c.decodeIfPresent(String.self, forKey: .finishedAt)
         runID = try c.decodeIfPresent(String.self, forKey: .runID)
         observedStart = try c.decodeIfPresent(String.self, forKey: .observedStart)
         terminalID = try c.decodeIfPresent(String.self, forKey: .terminalID)
+        streamLogStart = try c.decodeIfPresent(String.self, forKey: .streamLogStart)
         serviceDNSPath = try c.decodeIfPresent(String.self, forKey: .serviceDNSPath)
         hostsPath = try c.decodeIfPresent(String.self, forKey: .hostsPath)
         restartCount = try c.decodeIfPresent(Int.self, forKey: .restartCount) ?? 0
@@ -98,6 +124,13 @@ public struct Snapshot: Codable, Sendable {
     public var containers: [String: ContainerRecord] = [:]
     public var volumes: [String: JSON] = [:]
     public var networks: [String: JSON] = [:]
+    /// Last locally observed update of each native image reference.
+    var imageTagTimes: [String: ImageTagTime] = [:]
+    /// Docker resources handled by the opt-in Compose LinuxPod backend.
+    public var enginePodContainers: [String: JSON] = [:]
+    public var enginePodNetworks: [String: JSON] = [:]
+    public var enginePodVolumes: [String: JSON] = [:]
+    public var enginePodImageTasks: [String: JSON] = [:]
     /// Named volumes created without options. Each becomes ext4 when first mounted
     /// at or under an image-declared `VOLUME`, and otherwise stays a host directory.
     public var undecidedVolumes: Set<String> = []
@@ -109,6 +142,11 @@ public struct Snapshot: Codable, Sendable {
         case containers = "Containers"
         case volumes = "Volumes"
         case networks = "Networks"
+        case imageTagTimes = "ImageTagTimes"
+        case enginePodContainers = "EnginePodContainers"
+        case enginePodNetworks = "EnginePodNetworks"
+        case enginePodVolumes = "EnginePodVolumes"
+        case enginePodImageTasks = "EnginePodImageTasks"
         case undecidedVolumes = "UndecidedVolumes"
         case pristineVolumes = "PristineVolumes"
     }
@@ -119,6 +157,11 @@ public struct Snapshot: Codable, Sendable {
         containers = try c.decode([String: ContainerRecord].self, forKey: .containers)
         volumes = try c.decode([String: JSON].self, forKey: .volumes)
         networks = try c.decode([String: JSON].self, forKey: .networks)
+        imageTagTimes = try c.decodeIfPresent([String: ImageTagTime].self, forKey: .imageTagTimes) ?? [:]
+        enginePodContainers = try c.decodeIfPresent([String: JSON].self, forKey: .enginePodContainers) ?? [:]
+        enginePodNetworks = try c.decodeIfPresent([String: JSON].self, forKey: .enginePodNetworks) ?? [:]
+        enginePodVolumes = try c.decodeIfPresent([String: JSON].self, forKey: .enginePodVolumes) ?? [:]
+        enginePodImageTasks = try c.decodeIfPresent([String: JSON].self, forKey: .enginePodImageTasks) ?? [:]
         undecidedVolumes = try c.decodeIfPresent(Set<String>.self, forKey: .undecidedVolumes) ?? []
         pristineVolumes = try c.decodeIfPresent(Set<String>.self, forKey: .pristineVolumes) ?? []
     }

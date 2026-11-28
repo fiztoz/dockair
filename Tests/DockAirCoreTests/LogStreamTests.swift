@@ -55,3 +55,33 @@ func logFrame(_ stream: UInt8, _ text: String) -> Data {
         throw error
     }
 }
+
+@Test func journalTailPreservesStreamBoundariesAndBinaryBytes() async throws {
+    let directory = try temporaryDirectory()
+    defer { try? FileManager.default.removeItem(atPath: directory) }
+    let id = newID()
+    try privateDirectory(directory + "/logs")
+    let path = try WorkloadLog.path(directory: directory, id: id)
+    var journal = Data()
+    for (stream, text) in [(1, "first"), (1, "\nsecond\nthird\n"), (2, "fourth\u{0}\n"), (1, "end")] {
+        let frame = logFrame(UInt8(stream), text)
+        journal.append(frame)
+        journal.append(frame[4..<8])
+    }
+    try journal.write(to: URL(fileURLWithPath: path))
+    for (tail, expected) in [
+        (0, []), (1, [(1, "end")]), (2, [(2, "fourth\u{0}\n"), (1, "end")]),
+        (3, [(1, "third\n"), (2, "fourth\u{0}\n"), (1, "end")]),
+        (50, [(1, "first"), (1, "\nsecond\nthird\n"), (2, "fourth\u{0}\n"), (1, "end")]),
+    ] {
+        let reader = try ContainerLogReader.journal(directory: directory, id: id)
+        defer { try? reader.handle.close() }
+        try reader.seek(lines: tail)
+        for (stream, text) in expected {
+            let chunk = try #require(try await reader.next())
+            #expect(Int(chunk.stream) == stream)
+            #expect(chunk.data == Data(text.utf8))
+        }
+        #expect(try await reader.next() == nil)
+    }
+}

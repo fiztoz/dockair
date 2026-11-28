@@ -8,13 +8,49 @@ import Foundation
         commandName: "dockair", abstract: "Docker Engine gateway for Apple Container, written in Swift.",
         version: dockAirVersion,
         subcommands: [
-            Start.self, Serve.self, Stop.self, Status.self, Environment.self, Doctor.self, Build.self, Sandbox.self,
-            BuildKit.self, Version.self,
+            GuestWatch.self, Start.self, Serve.self, Stop.self, Status.self, Environment.self, Doctor.self, Build.self,
+            Sandbox.self,
+            BuildKit.self, Compose.self, HostDNS.self, UserSocket.self, SystemSocket.self, Version.self,
+            CollectLogs.self, PodSeedVolume.self, PodUnpackImage.self,
         ]
     )
 }
 
-struct CommonOptions: ParsableArguments {
+struct CollectLogs: ParsableCommand {
+    static let configuration = CommandConfiguration(commandName: "_collect-logs", shouldDisplay: false)
+    func run() throws {
+        do { try collectWorkloadLogs() } catch { throw ExitCode.failure }
+    }
+}
+
+struct PodSeedVolume: ParsableCommand {
+    static let configuration = CommandConfiguration(commandName: "pod-seed-volume", shouldDisplay: false)
+    @Option var rootfs: String
+    @Option var destination: String
+    @Option var output: String
+    @Option var sizeMib: UInt64
+
+    func run() throws {
+        try seedPodVolume(rootfs: rootfs, destination: destination, output: output, sizeMiB: sizeMib)
+    }
+}
+
+struct PodUnpackImage: AsyncParsableCommand {
+    static let configuration = CommandConfiguration(commandName: "pod-unpack-image", shouldDisplay: false)
+    @Option var store: String
+    @Option var reference: String
+    @Option var rootDigest: String
+    @Option var manifestDigest: String
+
+    func run() async throws {
+        try await unpackPodImage(
+            store: store, reference: reference, rootDigest: rootDigest, manifestDigest: manifestDigest)
+    }
+}
+
+typealias CommonOptions = ScopedCommonOptions<DockAir>
+
+struct ScopedCommonOptions<Command>: ParsableArguments {
     @Option(name: .long, help: "State directory. Defaults to DOCKAIR_HOME or ~/.dockair.")
     var dataDir: String?
     @Option(name: .long, help: "Unix socket. Defaults to DOCKAIR_SOCKET or DATA_DIR/docker.sock.")
@@ -39,16 +75,23 @@ struct CommonOptions: ParsableArguments {
 struct Serve: AsyncParsableCommand {
     static let configuration = CommandConfiguration(abstract: "Run the gateway in the foreground.")
     @OptionGroup var options: CommonOptions
+    @OptionGroup var dns: GatewayDNSOptions
     @Flag(help: .hidden) var daemonized = false
     mutating func run() async throws {
         if daemonized { _ = setsid() }
         signal(SIGPIPE, SIG_IGN)
+        let config = try dns.settings()
         let runtime = try await NativeRuntime()
         let store = try Store(directory: options.directory)
+        let enginePodProject = ProcessInfo.processInfo.environment["DOCKAIR_ENGINE_POD_PROJECT"]
+        if let enginePodProject { try ComposePodPlan.validateProjectName(enginePodProject) }
         let gateway = Gateway(
             store: store, runtime: runtime, containerBinary: options.binary,
-            anchorDefaultNetwork: ProcessInfo.processInfo.environment["DOCKAIR_DEFAULT_NETWORK_ANCHOR"] == "1")
-        let server = try await GatewayServer.start(gateway: gateway, socket: options.socketPath)
+            anchorDefaultNetwork: ProcessInfo.processInfo.environment["DOCKAIR_DEFAULT_NETWORK_ANCHOR"] != "0",
+            logCollector: try URL(fileURLWithPath: executablePath(CommandLine.arguments[0])).resolvingSymlinksInPath()
+                .path, enginePodProject: enginePodProject)
+        let server = try await GatewayServer.start(
+            gateway: gateway, socket: options.socketPath, hostDNSDomain: config.domain, hostDNSPort: config.port)
         await gateway.onShutdown { await server.stop() }
         let signals = terminationSignals { Task { await server.stop() } }
         defer { for source in signals { source.cancel() } }
@@ -60,8 +103,34 @@ struct Serve: AsyncParsableCommand {
 struct Start: AsyncParsableCommand {
     static let configuration = CommandConfiguration(abstract: "Start the gateway in the background.")
     @OptionGroup var options: CommonOptions
+    @OptionGroup var dns: GatewayDNSOptions
     mutating func run() async throws {
-        if (try? await requestDaemon(socket: options.socketPath, path: "/_ping").status) == 200 {
+        let config = try dns.settings()
+        let socket = options.socketPath
+        let selectedProject = ProcessInfo.processInfo.environment["DOCKAIR_ENGINE_POD_PROJECT"]
+        if let selectedProject { try ComposePodPlan.validateProjectName(selectedProject) }
+        func ready() async throws -> Bool {
+            let route = config.domain == nil && selectedProject == nil ? "/_ping" : "/dockair/status"
+            guard let response = try? await requestDaemon(socket: socket, path: route), response.status == 200 else {
+                return false
+            }
+            if let domain = config.domain {
+                let listener = try JSON.decode(response.body)["hostDNS"]
+                guard listener["domain"].string == domain, config.port == 0 || listener["port"].int == config.port
+                else {
+                    throw ValidationError(
+                        "the running gateway has different host DNS settings; use dockair host-dns serve or restart the gateway with the requested options"
+                    )
+                }
+            }
+            if let selectedProject, try JSON.decode(response.body)["enginePodProject"] != .string(selectedProject) {
+                throw ValidationError(
+                    "the running gateway uses a different Compose pod project; start a separate gateway or restart with DOCKAIR_ENGINE_POD_PROJECT="
+                        + selectedProject)
+            }
+            return true
+        }
+        if try await ready() {
             print("DockAir is already running.")
             return
         }
@@ -74,21 +143,25 @@ struct Start: AsyncParsableCommand {
         defer { try? log.close() }
         let child = Process()
         child.executableURL = URL(fileURLWithPath: try executablePath(CommandLine.arguments[0]))
+            .resolvingSymlinksInPath()
         child.arguments = [
             "serve", "--daemonized", "--data-dir", options.directory, "--socket", options.socketPath, "--container-bin",
             options.binary,
         ]
+        if let domain = config.domain {
+            child.arguments?.append(contentsOf: ["--host-dns-domain", domain, "--host-dns-port", String(config.port)])
+        }
         child.standardInput = FileHandle.nullDevice
         child.standardOutput = log
         child.standardError = log
         try child.run()
         let deadline = ContinuousClock.now + .seconds(20)
         while ContinuousClock.now < deadline {
-            if !child.isRunning { throw ValidationError("gateway exited; see \(logPath)") }
-            if (try? await requestDaemon(socket: options.socketPath, path: "/_ping").status) == 200 {
+            if try await ready() {
                 print("DockAir is running.\nexport DOCKER_HOST=\(shellQuote("unix://" + options.socketPath))")
                 return
             }
+            if !child.isRunning { throw ValidationError("gateway exited; see \(logPath)") }
             try await Task.sleep(for: .milliseconds(100))
         }
         throw ValidationError("gateway did not become ready; see \(logPath)")
@@ -122,6 +195,10 @@ struct Status: AsyncParsableCommand {
         )
         let anchor = value["defaultNetworkAnchor"].string
         if !anchor.isEmpty, anchor != "disabled" { print("Default network anchor: \(anchor)") }
+        let hostDNS = value["hostDNS"]
+        if !hostDNS["domain"].string.isEmpty {
+            print("Host DNS: \(hostDNS["domain"].string) on 127.0.0.1:\(hostDNS["port"].int)")
+        }
         guard response.status == 200, value["runtime"].string == "ready" else {
             throw ValidationError(value["detail"].string)
         }
@@ -168,6 +245,8 @@ struct BuildKit: AsyncParsableCommand {
         commandName: "buildkit", abstract: "Serve Apple's running builder over a private Buildx remote socket.")
     @Option(help: "BuildKit Unix socket. Defaults to DOCKAIR_BUILDKIT_SOCKET or DOCKAIR_HOME/buildkit.sock.")
     var socket: String?
+    @Option(help: "Name of the running Apple Container worker that hosts buildkitd.")
+    var worker = "buildkit"
     mutating func run() async throws {
         signal(SIGPIPE, SIG_IGN)
         let environment = ProcessInfo.processInfo.environment
@@ -177,7 +256,10 @@ struct BuildKit: AsyncParsableCommand {
             fileURLWithPath: socket ?? environment["DOCKAIR_BUILDKIT_SOCKET"] ?? directory + "/buildkit.sock"
         ).standardizedFileURL.path
         let runtime = try await NativeRuntime()
-        let server = try await cancellable { try await BuildKitServer.start(runtime: runtime, socket: path) }
+        let worker = self.worker
+        let server = try await cancellable {
+            try await BuildKitServer.start(runtime: runtime, socket: path, worker: worker)
+        }
         let signals = terminationSignals { Task { await server.stop() } }
         defer { for source in signals { source.cancel() } }
         print("DockAir BuildKit ready: \(path)")
@@ -252,4 +334,18 @@ func parseBytes(_ input: String) throws -> Int64 {
     let (bytes, overflow) = number.multipliedReportingOverflow(by: Int64(pow(1024.0, Double(power))))
     guard !overflow else { throw ValidationError("memory limit is too large") }
     return bytes
+}
+
+struct GuestWatch: AsyncParsableCommand {
+    static let configuration = CommandConfiguration(
+        commandName: "watch",
+        abstract: "Mirror a host directory to /.dockair-sync in a guest with the opt-in DockAir init image.")
+    @OptionGroup var options: CommonOptions
+    @Option(help: "Host directory to mirror.") var source: String
+    @Argument(help: "Running DockAir container.") var container: String
+
+    mutating func run() async throws {
+        signal(SIGPIPE, SIG_IGN)
+        try await watchGuestFiles(socket: options.socketPath, container: container, source: source)
+    }
 }

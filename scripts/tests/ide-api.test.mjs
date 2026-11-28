@@ -5,12 +5,78 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { node, test } from "./test-harness.mjs";
+import { validateNodeDebugEvidence, verifyResolverInspection } from "../../examples/devcontainers/ide-api-evidence.mjs";
+import { prepareSourceControl, checkSourceControl } from "../../examples/devcontainers/verify-ide-scm.mjs";
 
 const execute = promisify(execFile);
 const verifier = fileURLToPath(new URL("../../examples/devcontainers/verify-ide-api.mjs", import.meta.url));
 const epoch = Date.parse("2026-10-07T00:00:00.000Z");
 const at = ms => new Date(epoch + ms).toISOString();
+
+test("editor reconnect requires the resolver's own inspect to span the verified socket outage", () => {
+  const wrapper = "/private/tmp/test/docker", id = "a".repeat(64);
+  const command = "Run: " + wrapper + " inspect --type container " + id;
+  const outage = { startedAt: at(100), inspectionStartedAt: at(250), gatewayStartRequestedAt: at(8250),
+    gatewayReadyAt: at(8450), completedAt: at(8500) };
+  const lines = [
+    "[" + at(150) + "] Start: Reconnection attempt 1",
+    "[" + at(200) + "] Start: " + command,
+    "[" + at(8400) + "] Stop (8200 ms): " + command,
+    "[" + at(8400) + "] Stop (8250 ms): Reconnection attempt 1",
+  ];
+  const verify = logs => verifyResolverInspection(logs, wrapper, id, outage, at(0), at(9000));
+  const valid = lines.join("\n");
+  assert.deepEqual(verify([valid]), { attempt: "Reconnection attempt 1", inspectMs: 8200, socketUnavailableMs: 8000 });
+  for (const invalid of [[lines.slice(1).join("\n")], [valid.replaceAll(id, "b".repeat(64))],
+    [valid.replace(at(200), at(8300))], [valid.replace(at(8400), at(8200))],
+    [lines.slice(0, 2).join("\n"), lines.slice(2).join("\n")],
+    [valid + "\n[" + at(8500) + "] Container no longer exists."]]) {
+    assert.throws(() => verify(invalid));
+  }
+});
 const run = "synthetic-api-run";
+
+test("Source Control proof distinguishes staged, unstaged and discarded edits in a one-file repository", async t => {
+  const workspace = await mkdtemp("/private/tmp/dockair-test-git-");
+  t.after(() => rm(workspace, { recursive: true, force: true }));
+  const scm = await prepareSourceControl(workspace);
+  await assert.rejects(prepareSourceControl(workspace), { code: "EEXIST" });
+  const git = async args => (await execute("/usr/bin/git", ["-C", workspace, ...args], {
+    env: { PATH: "/usr/bin:/bin", GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null" },
+  })).stdout;
+  const file = join(workspace, scm.file), edit = "fresh editor edit\n";
+  const read = () => readFile(file, "utf8");
+  const proof = phase => checkSourceControl(scm, phase, edit, git, read, read);
+  await writeFile(file, edit);
+  await writeFile(join(workspace, "unrelated"), "ignored\n");
+  await assert.rejects(proof("staged"));
+  await git(["add", "--all"]);
+  assert.equal((await proof("staged")).index, edit);
+  await assert.rejects(proof("unstaged"));
+  await git(["reset", "--quiet", "HEAD", "--", scm.file]);
+  assert.equal((await proof("unstaged")).index, scm.baseline);
+  await writeFile(file, scm.baseline);
+  await assert.rejects(proof("unstaged"));
+});
+
+test("debugger evidence joins the exact paused source and process with the resumed guest result", async () => {
+  const source = await readFile(new URL("../../examples/devcontainers/node-debug/orders.cjs", import.meta.url), "utf8");
+  const line = source.split("\n").findIndex(text => text.includes("const total = units * 7;")) + 1;
+  const file = "/app/orders.cjs";
+  const orderId = "12345678-1234-1234-1234-123456789012";
+  const pid = 42, uid = 503, units = 19, total = units * 7;
+  const debuggerResult = { file, line, pid, uid, units, orderId, total };
+  const event = { challenge: orderId, debuggerResult };
+  const ready = { pid, uid, port: 9229, address: "127.0.0.1" };
+  const done = { pid, uid, platform: "linux", orderId, units, total };
+  const proof = { event, ready, done, source, file, uid };
+  assert.deepEqual(validateNodeDebugEvidence(proof), debuggerResult);
+  for (const diff of [{ ready: { ...ready, address: "0.0.0.0" } }, { done: { ...done, pid: 41 } },
+    { event: { ...event, debuggerResult: { ...debuggerResult, line: line + 1 } } }, { done: { ...done, total: 0 } },
+    { done: { ...done, orderId: "stale" } }]) {
+    assert.throws(() => validateNodeDebugEvidence({ ...proof, ...diff }));
+  }
+});
 
 // Producer-shaped fifteen-minute evidence. Docker is explicitly fake; the real
 // verifier still reads the JSONL, manifest and host files and invokes its client.

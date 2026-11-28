@@ -2,7 +2,8 @@ import Foundation
 import Synchronization
 
 struct ExecSession: Sendable {
-    let id: String, containerID: String, runtimeName: String, request: JSON
+    let id: String, container: ExecContainer, request: JSON
+    var containerID: String { container.id }
     let console: ConsoleSession
     var started = false, running = false, completed = false
     var exitCode: Int32 = -1
@@ -10,16 +11,17 @@ struct ExecSession: Sendable {
 
 extension Gateway {
     func logs(_ request: Request, ref: String) async throws -> Response {
-        let (record, native) = try await lookup(ref)
-        guard native != nil else { throw missing("container", ref) }
+        let pod = try await podMember(ref)
+        let (record, native): (ContainerRecord, JSON?)
+        if let pod {
+            (record, native) = (pod.record, nil)
+        } else {
+            (record, native) = try await lookup(ref)
+            guard native != nil else { throw missing("container", ref) }
+        }
         for key in ["timestamps", "details"] where request.flag(key) { throw unsupported("log option \(key)") }
         try validateLogSince(request.value("since"), created: record.created)
         if !["", "0", "false"].contains(request.value("until")) { throw unsupported("log option until") }
-        // Apple keeps one log for both streams, and DockAir reports all of it as stdout. A
-        // stderr-only request therefore has nothing to send: it is read to its end, or followed
-        // until the container stops, without output. Testcontainers for Python asks for each
-        // stream separately on every log wait.
-        let silent = !request.flag("stdout") && request.flag("stderr")
         let tail: Int?
         if ["", "all", "-1"].contains(request.value("tail")) {
             tail = nil
@@ -29,59 +31,49 @@ extension Gateway {
             }
             tail = count
         }
+        let follow = request.flag("follow")
+        let stderr = request.flag("stderr")
+        // Preserve the historical default for callers that omit both selectors.
+        let stdout = request.flag("stdout") || !stderr
+        if let pod {
+            guard !follow else { throw unsupported("following logs of a Compose pod member") }
+            let podStdout = request.query["stdout"] == nil ? !stderr : request.flag("stdout")
+            guard podStdout || stderr else { throw invalid("select stdout or stderr for container logs") }
+            return try await podLogs(pod, tail: tail, stdout: podStdout, stderr: stderr)
+        }
+        guard let native else { throw missing("container", ref) }
+        let stopped = containerState(native) != "running"
         let runtime = runtime
-        let runtimeName = record.runtimeName
+        let tty = record.config["Tty"].bool
         return Response(
-            contentType: "application/vnd.docker.raw-stream", headers: ["X-DockAir-Log-Streams": "combined"]
+            contentType: "application/vnd.docker.raw-stream",
+            headers: ["X-DockAir-Log-Streams": record.hasStreamLog(for: native) ? "separate" : "combined"]
         ) { output in
-            let handle = try await runtime.logs(runtimeName)
-            defer { try? handle.close() }
-            try seekTail(handle, lines: tail)
+            let reader = try await self.logReader(record, native: native)
+            defer { try? reader.handle.close() }
+            if stopped && reader.separated {
+                // Native wait may complete while a short-lived collector still holds the last bytes.
+                while try reader.writerActive() {
+                    if try await containerState(runtime.container(record.runtimeName)) == "running" { break }
+                    try await Task.sleep(for: .milliseconds(10))
+                }
+            }
+            try reader.seek(lines: tail, snapshot: !follow)
             do {
-                while true {
-                    try Task.checkCancellation()
-                    let data = try await readChunk(handle)
-                    if !data.isEmpty {
-                        if silent { continue }
-                        if record.config["Tty"].bool {
-                            try await output.write(data)
-                        } else {
-                            try await output.frame(1, data)
-                        }
-                        continue
-                    }
-                    if !request.flag("follow") { break }
-                    // A removed container has stopped too. docker-py's foreground `run` follows the
-                    // log and reads it only after it has removed the container.
-                    let native: JSON?
-                    do { native = try await runtime.container(record.runtimeName) } catch {
+                try await reader.copy(to: output, stdout: stdout, stderr: stderr, tty: tty) {
+                    if !follow { return false }
+                    let snapshot: JSON?
+                    do { snapshot = try await runtime.container(record.runtimeName) } catch {
                         guard runtimeError(error).status == 404 else { throw error }
-                        native = nil
+                        snapshot = nil
                     }
-                    if containerState(native) != "running" {
-                        // Drain bytes written between the first EOF and the state query.
-                        let remaining = try await readChunk(handle)
-                        if !remaining.isEmpty {
-                            if silent { continue }
-                            if record.config["Tty"].bool {
-                                try await output.write(remaining)
-                            } else {
-                                try await output.frame(1, remaining)
-                            }
-                            continue
-                        }
-                        break
-                    }
-                    try await Task.sleep(for: .milliseconds(100))
+                    if containerState(snapshot) == "running" { return true }
+                    return try reader.writerActive()
                 }
             } catch {
                 if !Task.isCancelled {
                     let data = Data("DockAir: \(error)\n".utf8)
-                    if record.config["Tty"].bool {
-                        try? await output.write(data)
-                    } else {
-                        try? await output.frame(2, data)
-                    }
+                    if tty { try? await output.write(data) } else { try? await output.frame(2, data) }
                 }
             }
         }
@@ -104,32 +96,28 @@ extension Gateway {
         _ = try parseDetachKeys(q["DetachKeys"].string)
         if q["ConsoleSize"] != .null { try validateConsoleSize(q["ConsoleSize"]) }
         try validateEnvironment(q["Env"].strings, workingDirectory: q["WorkingDir"].string)
-        let (record, native) = try await lookup(ref)
+        let container = try await execContainer(ref)
         // docker-java (Testcontainers for Java) repeats the path's container as `containerId` and
         // docker-py as `Container`; Moby's decoder ignores both. A copy naming another container
         // is refused.
         let copies = ["containerId", "Container"]
         for key in copies {
             let named = q[key].string
-            if !named.isEmpty, named != ref, (try? await lookup(named))?.0.id != record.id {
+            if !named.isEmpty, named != ref, (try? await execContainer(named))?.id != container.id {
                 throw invalid("body \(key) must name the exec path's container")
             }
         }
         q = .object(q.object.filter { !copies.contains($0.key) })
-        guard containerState(native) == "running" else { throw conflict("container is not running") }
-        guard native?["configuration"]["labels"]["io.dockair.id"].string == record.id else {
-            throw conflict("exec container ownership changed")
-        }
         if execs.count >= 1024 {
             execs = execs.filter { !$0.value.completed }
             guard execs.count < 1024 else { throw APIError(503, "too many pending exec sessions") }
         }
         let id = newID()
         execs[id] = ExecSession(
-            id: id, containerID: record.id, runtimeName: record.runtimeName, request: q,
+            id: id, container: container, request: q,
             console: try ConsoleSession(
                 openStdin: q["AttachStdin"].bool, size: q["Tty"].bool ? q["ConsoleSize"] : .null))
-        emitExec("exec_create", containerID: record.id, execID: id)
+        emitExec("exec_create", containerID: container.id, execID: id)
         return try Response(201, json: ["Id": .string(id)])
     }
 
@@ -163,13 +151,14 @@ extension Gateway {
         if q["Detach"].bool, session.request["AttachStdin"].bool {
             throw unsupported("detached exec with AttachStdin")
         }
-        guard q["Tty"].bool == session.request["Tty"].bool else {
-            throw invalid("exec Tty must match its creation settings")
-        }
+        // ExecCreate selects the guest terminal. ExecStart independently selects
+        // the wire format. Compose uses raw output for hooks of a TTY service
+        // even though the hook process itself uses pipes.
+        let rawOutput = q["Tty"].bool
         if q["ConsoleSize"] != .null {
             try validateConsoleSize(q["ConsoleSize"])
             let size = q["ConsoleSize"].array
-            if q["Tty"].bool, size[0].int > 0, size[1].int > 0 {
+            if rawOutput, session.request["Tty"].bool, size[0].int > 0, size[1].int > 0 {
                 try await session.console.resize(height: UInt16(size[0].int), width: UInt16(size[1].int))
             }
         }
@@ -195,7 +184,7 @@ extension Gateway {
                     closeOnDisconnect: !current.request["Tty"].bool
                 ) { output in
                     for try await frame in frames.stream {
-                        if current.request["Tty"].bool {
+                        if rawOutput {
                             try await output.write(frame.data)
                         } else {
                             try await output.frame(frame.stream, frame.data)
@@ -211,13 +200,21 @@ extension Gateway {
         })
     }
     private func verifyExecContainer(_ session: ExecSession) async throws {
-        guard let record = store.snapshot().containers[session.containerID], record.runtimeName == session.runtimeName
-        else { throw missing("container", session.containerID) }
-        let native = try await runtime.container(record.runtimeName)
-        guard native["configuration"]["labels"]["io.dockair.id"].string == record.id else {
-            throw conflict("exec container ownership changed")
+        switch session.container {
+        case .stock(let id, let runtimeName):
+            guard let record = store.snapshot().containers[id], record.runtimeName == runtimeName else {
+                throw missing("container", id)
+            }
+            let native = try await runtime.container(runtimeName)
+            guard native["configuration"]["labels"]["io.dockair.id"].string == id else {
+                throw conflict("exec container ownership changed")
+            }
+            guard containerState(native) == "running" else { throw conflict("container is not running") }
+        case .pod:
+            guard try await execContainer(session.containerID) == session.container else {
+                throw missing("container", session.containerID)
+            }
         }
-        guard containerState(native) == "running" else { throw conflict("container is not running") }
     }
 
     /// Revalidate after the HTTP upgrade and serialize native startup with
@@ -244,7 +241,6 @@ extension Gateway {
         guard !closing else { throw APIError(503, "gateway is stopping") }
         execs[current.id]?.running = true
         emitExec("exec_start", containerID: current.containerID, execID: current.id)
-        let runtime = runtime
         let (starts, started) = AsyncStream<Result<Void, APIError>>.makeStream(bufferingPolicy: .bufferingOldest(1))
         // This task retains the startup wait even if the HTTP client disconnects.
         let startup = Task { await starts.first(where: { _ in true }) }
@@ -253,8 +249,8 @@ extension Gateway {
             let processStarted = Mutex(false)
             let code: Int32
             do {
-                code = try await runtime.execute(
-                    current.runtimeName, request: current.request, stdin: current.console.stdin,
+                code = try await executeSession(
+                    current, stdin: current.console.stdin,
                     started: {
                         processStarted.withLock { $0 = true }
                         await current.console.connected($0)

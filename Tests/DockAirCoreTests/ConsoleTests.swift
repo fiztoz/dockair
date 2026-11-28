@@ -72,8 +72,9 @@ import Testing
     try privateDirectory(environment["DOCKER_CONFIG"]!)
     do {
         for flags in [[], ["-t"]] {
+            // Only bounds a hang: the parallel suite has held docker CLI runs for several seconds.
             let result = try await ProcessRunner(binary: docker, environment: environment).run(
-                ["run"] + flags + ["--network", "none", "alpine:3.22", "printf", "fixture"], timeout: .seconds(5))
+                ["run"] + flags + ["--network", "none", "alpine:3.22", "printf", "fixture"], timeout: .seconds(30))
             #expect(result.code == 0, "\(String(decoding: result.stderr, as: UTF8.self))")
             #expect(result.stdout == payload)
         }
@@ -106,13 +107,14 @@ import Testing
             body: JSON.object(["Cmd": ["sh"], "Tty": true, "AttachStdin": true, "ConsoleSize": [24, 80]]).data()))
     let id = try JSON.decode(execution.body)["Id"].string
     #expect(execution.status == 201)
-    let mismatch = await gateway.handle(
-        try Request(method: "POST", uri: "/exec/\(id)/start", body: JSON.object(["Tty": false]).data()))
-    #expect(mismatch.status == 400)
     let malformed = await gateway.handle(
         try Request(
             method: "POST", uri: "/exec/\(id)/start", body: JSON.object(["Tty": true, "ConsoleSize": [24]]).data()))
     #expect(malformed.status == 400)
+    let multiplexed = await gateway.handle(
+        try Request(method: "POST", uri: "/exec/\(id)/start", body: JSON.object(["Tty": false]).data()))
+    #expect(multiplexed.status == 101)
+    await gateway.closeStreams()
 }
 
 @Test(arguments: [true, false])
@@ -145,11 +147,14 @@ func upgradedSocketPreservesEarlyBinaryStdinAndHalfClose(negotiated: Bool) async
                 c.close()
                 return result
             payload = bytes(range(256)) * 4096
-            for tty in (False, True):
+            for tty, raw in ((False, False), (True, True), (False, True), (True, False)):
                 created = api('POST', '/containers/echo-input/exec', {'Cmd':['fixture-echo'], 'AttachStdin':True, 'AttachStdout':True, 'Tty':tty})
-                body = json.dumps({'Tty':tty}).encode()
+                body = json.dumps({'Tty':raw}).encode()
                 s = socket.socket(socket.AF_UNIX)
-                s.settimeout(5)
+                # sendall's timeout bounds the whole ~1 MiB send, not each chunk:
+                # a throughput floor. Under full-suite load the echo runs near
+                # 250 KiB/s; a stalled stream or lost half-close still times out.
+                s.settimeout(30)
                 s.connect(sys.argv[1])
                 upgrade = 'Connection: Upgrade\r\nUpgrade: tcp\r\n' if negotiated else ''
                 request = ('POST /exec/%s/start HTTP/1.1\r\nHost: localhost\r\n%sContent-Length: %d\r\n\r\n' % (created['Id'],upgrade,len(body))).encode()
@@ -177,7 +182,7 @@ func upgradedSocketPreservesEarlyBinaryStdinAndHalfClose(negotiated: Bool) async
                 writer = threading.Thread(target=send)
                 writer.start()
                 actual = bytearray()
-                if tty:
+                if raw:
                     actual.extend(f.read())
                 else:
                     while True:
@@ -187,13 +192,15 @@ func upgradedSocketPreservesEarlyBinaryStdinAndHalfClose(negotiated: Bool) async
                         actual.extend(f.read(int.from_bytes(head[4:], 'big')))
                 writer.join(5)
                 assert bytes(actual) == expected, (len(actual),len(expected))
-                assert api('GET', '/exec/%s/json' % created['Id'])['ExitCode'] == 7
+                inspected = api('GET', '/exec/%s/json' % created['Id'])
+                assert inspected['ExitCode'] == 7 and inspected['ProcessConfig']['tty'] == tty
                 f.close()
                 s.close()
             print('binary-stdin-half-close-ok')
             """#
+        // Outlasts the script's own 30 s socket timeouts so a stall reports its traceback.
         let result = try await ProcessRunner(binary: "/usr/bin/python3").run(
-            ["-c", script, server.socket, negotiated ? "1" : "0"], timeout: .seconds(20))
+            ["-c", script, server.socket, negotiated ? "1" : "0"], timeout: .seconds(90))
         #expect(result.code == 0, "\(String(decoding: result.stderr, as: UTF8.self))")
         #expect(String(decoding: result.stdout, as: UTF8.self).contains("binary-stdin-half-close-ok"))
         await server.stop()

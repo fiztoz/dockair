@@ -106,7 +106,14 @@ extension Gateway {
         restartDeadlines.removeValue(forKey: record.id)
     }
 
-    func startContainer(_ record: ContainerRecord, automatic: Bool = false) async throws {
+    func startContainer(_ initial: ContainerRecord, automatic: Bool = false) async throws {
+        let record: ContainerRecord
+        if initial.networkReplacementCleanup != nil {
+            try await finishNetworkReplacement(initial.id)
+            record = try store.container(initial.id)
+        } else {
+            record = initial
+        }
         try await verifyMultipleNetworkOwnership(containerNetworkNames(record))
         try await checkExclusiveVolumes(record)
         let runID = newID()
@@ -121,6 +128,8 @@ extension Gateway {
                     throw invalid("unexpected service DNS file path")
                 }
                 _ = try await prepareServiceDNS(record, network: network)
+            } else {
+                try await ensureManagedNetworkAnchors(record)
             }
             if let hosts = record.hostsPath {
                 guard hosts == store.directory + "/hosts/" + record.id else {
@@ -128,7 +137,18 @@ extension Gateway {
                 }
                 try await writeHostsFile(hosts, record: record)
             }
-            process = try await runtime.start(record.runtimeName, stdin: console.stdin)
+            if anchorDefaultNetwork && containerNetworkNames(record).contains("default") {
+                try checkDefaultBridgeAvailability(try await runtime.containers())
+            }
+            if let logCollector, !record.config["Tty"].bool {
+                let capture = try await WorkloadLog.capture(
+                    directory: store.directory, id: record.id, executable: logCollector)
+                defer { capture.close() }
+                process = try await runtime.start(
+                    record.runtimeName, stdin: console.stdin, stdout: capture.stdout, stderr: capture.stderr)
+            } else {
+                process = try await runtime.start(record.runtimeName, stdin: console.stdin)
+            }
             if let hosts = record.hostsPath {
                 // The process is already running; a failed update must not fail the start.
                 do {
@@ -148,6 +168,7 @@ extension Gateway {
         var next = record
         next.runID = runID
         next.observedStart = started
+        next.streamLogStart = logCollector != nil && !record.config["Tty"].bool ? started : nil
         next.exitCode = nil
         next.finishedAt = nil
         next.terminalID = console.terminalID

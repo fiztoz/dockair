@@ -35,6 +35,21 @@ extension Gateway {
             }
             deleted.append(record["Name"].string)
         }
+        let snapshot = store.snapshot()
+        if let enginePodProject, !snapshot.enginePodNetworks.isEmpty {
+            for net in try await podNetworkObjects() where snapshot.enginePodNetworks[net["Id"].string] != nil {
+                guard net["Labels"]["com.docker.compose.project"] == .string(enginePodProject),
+                    pruneMatchesLabels(net["Labels"], filters), !enginePodNetworkInUse(net, snapshot: snapshot)
+                else { continue }
+                if let cutoff {
+                    guard let created = pruneCreationTime(net["Created"].string), created <= cutoff else { continue }
+                }
+                try Task.checkCancellation()
+                guard !closing else { throw APIError(503, "gateway is closing") }
+                try removeEnginePodNetwork(net)
+                deleted.append(net["Name"].string)
+            }
+        }
         emitPruneCompletion("network", reclaimed: 0)
         return try Response(json: ["NetworksDeleted": .strings(deleted)])
     }

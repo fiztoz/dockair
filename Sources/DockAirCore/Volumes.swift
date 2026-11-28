@@ -3,6 +3,19 @@ import Darwin
 import Foundation
 import SystemPackage
 
+enum BindConsistency: String {
+    case `default`, consistent, cached, delegated
+
+    func validate(type: String) throws {
+        guard type == "bind" else { throw unsupported("mount consistency \(rawValue) for \(type)") }
+        switch self {
+        case .cached, .delegated: return
+        case .consistent, .default:
+            throw unsupported("immediate host/guest consistency (\(rawValue)) on stock Apple VirtioFS bind mounts")
+        }
+    }
+}
+
 extension Store {
     func createVolume(name: String, labels: JSON = [:], options: JSON = [:], driver: String = "local") throws -> (
         JSON, Bool
@@ -11,16 +24,21 @@ extension Store {
         var labels = labels
         if name.isEmpty { labels[anonymousVolumeLabel] = "" }
         let name = name.isEmpty ? String(newID().prefix(32)) : name
+        let snapshot = snapshot()
+        if snapshot.enginePodVolumes.keys.contains(where: { $0.lowercased() == name.lowercased() }) {
+            throw conflict("a stock container cannot claim a project-owned volume: " + name)
+        }
         try checkName(name)
         guard driver.isEmpty || driver == "local" else { throw unsupported("custom volume drivers") }
         let size = try linuxVolumeSize(options)
-        let snapshot = snapshot()
         if let volume = snapshot.volumes[name] { return (volume, false) }
         if snapshot.volumes.keys.contains(where: { $0.lowercased() == name.lowercased() }) {
             throw conflict("volume name differs only by case")
         }
         let directory = directory + "/volumes/" + name
-        let mountpoint = directory + (size == nil ? "/_data" : "/data.ext4")
+        // For a local bind volume only the metadata directory belongs to DockAir.
+        let device = options["device"].optionalString
+        let mountpoint = device ?? directory + (size == nil ? "/_data" : "/data.ext4")
         var info = stat()
         guard lstat(directory, &info) != 0, errno == ENOENT else {
             throw conflict("untracked volume directory exists: \(name)")
@@ -30,7 +48,7 @@ extension Store {
         do {
             if let size {
                 try formatLinuxVolume(mountpoint, size: size)
-            } else {
+            } else if device == nil {
                 try FileManager.default.createDirectory(
                     atPath: mountpoint, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o755])
             }
@@ -54,6 +72,7 @@ extension Store {
     func removeVolume(_ name: String, ignoringContainer: String? = nil) throws {
         let snapshot = snapshot()
         guard snapshot.volumes[name] != nil else { throw missing("volume", name) }
+        guard !snapshot.enginePodVolumeNamesInUse.contains(name) else { throw conflict("volume is in use: " + name) }
         for record in snapshot.containers.values
         where record.id != ignoringContainer && record.mounts.contains(where: { $0.name == name }) {
             throw conflict("volume \(name) is in use by container \(record.name)")
@@ -78,22 +97,31 @@ extension Store {
 
     func resolveMounts(
         _ config: JSON, imageVolumes: [String] = [], imageWorkingDirectory: String = "", engineSocket: String? = nil,
-        hostDockerSocket: String = "/var/run/docker.sock"
+        hostDockerSocket: String = "/var/run/docker.sock", inheritedAnonymous: [String: String] = [:]
     ) throws -> ([ResolvedMount], [String]) {
         let declared = imageVolumes.map { FilePath($0).lexicallyNormalized().string }
         let workingDirectory = FilePath(imageWorkingDirectory).lexicallyNormalized().string
         var requests = config["HostConfig"]["Mounts"].array
+        var shortBindModes: [String: String] = [:]
         for bind in config["HostConfig"]["Binds"].strings {
             let parts = bind.split(separator: ":", omittingEmptySubsequences: false).map(String.init)
-            guard (2...3).contains(parts.count) else { throw invalid("mount must be SOURCE:/absolute/target[:ro|rw]") }
-            // Moby's `ParseMountRaw` takes a comma list with one of ro/rw and one SELinux relabel
-            // mode (z/Z), which Moby skips when SELinux is off, as it is in every Apple guest.
-            let options = parts.count == 3 ? parts[2].split(separator: ",", omittingEmptySubsequences: false) : []
-            guard options.allSatisfy({ ["ro", "rw", "z", "Z"].contains($0) }),
-                options.filter({ $0 == "ro" || $0 == "rw" }).count <= 1,
-                options.filter({ $0 == "z" || $0 == "Z" }).count <= 1
-            else { throw unsupported("mount option \(parts[2])") }
+            guard (2...3).contains(parts.count) else { throw invalid("mount must be SOURCE:/absolute/target[:mode]") }
             let bind = parts[0].hasPrefix("/")
+            let mode = parts.count == 3 ? parts[2] : ""
+            let options =
+                mode.isEmpty ? [] : mode.split(separator: ",", omittingEmptySubsequences: false).map(String.init)
+            let consistency = options.compactMap(BindConsistency.init(rawValue:))
+            // Moby's Linux -v parser accepts one access mode, one SELinux label and one
+            // consistency mode. Only the structured Mount API accepts the literal "default".
+            guard options.allSatisfy({ ["ro", "rw", "z", "Z"].contains($0) || BindConsistency(rawValue: $0) != nil }),
+                options.filter({ $0 == "ro" || $0 == "rw" }).count <= 1,
+                options.filter({ $0 == "z" || $0 == "Z" }).count <= 1,
+                consistency.isEmpty || (bind && consistency.count == 1 && consistency.first != .default)
+            else { throw unsupported("mount option \(mode)") }
+            if let consistency = consistency.first {
+                try consistency.validate(type: "bind")
+                shortBindModes[parts[1]] = mode
+            }
             var request: JSON = [
                 "Type": .string(bind ? "bind" : "volume"), "Source": .string(parts[0]),
                 "Target": .string(parts[1]), "ReadOnly": .bool(options.contains("ro")),
@@ -168,6 +196,14 @@ extension Store {
                         missingSources.append(resolved.count)
                     }
                 case "volume":
+                    // A Compose recreation keeps the disk for a target-only volume. The
+                    // gateway verified the old container and its anonymous mounts under its mutation gate.
+                    if anonymous, let previous = inheritedAnonymous[target] {
+                        guard snapshot().volumes[previous] != nil else {
+                            throw conflict("anonymous volume \(previous) disappeared during recreation")
+                        }
+                        source = previous
+                    }
                     var (volume, isNew) = try createVolume(
                         name: source, options: anonymous ? ["type": "ext4", "size": "64G"] : [:])
                     name = volume["Name"].string
@@ -185,6 +221,9 @@ extension Store {
                             name, ext4: data && !resolved.contains(where: { $0.name == name }))
                     }
                     source = volume["Mountpoint"].string
+                    if volume["Options"]["type"] == "none" {
+                        source = URL(fileURLWithPath: source).resolvingSymlinksInPath().path
+                    }
                     filesystem = volume["Options"]["type"].string == "ext4" ? "ext4" : nil
                     var info = stat()
                     guard lstat(source, &info) == 0,
@@ -208,7 +247,7 @@ extension Store {
                 resolved.append(
                     ResolvedMount(
                         type: type, name: name, source: source, destination: target, rw: !mount["ReadOnly"].bool,
-                        anonymous: anonymous, filesystem: filesystem))
+                        anonymous: anonymous, filesystem: filesystem, bindMode: shortBindModes[requestedTarget]))
             }
             // Moby's `MountPoint.Setup` creates the source with mode 0755.
             for index in missingSources {
@@ -285,7 +324,9 @@ extension Store {
             throw missing("volume", name)
         }
         let directory = volume["Mountpoint"].string
-        let unreferenced = !snapshot.containers.values.contains { $0.mounts.contains { $0.name == name } }
+        let unreferenced =
+            !snapshot.enginePodVolumeNamesInUse.contains(name)
+            && !snapshot.containers.values.contains { $0.mounts.contains { $0.name == name } }
         let empty = (try? FileManager.default.contentsOfDirectory(atPath: directory).isEmpty) ?? false
         if ext4 && unreferenced && empty && directory == self.directory + "/volumes/" + name + "/_data" {
             let disk = self.directory + "/volumes/" + name + "/data.ext4"
@@ -329,11 +370,24 @@ func formatLinuxVolume(_ path: String, size: UInt64) throws {
 /// Bounds formatter work and disk capacity before creating any resources.
 func linuxVolumeSize(_ options: JSON) throws -> UInt64? {
     guard !options.isEmpty else { return nil }
+    if options["type"] == "none" {
+        guard Set(options.object.keys) == ["type", "device", "o"],
+            let mode = options["o"].optionalString, ["bind", "bind,rw", "rw,bind"].contains(mode)
+        else { throw unsupported("local directory volumes require type=none, o=bind and device=/absolute/path") }
+        guard let path = options["device"].optionalString, path.hasPrefix("/"),
+            !path.contains(where: { ":,\0".contains($0) })
+        else { throw invalid("a local bind volume needs an absolute host directory") }
+        return nil
+    }
     // `type=directory` keeps a shared host directory and opts out of automatic ext4.
     if options.object.count == 1 && options["type"] == "directory" { return nil }
     guard case .object = options, options.object.keys.allSatisfy({ ["type", "size"].contains($0) }),
         options["type"] == "ext4"
-    else { throw unsupported("volume options; supported: type=ext4 and optional size") }
+    else {
+        throw unsupported(
+            "local volume options (use type=ext4 with optional size, type=directory, or type=none with o=bind and device)"
+        )
+    }
     guard options["size"] != .null else { return 1024 * 1024 * 1024 }
     guard case .string(let value) = options["size"], !value.isEmpty else {
         throw invalid("volume size must be a string")

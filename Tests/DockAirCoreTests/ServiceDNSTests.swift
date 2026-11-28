@@ -102,6 +102,52 @@ import Testing
     #expect(try await runtime.container(name)["configuration"]["labels"]["io.dockair.id"].string == "foreign")
 }
 
+@Test func serviceDNSMovesMixedGuestToRoutedHelperInExistingResolverFile() async throws {
+    let directory = try temporaryDirectory()
+    defer { try? FileManager.default.removeItem(atPath: directory) }
+    let runtime = FixtureRuntime()
+    let store = try Store(directory: directory)
+    let gateway = Gateway(store: store, runtime: runtime)
+    var ids: [String: String] = [:]
+    for (name, mode) in [("private", "hostOnly"), ("public", "nat")] {
+        let request = try Request(
+            method: "POST", uri: "/networks/create", body: JSON.object(["Name": .string(name)]).data())
+        let response = await gateway.handle(request)
+        try #require(response.status == 201)
+        ids[name] = try JSON.decode(response.body)["Id"].string
+        var network = try #require(await runtime.networks().first { $0["id"].string == name })
+        network["configuration"]["mode"] = .string(mode)
+        await runtime.replaceNetwork(name, with: network)
+    }
+    let config: JSON = [
+        "Image": "alpine", "HostConfig": ["NetworkMode": "private"],
+        "NetworkingConfig": ["EndpointsConfig": ["private": ["Aliases": ["client"]], "public": [:]]],
+    ]
+    let create = try Request(method: "POST", uri: "/containers/create?name=client", body: config.data())
+    try #require(await gateway.handle(create).status == 201)
+    let record = try store.container("client")
+    let file = try #require(record.serviceDNSPath)
+    let privateID = try #require(ids["private"])
+    let publicID = try #require(ids["public"])
+    #expect(file == store.directory + "/dns/" + privateID + "/" + record.id + ".resolv")
+    func contents(for id: String) async throws -> Data {
+        let info = try await runtime.container(serviceDNSName(id))
+        let address = try #require(discoveryIPv4(info["status"]["networks"].array[0]["ipv4Address"].string))
+        return try resolverContents(address, config: config)
+    }
+    let original = try await contents(for: privateID)
+    let routed = try await contents(for: publicID)
+    #expect(original != routed)
+    #expect(try Data(contentsOf: URL(fileURLWithPath: file)) == routed)
+    // Simulate the previous release's live, already-bound private helper file; refresh must update it in place.
+    try writeResolverFile(file, contents: original)
+    let reader = try FileHandle(forReadingFrom: URL(fileURLWithPath: file))
+    defer { try? reader.close() }
+    await gateway.refreshServiceDNS()
+    #expect(try reader.readToEnd() == routed)
+    await gateway.closeStreams()
+}
+
 @Test func dnsAnswerAddressesReadsCompressedARecords() {
     // One question for "api", then a CNAME (skipped) and two A answers using name pointers.
     var reply: [UInt8] = [0x12, 0x34, 0x81, 0x80, 0, 1, 0, 3, 0, 0, 0, 0]

@@ -213,11 +213,16 @@ export async function verify(r: Runner, id: Identity): Promise<void> {
   if (failure || cleanup.length) throw new Error([failure ? `verification: ${failure}` : '', ...cleanup].filter(Boolean).join('\n'));
 }
 
-async function main() {
-  const root = validateRoot(process.env, process.argv.slice(2));
+export function prepareRebuildCheckout(root: string) {
   const id = newIdentity();
   writeFileSync(join(root, 'rebuild-owner.json'), JSON.stringify({ kind: 'compose-rebuild', ...id }) + '\n', { mode: 0o600, flag: 'wx' });
   cpSync(fileURLToPath(new URL('.', import.meta.url)), join(root, 'work'), { recursive: true, errorOnExist: true, force: false });
+  return id;
+}
+
+async function main() {
+  const root = validateRoot(process.env, process.argv.slice(2));
+  const id = prepareRebuildCheckout(root);
   const controller = new AbortController();
   const abort = () => controller.abort('interrupted');
   process.on('SIGINT', abort);

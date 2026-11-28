@@ -72,6 +72,32 @@ import Testing
     #expect(await runtime.startCount == 1)
 }
 
+@Test func dockerBuildKitDefersDefaultBridgeStartupWhilePeerNetworkIsActive() async throws {
+    let directory = try temporaryDirectory()
+    defer { try? FileManager.default.removeItem(atPath: directory) }
+    let runtime = FixtureRuntime()
+    await runtime.replaceSnapshot("peer", with: ["status": ["state": "running", "networks": [["network": "app"]]]])
+    let gateway = Gateway(
+        store: try Store(directory: directory), runtime: runtime, containerBinary: "/usr/bin/false",
+        anchorDefaultNetwork: true)
+    let request = try Request(method: "POST", uri: "/grpc", headers: ["upgrade": "h2c"])
+    // Creating a new Apple builder would always use the built-in network.
+    #expect(await gateway.handle(request).status == 409)
+
+    var builder: JSON = ["status": ["state": "stopped"], "configuration": ["networks": [["network": "default"]]]]
+    await runtime.replaceSnapshot("buildkit", with: builder)
+    #expect(await gateway.handle(request).status == 409)
+    #expect(await runtime.startCount == 0)
+
+    // Reusing a builder configured on the active custom network needs no default attachment.
+    builder["configuration"]["networks"] = [["network": "app"]]
+    await runtime.replaceSnapshot("buildkit", with: builder)
+    #expect(await gateway.handle(request).status == 101)
+    #expect(await runtime.startCount == 1)
+    #expect(await gateway.handle(request).status == 101)
+    #expect(await runtime.startCount == 1)
+}
+
 /// Buildx picks its default driver by probing `/grpc`; a stopped builder used
 /// to make it fall back to a privileged docker-container builder.
 @Test(

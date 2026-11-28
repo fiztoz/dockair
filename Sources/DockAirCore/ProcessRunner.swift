@@ -11,7 +11,7 @@ public struct CommandError: Error, Sendable, CustomStringConvertible {
     public let description: String
 }
 
-/// Used for Apple's BuildKit command, not for container lifecycle or image operations.
+/// Runs command-line clients with bounded output, deadlines and cancellation.
 public struct ProcessRunner: Sendable {
     public let binary: String
     public let environment: [String: String]?
@@ -19,9 +19,11 @@ public struct ProcessRunner: Sendable {
         self.binary = binary
         self.environment = environment
     }
-    public func run(_ arguments: [String], timeout: Duration = .seconds(30)) async throws -> CommandResult {
+    public func run(_ arguments: [String], timeout: Duration = .seconds(30), stdin: FileHandle? = nil) async throws
+        -> CommandResult
+    {
         let captured = Mutex((stdout: Data(), stderr: Data()))
-        let code = try await stream(arguments, timeout: timeout) { stream, data in
+        let code = try await stream(arguments, timeout: timeout, stdin: stdin) { stream, data in
             try captured.withLock { buffers in
                 guard buffers.stdout.count + buffers.stderr.count <= (8 << 20) - data.count else {
                     throw APIError(502, "command output exceeds 8 MiB")
@@ -31,15 +33,17 @@ public struct ProcessRunner: Sendable {
         }
         return captured.withLock { CommandResult(code: code, stdout: $0.stdout, stderr: $0.stderr) }
     }
-    public func checked(_ arguments: [String], timeout: Duration = .seconds(30)) async throws -> Data {
-        let result = try await run(arguments, timeout: timeout)
+    public func checked(_ arguments: [String], timeout: Duration = .seconds(30), stdin: FileHandle? = nil) async throws
+        -> Data
+    {
+        let result = try await run(arguments, timeout: timeout, stdin: stdin)
         guard result.code == 0 else {
             throw CommandError(code: result.code, description: String(decoding: result.stderr, as: UTF8.self))
         }
         return result.stdout
     }
     public func stream(
-        _ arguments: [String], timeout: Duration = .seconds(1800),
+        _ arguments: [String], timeout: Duration? = .seconds(1800), stdin: FileHandle? = nil,
         output: @escaping @Sendable (UInt8, Data) async throws -> Void
     ) async throws -> Int32 {
         try await withTimeout(timeout) {
@@ -47,7 +51,7 @@ public struct ProcessRunner: Sendable {
             process.executableURL = URL(fileURLWithPath: try executablePath(binary))
             process.arguments = arguments
             process.environment = environment
-            process.standardInput = FileHandle.nullDevice
+            process.standardInput = stdin ?? FileHandle.nullDevice
             let stdout = Pipe()
             let stderr = Pipe()
             process.standardOutput = stdout
@@ -114,10 +118,11 @@ public func executablePath(_ executable: String) throws -> String {
 }
 
 public struct DeadlineExceeded: Error, Sendable {}
-public func withTimeout<T: Sendable>(_ duration: Duration, operation: @escaping @Sendable () async throws -> T)
+public func withTimeout<T: Sendable>(_ duration: Duration?, operation: @escaping @Sendable () async throws -> T)
     async throws -> T
 {
-    try await withThrowingTaskGroup(of: T.self) { group in
+    guard let duration else { return try await operation() }
+    return try await withThrowingTaskGroup(of: T.self) { group in
         group.addTask(operation: operation)
         group.addTask {
             try await Task.sleep(for: duration)

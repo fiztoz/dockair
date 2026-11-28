@@ -6,7 +6,7 @@ let anonymousVolumeLabel = "com.docker.volume.anonymous"
 extension Gateway {
     /// A gated cleanup of unreferenced volumes. Like container prune, this is
     /// sequential, not transactional: a later failure cannot restore data.
-    func pruneVolumes(_ request: Request, apiMinor: Int) throws -> Response {
+    func pruneVolumes(_ request: Request, apiMinor: Int) async throws -> Response {
         guard request.body.isEmpty, request.query.keys.allSatisfy({ $0 == "filters" }),
             (request.query["filters"]?.count ?? 0) <= 1
         else { throw invalid("volume prune accepts one filters query and no body") }
@@ -21,25 +21,38 @@ extension Gateway {
         let all = try pruneBool("all", filters["all"])
 
         let snapshot = store.snapshot()
-        let used = Set(snapshot.containers.values.flatMap { $0.mounts.map(\.name) })
-        let candidates = snapshot.volumes.values.sorted { $0["Name"].string < $1["Name"].string }
+        let used = Set(snapshot.containers.values.flatMap { $0.mounts.map(\.name) }).union(
+            snapshot.enginePodVolumeNamesInUse)
+        let owned = snapshot.enginePodVolumes.values.filter {
+            enginePodProject != nil && $0["Labels"]["com.docker.compose.project"].optionalString == enginePodProject
+        }
+        let candidates = (Array(snapshot.volumes.values) + owned).sorted { $0["Name"].string < $1["Name"].string }
         var deleted: [String] = []
         var reclaimed: Int64 = 0
         for volume in candidates {
             try Task.checkCancellation()
             guard !closing else { throw APIError(503, "gateway is closing") }
             let name = volume["Name"].string
-            guard !used.contains(name), all || volume["Labels"].object[anonymousVolumeLabel] != nil,
+            let enginePod = snapshot.enginePodVolumes[name] != nil
+            guard !used.contains(name),
+                all || volume["Labels"].object[anonymousVolumeLabel] != nil
+                    || (enginePod && volume["Anonymous"] == true),
                 pruneMatchesLabels(volume["Labels"], filters)
             else { continue }
-            let bytes = allocatedBytes(store.directory + "/volumes/" + name)
-            do { try store.removeVolume(name) } catch {
+            let bytes = allocatedBytes(enginePod ? volume["Mountpoint"].string : store.directory + "/volumes/" + name)
+            do {
+                if enginePod {
+                    try await removeEnginePodVolume(volume)
+                } else {
+                    try store.removeVolume(name)
+                    emitVolumeEvent("destroy", volume: volume)
+                }
+            } catch {
                 let failure = runtimeError(error)
                 throw APIError(
                     failure.status, "volume prune stopped after \(deleted.count) completed removals: \(failure.message)"
                 )
             }
-            emitVolumeEvent("destroy", volume: volume)
             deleted.append(name)
             reclaimed += bytes
         }

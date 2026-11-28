@@ -9,7 +9,7 @@
 #   bin/dockair                -> ../libexec/dockair/current/dockair
 #   libexec/dockair/receipt    the exact ownership record (what we may touch)
 #   libexec/dockair/current    -> <sha256>       (atomic switch = commit)
-#   libexec/dockair/<sha256>/  marker + dockair  (content-addressed)
+#   libexec/dockair/<sha256>/  marker + dockair, optionally dockair-pod/
 #
 # Symlinks are never followed; foreign content is refused before anything
 # mutates. The payload is staged in a unique (mktemp) directory and its
@@ -25,6 +25,12 @@ RECEIPT_NAME="receipt"
 RECEIPT_HEADER="dockair-install-receipt v2"
 MARKER_NAME="marker"
 MARKER_HEADER="dockair-version v1"
+POD_MARKER_HEADER="dockair-version v2"
+# Sorted in the C locale; SHA256SUMS covers exactly these flat package files.
+POD_FILES=(Package.resolved PodSupervisor engine_follower.py engine_images.py
+  host.py loop-manager packaged_assets.py pod_inventory.py project-dns
+  project_network.py replace_provider.py stream_exec.py verify.py)
+POD_BINARIES=(PodSupervisor loop-manager project-dns)
 LOCK_DIR_NAME="dockair.lock"
 LINK_NAME="dockair"
 LINK_TARGET="../libexec/dockair/current/dockair"
@@ -33,7 +39,7 @@ HEX_WIDTH=64
 
 usage() {
   cat <<'EOF'
-Usage: ./install.sh [--prefix PATH] [--binary PATH] [--check]
+Usage: ./install.sh [--prefix PATH] [--binary PATH] [--with-pod] [--check]
                     [--interactive | --terminal | --non-interactive]
                     [--uninstall] [--help]
 
@@ -46,6 +52,10 @@ Options:
                   Payload:  PATH/libexec/dockair/<sha256>/dockair
                   Receipt:  PATH/libexec/dockair/receipt
   --binary PATH   Install an already-built dockair binary; needs no Xcode.
+  --with-pod      Also install the optional, prebuilt dockair-pod directory
+                  alongside the binary. Run "make pod-bundle" to prepare it,
+                  or supply it next to --binary PATH. Stock Apple Container
+                  remains the default engine.
   --uninstall     Remove the link, current pointer, receipt and the version
                   directories the receipt records (default ~/.local), after
                   verifying this installer owns them. User data such as
@@ -105,12 +115,14 @@ cr=$(printf '\r')
 mode="install"
 prefix=""
 binary=""
+with_pod=0
 check_only=0
 setup_mode="auto"
 while [ $# -gt 0 ]; do
   case "$1" in
     --help|-h) usage; exit 0 ;;
     --uninstall) mode="uninstall" ;;
+    --with-pod) with_pod=1 ;;
     --check) check_only=1 ;;
     --interactive) setup_mode="interactive" ;;
     --terminal) setup_mode="terminal" ;;
@@ -138,6 +150,9 @@ done
 if [ "$mode" = "uninstall" ] && [ -n "$binary" ]; then
   usage_die "--binary cannot be combined with --uninstall"
 fi
+if [ "$mode" = "uninstall" ] && [ "$with_pod" = "1" ]; then
+  usage_die "--with-pod cannot be combined with --uninstall"
+fi
 if [ "$mode" = "uninstall" ] && [ "$check_only" = "1" ]; then
   usage_die "--check cannot be combined with --uninstall"
 fi
@@ -158,6 +173,35 @@ command -v shasum >/dev/null 2>&1 || die "'shasum' was not found on PATH but is 
 script_dir=${0%/*}
 if [ "$script_dir" = "$0" ]; then script_dir="."; fi
 script_dir=$(cd "$script_dir" && pwd -P) || die "cannot resolve the directory of install.sh"
+
+# Never take paths from a manifest. Compare the complete directory listing
+# and a freshly computed manifest byte-for-byte against the package format.
+pod_valid() (
+  local root=$1 name i=0 unsafe
+  local -a entries
+  export LC_ALL=C
+  set -o pipefail
+  [ ! -L "$root" ] && cd "$root" || return 1
+  shopt -s nullglob dotglob
+  entries=(*)
+  [ "${#entries[@]}" -eq "$((${#POD_FILES[@]} + 1))" ] || return 1
+  for name in "${entries[@]}"; do
+    [ ! -L "$name" ] && [ -f "$name" ] && [ -s "$name" ] || return 1
+    [ "$name" != SHA256SUMS ] || continue
+    [ "$name" = "${POD_FILES[$i]:-}" ] || return 1
+    i=$((i + 1))
+  done
+  [ "$i" -eq "${#POD_FILES[@]}" ] || return 1
+  # The runtime also rejects multiply linked or group/other-writable
+  # assets. Do not adopt such files as an installer-owned package.
+  unsafe=$(find . \( -perm -020 -o -perm -002 -o \( -type f -links +1 \) \) -print) || return 1
+  [ -z "$unsafe" ] || return 1
+  for name in "${POD_BINARIES[@]}"; do
+    [ -x "$name" ] || return 1
+  done
+  shasum -a 256 "${POD_FILES[@]}" | cmp -s - SHA256SUMS
+)
+
 if [ "$mode" = "install" ]; then
   [ -f "$script_dir/scripts/install-setup.sh" ] || die "missing scripts/install-setup.sh; keep it with install.sh"
   . "$script_dir/scripts/install-setup.sh"
@@ -169,6 +213,16 @@ if [ "$mode" = "install" ]; then
     [ -s "$binary" ] || die "--binary: file is empty: $binary"
   else
     [ -f "$script_dir/Makefile" ] || die "no Makefile next to install.sh ($script_dir). Run ./install.sh from the DockAir repository, or pass --binary PATH."
+  fi
+  if [ "$with_pod" = "1" ]; then
+    case "$binary" in
+      "") source_pod="$script_dir/bin/dockair-pod" ;;
+      */*) source_pod="${binary%/*}/dockair-pod" ;;
+      *) source_pod="./dockair-pod" ;;
+    esac
+    [ -d "$source_pod" ] || die "missing pod bundle '$source_pod'; run make pod-bundle or place the prebuilt dockair-pod directory alongside --binary PATH"
+    pod_valid "$source_pod" || die "invalid pod bundle at '$source_pod': expected the complete, checksum-verified dockair-pod package"
+    printf 'Pod bundle: Ready (%s)\n' "$source_pod"
   fi
   if [ "$check_only" = "1" ]; then
     setup_detect
@@ -218,14 +272,12 @@ hex64() {
   case "$1" in *[!0-9a-f]*) return 1 ;; esac
   return 0
 }
-# A version marker is exactly two lines ("dockair-version v1" and
-# "sha256=<64 hex>"), each newline-terminated and with nothing after them,
-# terminated or not; $2, when non-empty, must equal that sha256.
+# Both version marker formats have exactly two newline-terminated lines.
 marker_valid() {
-  local mf=$1 want=$2 ml1 ml2 mextra msha
+  local mf=$1 want=$2 header=$3 ml1 ml2 mextra msha
   [ ! -L "$mf" ] && [ -f "$mf" ] || return 1
   { IFS= read -r ml1 || return 1; IFS= read -r ml2 || return 1; if IFS= read -r mextra || [ -n "$mextra" ]; then return 1; fi; } < "$mf"
-  [ "$ml1" = "$MARKER_HEADER" ] || return 1
+  [ "$ml1" = "$header" ] || return 1
   case "$ml2" in sha256=*) ;; *) return 1 ;; esac
   msha=${ml2#sha256=}
   hex64 "$msha" || return 1
@@ -249,24 +301,48 @@ receipt_valid() {
   if [ -n "$receipt_prev" ]; then hex64 "$receipt_prev" || return 1; fi
   return 0
 }
-# True only for a version directory this installer wrote: a real directory
-# (never a symlink) named for the digest, with a matching marker, a payload
-# whose sha256 is that digest, and nothing else.
+# The marker format distinguishes binary-only and bundled versions. The
+# bundle ID binds the CLI hash to the manifest of every installed helper.
+pod_version_id() {
+  local binary_sha=$1 pod=$2 manifest_sum combined_sum
+  manifest_sum=$(shasum -a 256 < "$pod/SHA256SUMS") || return 1
+  combined_sum=$(printf '%s\nbinary=%s\npod=%s\n' "$POD_MARKER_HEADER" "$binary_sha" "${manifest_sum%% *}" | shasum -a 256) || return 1
+  printf '%s\n' "${combined_sum%% *}"
+}
+
 version_dir_ok() {
-  local vd=$1 vname=$2 entry sum_output
+  local vd=$1 vname=$2 entry sum_output computed_sha header=$MARKER_HEADER
   [ ! -L "$vd" ] && [ -d "$vd" ] || return 1
-  marker_valid "$vd/$MARKER_NAME" "$vname" || return 1
   [ ! -L "$vd/dockair" ] && [ -f "$vd/dockair" ] || return 1
-  sum_output=$(shasum -a 256 "$vd/dockair" 2>/dev/null) || return 1
-  [ "${sum_output%% *}" = "$vname" ] || return 1
+  sum_output=$(shasum -a 256 < "$vd/dockair") || return 1
+  computed_sha=${sum_output%% *}
+  if [ -e "$vd/dockair-pod" ] || [ -L "$vd/dockair-pod" ]; then
+    header=$POD_MARKER_HEADER
+    pod_valid "$vd/dockair-pod" || return 1
+    computed_sha=$(pod_version_id "$computed_sha" "$vd/dockair-pod") || return 1
+  fi
+  [ "$computed_sha" = "$vname" ] && marker_valid "$vd/$MARKER_NAME" "$vname" "$header" || return 1
   for entry in "$vd"/* "$vd"/.[!.]* "$vd"/..?*; do
     [ -e "$entry" ] || [ -L "$entry" ] || continue
     case "${entry##*/}" in
-      "$MARKER_NAME"|dockair) ;;
+      "$MARKER_NAME"|dockair|dockair-pod) ;;
       *) return 1 ;;
     esac
   done
   return 0
+}
+
+# Used only for a directory staged by this invocation or an exact version
+# already verified against the receipt. Unlink only literal package paths.
+remove_version_files() {
+  local dir=$1
+  [ ! -L "$dir" ] && [ -d "$dir" ] || return 1
+  if [ -e "$dir/dockair-pod" ] || [ -L "$dir/dockair-pod" ]; then
+    [ ! -L "$dir/dockair-pod" ] && [ -d "$dir/dockair-pod" ] || return 1
+    (cd "$dir/dockair-pod" && rm -f SHA256SUMS "${POD_FILES[@]}") || return 1
+    rmdir "$dir/dockair-pod" || return 1
+  fi
+  rm -f "$dir/dockair" "$dir/$MARKER_NAME"
 }
 
 # ---- Owned lock: serialize install/uninstall, cleaned up on every exit. ----
@@ -275,7 +351,7 @@ stage_dir=""
 receipt_dir=""
 switch_dir=""
 cleanup() {
-  [ -z "$stage_dir" ] || { rm -f "$stage_dir/dockair" "$stage_dir/$MARKER_NAME" 2>/dev/null; rmdir "$stage_dir" 2>/dev/null; true; }
+  [ -z "$stage_dir" ] || { remove_version_files "$stage_dir" 2>/dev/null; rmdir "$stage_dir" 2>/dev/null; true; }
   [ -z "$receipt_dir" ] || { rm -f "$receipt_dir/receipt" 2>/dev/null; rmdir "$receipt_dir" 2>/dev/null; true; }
   [ -z "$switch_dir" ] || { rm -f "$switch_dir/link" 2>/dev/null; rmdir "$switch_dir" 2>/dev/null; true; }
   [ "$lock_held" != "1" ] || { rm -f "$lock_dir/pid" 2>/dev/null; rmdir "$lock_dir" 2>/dev/null; true; }
@@ -371,7 +447,7 @@ delete_version_dir() {
     printf 'install.sh: warning: leaving %s in place (not a version directory this installer wrote)\n' "$victim" >&2
     return 0
   fi
-  rm -f "$victim/dockair" "$victim/$MARKER_NAME" || die "cannot remove files under '$victim'"
+  remove_version_files "$victim" || die "cannot remove files under '$victim'"
   rmdir "$victim" 2>/dev/null || printf 'install.sh: warning: leaving %s in place (not empty)\n' "$victim" >&2
   printf 'removed version: %s\n' "$victim"
 }
@@ -401,24 +477,35 @@ if [ "$mode" = "install" ]; then
     [ -f "$script_dir/bin/dockair" ] || die "build finished but '$script_dir/bin/dockair' was not produced"
     source_binary="$script_dir/bin/dockair"
   fi
-  sum_output=$(shasum -a 256 "$source_binary") || die "cannot hash '$source_binary'"
+  sum_output=$(shasum -a 256 < "$source_binary") || die "cannot hash '$source_binary'"
   sha=${sum_output%% *}
   hex64 "$sha" || die "unexpected shasum output while hashing '$source_binary'"
   mkdir -p "$bin_dir" "$libexec_root" || die "cannot create install directories under '$prefix'"
   # Stage the payload in a unique directory and verify the copy. The receipt
   # is only replaced after this succeeds.
   stage_dir=$(mktemp -d "$libexec_root/.staging.XXXXXX") || die "cannot stage under '$libexec_root'"
-  printf '%s\nsha256=%s\n' "$MARKER_HEADER" "$sha" > "$stage_dir/$MARKER_NAME" || die "cannot write the version marker"
   cp "$source_binary" "$stage_dir/dockair" || die "cannot stage '$source_binary'"
   chmod 755 "$stage_dir/dockair" || die "cannot make the staged binary executable"
-  stage_sum=$(shasum -a 256 "$stage_dir/dockair") || die "cannot verify the staged binary"
+  stage_sum=$(shasum -a 256 < "$stage_dir/dockair") || die "cannot verify the staged binary"
   if [ "${stage_sum%% *}" != "$sha" ]; then
     die "the staged copy of '$source_binary' does not hash to $sha; nothing was installed"
   fi
+  marker_header=$MARKER_HEADER
+  if [ "$with_pod" = "1" ]; then
+    staged_pod="$stage_dir/dockair-pod"
+    mkdir "$staged_pod" || die "cannot stage the pod bundle"
+    (cd "$source_pod" && cp SHA256SUMS "${POD_FILES[@]}" "$staged_pod/") || die "cannot stage the pod bundle"
+    (cd "$staged_pod" && chmod 644 SHA256SUMS "${POD_FILES[@]}" && chmod 755 "${POD_BINARIES[@]}") || die "cannot set pod bundle permissions"
+    pod_valid "$staged_pod" || die "the staged pod bundle failed checksum verification"
+    sha=$(pod_version_id "$sha" "$staged_pod") || die "cannot compute the bundled version ID"
+    hex64 "$sha" || die "unexpected pod bundle version ID"
+    marker_header=$POD_MARKER_HEADER
+  fi
+  printf '%s\nsha256=%s\n' "$marker_header" "$sha" > "$stage_dir/$MARKER_NAME" || die "cannot write the version marker"
   version_dir="$libexec_root/$sha"
   if [ -e "$version_dir" ] || [ -L "$version_dir" ]; then
     version_dir_ok "$version_dir" "$sha" || die "refusing: '$version_dir' exists but is not a version directory written by this installer. Inspect '$libexec_root' and remove it manually if it is yours."
-    rm -f "$stage_dir/dockair" "$stage_dir/$MARKER_NAME" || die "cannot clean staging"
+    remove_version_files "$stage_dir" || die "cannot clean staging"
     rmdir "$stage_dir" || die "cannot clean staging"
     stage_dir=""
   else
@@ -449,6 +536,7 @@ if [ "$mode" = "install" ]; then
   printf 'installed dockair\n'
   printf '  link:    %s\n' "$link_path"
   printf '  binary:  %s\n' "$version_dir/dockair"
+  [ "$with_pod" != "1" ] || printf '  pod:     %s/dockair-pod (opt-in)\n' "$version_dir"
   printf '  receipt: %s\n' "$receipt_path"
   printf '\nTo use dockair from any directory, add the link directory to your PATH.\n'
   printf 'If you decline the guided PATH step, add this exact line to your\n'

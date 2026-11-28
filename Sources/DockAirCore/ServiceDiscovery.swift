@@ -5,22 +5,23 @@ import Foundation
 /// Answers include only networks verified for the requesting container.
 struct ServiceDiscovery: Sendable {
     struct Network: Sendable, Equatable {
+        let internalOnly: Bool
         var addresses: [String: [String]] = [:]
         var clientNetworks: [String: [String]] = [:]
+        var clientLinks: [String: [String: [String]]] = [:]
     }
 
     let networks: [String: Network]
     let reservedNames: Set<String>
+    private let routedDefaultBridge: Bool
 
     init(snapshot: Snapshot, containers: [JSON], nativeNetworks: [JSON]) {
-        let liveNetworks = Dictionary(grouping: nativeNetworks, by: { $0["id"].string })
         let liveContainers = Dictionary(grouping: containers, by: { $0["id"].string })
-        let ownedNetworks = snapshot.networks.filter { id, network in
-            let live = liveNetworks[network["Name"].string] ?? []
-            return network["ID"].string == id && live.count == 1
-                && live[0]["configuration"]["labels"]["io.dockair.id"].string == id
-        }
+        let ownedNetworks = ownedDiscoveryNetworks(snapshot, nativeNetworks)
         let byName = Dictionary(grouping: ownedNetworks.values, by: { $0["Name"].string })
+        let defaultNetworks = nativeNetworks.filter { $0["id"].string == "default" }
+        let hasDefault = defaultNetworks.count == 1
+        routedDefaultBridge = hasDefault && !networkIsInternal(defaultNetworks[0], record: nil)
         var result: [String: Network] = [:]
         var reserved: Set<String> = []
         for record in snapshot.containers.values {
@@ -36,24 +37,21 @@ struct ServiceDiscovery: Sendable {
             var entries: [String: Set<String>] = [:]
             var clients: [String: [String]] = [:]
             var ambiguousClients: Set<String> = []
+            var peers: [String: (ContainerRecord, String)] = [:]
+            var subscribers: [(ContainerRecord, String)] = []
             for record in snapshot.containers.values {
                 let configured = Set(containerNetworkNames(record).map { snapshot.networks[$0]?["Name"].string ?? $0 })
-                guard configured.contains(name), configured.allSatisfy({ byName[$0]?.count == 1 }),
-                    let candidates = liveContainers[record.runtimeName], candidates.count == 1
+                guard configured.contains(name),
+                    configured.allSatisfy({ $0 == "default" ? hasDefault : byName[$0]?.count == 1 }),
+                    let address = discoveryAttachments(record, liveContainers[record.runtimeName], configured)?[name]
                 else { continue }
-                let native = candidates[0]
-                guard native["configuration"]["labels"]["io.dockair.id"].string == record.id,
-                    dockerContainerState(record, native) == "running"
-                else { continue }
-                let attachments = native["status"]["networks"].array
-                guard attachments.count == configured.count,
-                    Set(attachments.map { $0["network"].string }) == configured,
-                    attachments.allSatisfy({ discoveryIPv4($0["ipv4Address"].string) != nil }),
-                    let attachment = attachments.first(where: { $0["network"].string == name }),
-                    let address = discoveryIPv4(attachment["ipv4Address"].string)
-                else { continue }
-                let membership = configured.compactMap { byName[$0]?.first?["ID"].string }.sorted()
-                if let previous = clients[address], previous != membership { ambiguousClients.insert(address) }
+                let membership = configured.compactMap {
+                    $0 == "default" ? "dockair-default" : byName[$0]?.first?["ID"].string
+                }
+                .sorted()
+                if clients[address] != nil { ambiguousClients.insert(address) }
+                peers[record.name] = (record, address)
+                if record.serviceLinks != nil { subscribers.append((record, address)) }
                 clients[address] = membership
                 var names = Set([record.name, String(record.id.prefix(12))].compactMap(discoveryName))
                 for (reference, endpoint) in record.config["NetworkingConfig"]["EndpointsConfig"].object
@@ -62,9 +60,27 @@ struct ServiceDiscovery: Sendable {
                 }
                 for alias in names { entries[alias, default: []].insert(address) }
             }
+            var clientLinks: [String: [String: [String]]] = [:]
+            for (record, address) in subscribers where !ambiguousClients.contains(address) {
+                guard let owner = linkComposeIdentity(record.config) else { continue }
+                var answers: [String: Set<String>] = [:]
+                for link in record.serviceLinks ?? [] {
+                    guard let alias = discoveryName(link.alias), alias != serviceDNSReadyName else { continue }
+                    // Reserve the alias in this client's view even while the linked peer is stopped.
+                    if answers[alias] == nil { answers[alias] = [] }
+                    guard let (peer, ip) = peers[link.container], !ambiguousClients.contains(ip),
+                        let identity = linkComposeIdentity(peer.config), identity.project == owner.project,
+                        identity.service == link.service,
+                        peer.config["Labels"]["com.docker.compose.oneoff"].string.lowercased() != "true"
+                    else { continue }
+                    answers[alias, default: []].insert(ip)
+                }
+                clientLinks[address] = answers.mapValues { $0.sorted() }
+            }
             result[id] = Network(
+                internalOnly: network["Internal"].bool,
                 addresses: entries.mapValues { $0.sorted() },
-                clientNetworks: clients.filter { !ambiguousClients.contains($0.key) })
+                clientNetworks: clients.filter { !ambiguousClients.contains($0.key) }, clientLinks: clientLinks)
         }
         networks = result
         reservedNames = reserved
@@ -72,8 +88,11 @@ struct ServiceDiscovery: Sendable {
 
     func records(networkID: String, clientAddress: String? = nil) -> [String: [String]] {
         guard let network = networks[networkID] else { return [:] }
-        guard let clientAddress, let membership = network.clientNetworks[clientAddress], membership.count > 1 else {
+        guard let clientAddress, let membership = network.clientNetworks[clientAddress] else {
             return network.addresses
+        }
+        if membership.count == 1 {
+            return network.addresses.merging(network.clientLinks[clientAddress] ?? [:]) { _, linked in linked }
         }
         var combined: [String: Set<String>] = [:]
         for id in membership {
@@ -88,6 +107,50 @@ struct ServiceDiscovery: Sendable {
         guard let name = discoveryName(name) else { return [] }
         return records(networkID: networkID, clientAddress: clientAddress)[name] ?? []
     }
+
+    func forwardsExternalDNS(networkID: String, clientAddress: String? = nil) -> Bool {
+        guard let network = networks[networkID] else { return false }
+        if !network.internalOnly { return true }
+        guard let clientAddress, let membership = network.clientNetworks[clientAddress] else { return false }
+        return membership.contains {
+            $0 == "dockair-default" ? routedDefaultBridge : networks[$0]?.internalOnly == false
+        }
+    }
+}
+
+func ownedDiscoveryNetworks(_ snapshot: Snapshot, _ networks: [JSON]) -> [String: JSON] {
+    let live = Dictionary(grouping: networks, by: { $0["id"].string })
+    return snapshot.networks.reduce(into: [:]) { owned, entry in
+        let (id, record) = entry
+        guard record["ID"].string == id, let candidates = live[record["Name"].string], candidates.count == 1,
+            candidates[0]["configuration"]["labels"]["io.dockair.id"].string == id
+        else { return }
+        var effective = record
+        effective["Internal"] = .bool(networkIsInternal(candidates[0], record: record))
+        owned[id] = effective
+    }
+}
+
+/// Check the native workload identity, lifecycle and complete set of interfaces before publishing an address.
+func discoveryAttachments(_ record: ContainerRecord, _ candidates: [JSON]?, _ expected: Set<String>) -> [String:
+    String]?
+{
+    guard let candidates, candidates.count == 1 else { return nil }
+    let native = candidates[0]
+    guard native["configuration"]["labels"]["io.dockair.id"].string == record.id,
+        dockerContainerState(record, native) == "running"
+    else { return nil }
+    let interfaces = native["status"]["networks"].array
+    guard interfaces.count == expected.count else { return nil }
+    var addresses: [String: String] = [:]
+    for interface in interfaces {
+        let name = interface["network"].string
+        guard expected.contains(name), addresses[name] == nil,
+            let address = discoveryIPv4(interface["ipv4Address"].string)
+        else { return nil }
+        addresses[name] = address
+    }
+    return addresses
 }
 
 /// Accept Docker's underscore names, but reject whitespace and configuration syntax.

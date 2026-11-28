@@ -15,10 +15,16 @@ private let pingPath = "/moby.buildkit.v1.frontend.LLBBridge/Ping"
 @Test func buildKitSolveOrderHoldsStatusUntilItsSolveIsForwarded() async throws {
     let solves = BuildKitSolveOrder()
     await solves.forwarded("done")
-    let start = ContinuousClock.now
-    await solves.awaitSolve("done", grace: .seconds(5))
-    await solves.awaitSolve("unknown", grace: .milliseconds(50))
-    #expect(ContinuousClock.now - start < .seconds(2))
+    // A forwarded job bypasses its grace period. An unknown job consumes its
+    // own grace period, including when the parallel suite delays task resumption.
+    let forwardedGrace = Duration.seconds(5)
+    let forwardedDeadline = ContinuousClock.now.advanced(by: forwardedGrace)
+    await solves.awaitSolve("done", grace: forwardedGrace)
+    #expect(ContinuousClock.now < forwardedDeadline)
+    let unknownGrace = Duration.milliseconds(50)
+    let unknownDeadline = ContinuousClock.now.advanced(by: unknownGrace)
+    await solves.awaitSolve("unknown", grace: unknownGrace)
+    #expect(ContinuousClock.now >= unknownDeadline)
     await solves.solving("pending")
     let released = Mutex(false)
     let waiter = Task {

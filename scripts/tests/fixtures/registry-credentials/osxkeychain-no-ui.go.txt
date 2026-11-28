@@ -1,0 +1,65 @@
+// Added to the upstream osxkeychain command only while building the native acceptance fixture.
+package main
+
+/*
+#cgo LDFLAGS: -framework Security
+#include <Security/Security.h>
+static OSStatus findRecord(UInt16 port, int owned) {
+    const char *account = owned ? "fixture" : NULL;
+    return SecKeychainFindInternetPassword(NULL, 9, "127.0.0.1", 0, NULL,
+        owned ? 7 : 0, account, 0, NULL, port, owned ? kSecProtocolTypeHTTPS : kSecProtocolTypeAny,
+        kSecAuthenticationTypeAny, NULL, NULL, NULL);
+}
+*/
+import "C"
+
+import (
+	"fmt"
+	"os"
+	"strconv"
+)
+
+func init() {
+	// Disable dialogs for both metadata checks and upstream store/get/erase.
+	if C.SecKeychainSetUserInteractionAllowed(0) != 0 {
+		os.Exit(1)
+	}
+	if len(os.Args) == 3 && (os.Args[1] == "probe-port" || os.Args[1] == "probe-owned") {
+		port, err := strconv.ParseUint(os.Args[2], 10, 16)
+		if err != nil || port == 0 {
+			os.Exit(2)
+		}
+		owned := C.int(0)
+		if os.Args[1] == "probe-owned" {
+			owned = 1
+		}
+		status := C.findRecord(C.UInt16(port), owned)
+		switch status {
+		case C.errSecSuccess:
+			os.Exit(0)
+		case C.errSecItemNotFound:
+			os.Exit(44)
+		default:
+			fmt.Fprintf(os.Stderr, "Security.framework OSStatus %d\n", status)
+			os.Exit(3)
+		}
+	}
+	if len(os.Args) != 2 {
+		os.Exit(2)
+	}
+	switch os.Args[1] {
+	case "get", "store", "erase", "version":
+	default:
+		os.Exit(2)
+	}
+	if trace := os.Getenv("DOCKAIR_KEYCHAIN_FIXTURE_TRACE"); trace != "" {
+		file, err := os.OpenFile(trace, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0600)
+		if err != nil {
+			os.Exit(1)
+		}
+		_, err = file.WriteString(os.Args[1] + "\n")
+		if file.Close() != nil || err != nil {
+			os.Exit(1)
+		}
+	}
+}

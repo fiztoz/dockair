@@ -43,6 +43,103 @@ func imageRootfs(_ path: String) throws {
     try formatter.close()
 }
 
+@Test func podVolumePublishesImageContentsOnceAndPreservesExistingDisk() throws {
+    let directory = try temporaryDirectory()
+    defer { try? FileManager.default.removeItem(atPath: directory) }
+    let source = directory + "/source.ext4"
+    let volume = directory + "/data.ext4"
+    try imageRootfs(source)
+    try seedPodVolume(rootfs: source, destination: "/var/lib/db", output: volume, sizeMiB: 64)
+    let before = try FileManager.default.attributesOfItem(atPath: volume)[.systemFileNumber] as? NSNumber
+    #expect(before != nil)
+    #expect(throws: POSIXError.self) {
+        try seedPodVolume(rootfs: source, destination: "/absent", output: volume, sizeMiB: 64)
+    }
+    #expect(try FileManager.default.attributesOfItem(atPath: volume)[.systemFileNumber] as? NSNumber == before)
+    let entries = try #require(try ImageTree(rootfs: volume).entries(at: "/"))
+    #expect(entries.first?.uid == 999)
+    #expect(entries.contains { $0.path == "nested/data.bin" })
+    #expect(try FileManager.default.contentsOfDirectory(atPath: directory).sorted() == ["data.ext4", "source.ext4"])
+}
+
+@Test func enginePodExternalVolumeCopiesThePinnedImageAndRejectsSubstitutedBacking() throws {
+    let directory = try temporaryDirectory()
+    defer { try? FileManager.default.removeItem(atPath: directory) }
+    let store = try Store(directory: directory)
+    let image = directory + "/pin.ext4"
+    try imageRootfs(image)
+    let (volume, _) = try store.createVolume(name: "tools", options: ["type": "directory"])
+    let path = volume["Mountpoint"].string
+    let before = try #require(try store.enginePodExternalDirectory("tools"))
+    let mount: JSON = [
+        "source": "tools", "type": "volume", "destination": "/var/lib/db", "readOnly": true,
+        "externalDirectory": before,
+    ]
+    var member: JSON = ["mounts": .array([mount])]
+    let prepared = try store.prepareEnginePodMounts(member, pinnedRoot: image)
+    #expect(prepared["mounts"].array.first?["externalDirectory"] == (try store.enginePodExternalDirectory("tools")))
+    #expect(try Data(contentsOf: URL(fileURLWithPath: path + "/nested/data.bin")).count == 300_000)
+    #expect(try FileManager.default.destinationOfSymbolicLink(atPath: path + "/short") == "nested/data.bin")
+    // Existing data remains authoritative after a failed create or a repeated copy-up attempt.
+    try "preserve me".write(toFile: path + "/nested/data.bin", atomically: true, encoding: .utf8)
+    _ = try store.prepareEnginePodMounts(prepared, pinnedRoot: directory + "/missing")
+    #expect(try String(contentsOfFile: path + "/nested/data.bin", encoding: .utf8) == "preserve me")
+    try store.update { $0.enginePodContainers["fixture"] = ["member": prepared] }
+    let moved = directory + "/old-data"
+    try FileManager.default.moveItem(atPath: path, toPath: moved)
+    try FileManager.default.createDirectory(atPath: path, withIntermediateDirectories: false)
+    #expect(throws: APIError.self) { try store.enginePodExternalDirectory("tools") }
+    try FileManager.default.removeItem(atPath: path)
+    try FileManager.default.createSymbolicLink(atPath: path, withDestinationPath: moved)
+    #expect(throws: APIError.self) { try store.enginePodExternalDirectory("tools") }
+    _ = try store.createVolume(name: "host-bind", options: ["type": "none", "device": .string(moved), "o": "bind"])
+    #expect(throws: APIError.self) { try store.enginePodExternalDirectory("host-bind") }
+    _ = try store.createVolume(name: "disk", options: ["type": "ext4", "size": "64M"])
+    #expect(throws: APIError.self) { try store.enginePodExternalDirectory("disk") }
+    _ = try store.createVolume(name: "empty")
+    member["mounts"] = [
+        [
+            "source": "empty", "type": "volume", "destination": "/var/lib/db", "noCopy": true,
+            "externalDirectory": try #require(try store.enginePodExternalDirectory("empty")),
+        ]
+    ]
+    _ = try store.prepareEnginePodMounts(member, pinnedRoot: directory + "/missing")
+    #expect(try FileManager.default.contentsOfDirectory(atPath: directory + "/volumes/empty/_data").isEmpty)
+}
+
+@Test func enginePodExternalVolumeResolvesDurableMountAfterReopeningTheSameHome() throws {
+    let work = "/private/tmp/dockair-volume-reopen-" + UUID().uuidString
+    try privateDirectory(work)
+    defer { try? FileManager.default.removeItem(atPath: work) }
+    let home = work + "/state"
+    let before: JSON
+    let receipt: JSON
+    do {
+        let store = try Store(directory: home)
+        (receipt, _) = try store.createVolume(name: "tools")
+        before = try #require(try store.enginePodExternalDirectory("tools"))
+        try "data".write(toFile: receipt["Mountpoint"].string + "/value", atomically: true, encoding: .utf8)
+    }
+    let reopened = try Store(directory: home)
+    let currentPath = reopened.directory + "/volumes/tools/_data"
+    #expect(try reopened.enginePodExternalDirectory("tools") == before)
+    #expect(try String(contentsOfFile: currentPath + "/value", encoding: .utf8) == "data")
+    // Exercise both macOS spellings even on Foundation versions which pick a stable one.
+    let alternate =
+        currentPath.hasPrefix("/private/tmp/")
+        ? String(currentPath.dropFirst("/private".count)) : "/private" + currentPath
+    try reopened.update { $0.volumes["tools"]?["Mountpoint"] = .string(alternate) }
+    #expect(try reopened.enginePodExternalDirectory("tools") == before)
+    let foreign = work + "/foreign"
+    try privateDirectory(foreign)
+    try reopened.update { $0.volumes["tools"]?["Mountpoint"] = .string(foreign + "/volumes/tools/_data") }
+    #expect(throws: APIError.self) { try reopened.enginePodExternalDirectory("tools") }
+    let alias = work + "/linked-home"
+    try FileManager.default.createSymbolicLink(atPath: alias, withDestinationPath: home)
+    try reopened.update { $0.volumes["tools"]?["Mountpoint"] = .string(alias + "/volumes/tools/_data") }
+    #expect(throws: APIError.self) { try reopened.enginePodExternalDirectory("tools") }
+}
+
 @Test func copyUpReadsAnImageSubtreeWithOwnersLinksAndHardlinks() throws {
     let directory = try temporaryDirectory()
     defer { try? FileManager.default.removeItem(atPath: directory) }

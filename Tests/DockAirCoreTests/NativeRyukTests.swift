@@ -21,9 +21,6 @@ func nativeTestcontainersRyuk() async throws {
         }
         environment["DOCKER_HOST"] = "unix://" + server.socket
         environment["DOCKER_CONFIG"] = directory + "/docker-config"
-        environment["TESTCONTAINERS_HOST_OVERRIDE"] = "127.0.0.1"
-        environment["TESTCONTAINERS_RYUK_RECONNECTION_TIMEOUT"] = "2s"
-        environment["TESTCONTAINERS_RYUK_VERBOSE"] = "true"
         try privateDirectory(environment["DOCKER_CONFIG"]!)
         let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
             .deletingLastPathComponent().path
@@ -62,7 +59,8 @@ func nativeTestcontainersRyuk() async throws {
                 )
             }
             let proof = try JSON.decode(Data(line.utf8))
-            #expect(result.code == (mode == "normal" ? 0 : 137))
+            try #require(result.code == (mode == "normal" ? 0 : 137))
+            let exited = ContinuousClock.now
             let deadline = ContinuousClock.now.advanced(by: .seconds(45))
             while ContinuousClock.now < deadline {
                 let snapshot = store.snapshot()
@@ -72,13 +70,17 @@ func nativeTestcontainersRyuk() async throws {
                 try await Task.sleep(for: .milliseconds(100))
             }
             let snapshot = store.snapshot()
-            #expect(Set(snapshot.containers.keys) == [controlID])
-            #expect(Set(snapshot.volumes.keys) == [controlVolume["Name"].string])
-            #expect(Set(snapshot.networks.keys) == [controlNetworkID])
+            try #require(Set(snapshot.containers.keys) == [controlID])
+            try #require(Set(snapshot.volumes.keys) == [controlVolume["Name"].string])
+            try #require(Set(snapshot.networks.keys) == [controlNetworkID])
             let native = try await runtime.containers()
-            #expect(
+            try #require(
                 !native.contains { $0["configuration"]["labels"]["org.testcontainers.session-id"] == proof["session"] })
-            #expect(native.contains { $0["configuration"]["labels"]["io.dockair.id"].string == controlID })
+            try #require(native.contains { $0["configuration"]["labels"]["io.dockair.id"].string == controlID })
+            print(
+                "Node defaults, \(mode) exit: HTTP 200 at \(proof["host"].string):\(proof["port"].int), "
+                    + "Ryuk removed session containers, network and volume in \(exited.duration(to: .now)). "
+                    + "Unrelated controls survived.")
             await cleanup()
         } catch {
             await cleanup()

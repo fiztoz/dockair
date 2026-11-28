@@ -1,64 +1,74 @@
-# Opossum Multi-Service Compose Example
+# Nginx, Python, PostgreSQL and Redis with DockAir or Opossum
 
-This stack talks to **Apple Container directly through Opossum**. It is not a DockAir Compose demo. DockAir 0.5.0 still rejects the service DNS aliases this stack needs; use Opossum or Apple's CLI here, not `DOCKER_HOST` pointing at DockAir.
+Nginx publishes `127.0.0.1:8080` and forwards requests to `api:5000`. The Python service checks PostgreSQL and Redis on the private project network. The gateway waits for the API health check to pass before it starts.
 
-This example demonstrates how to orchestrate a production-style multi-service application (Nginx Reverse Proxy, Python Flask API, PostgreSQL Database, and Redis Cache) on **Apple Container** using **Opossum** (`suruseas/opossum`).
+From the repository root, run `cd examples/compose-opossum`. Use one engine at a time with port 8080 available.
 
----
+## DockAir
 
-## 🛠 Prerequisites
+Start Apple Container and the DockAir gateway, then start the four services.
 
-1. **Apple Silicon Mac** running **macOS 26 (Tahoe)** (or macOS 15 with single-host bridge mode).
-2. **Apple Container** installed and initialized:
-   ```bash
-   container system start
-   ```
-3. **Opossum** installed via Homebrew:
-   ```bash
-   brew install suruseas/opossum/opossum
-   ```
-4. **Register Opossum Local DNS**:
-   ```bash
-   sudo container system dns create opossum
-   ```
-
----
-
-## 🚀 Running the Stack
-
-```bash
-# 1. Navigate to this directory
-cd examples/compose-opossum
-
-# 2. Launch the multi-container stack in detached mode
-opossum up -d
-
-# 3. View running microVMs and their IP addresses
-opossum ps
-
-# 4. Stream application logs
-opossum logs -f
-
-# 5. Verify the reverse proxy and API response
-curl http://localhost:8080/health
-# Output: {"platform": "Apple Container / MicroVM", "status": "ok"}
+```sh
+container system start
+dockair start
+dockair compose -p opossum up -d --wait
 ```
 
----
+DockAir configures the project network and DNS. The Compose file gives each service an explicit container name.
 
-## 💡 Key Architectural Details
+## Opossum
 
-1. **DNS Service Discovery**:
-   * Services resolve each other by name via the registered DNS domain (e.g., `postgres.opossum`, `cache.opossum`, `api.opossum`).
-   * Nginx proxies requests to `http://api.opossum:5000` directly without hardcoding IPs.
+Opossum 1.1.0 reads the same Compose file and manages Apple containers directly. Install Opossum and register its DNS domain once on the Mac. Domain registration requires administrator access. [Opossum setup](https://github.com/suruseas/opossum/tree/v1.1.0#setup-once)
 
-2. **Avoiding Volume Concurrency Locks**:
-   * Standard Docker named volumes (`volumes: [ mydata: /path ]`) backed by block images cannot be attached with write permissions to multiple microVMs simultaneously.
-   * This stack uses **host directory bind mounts** (`./data/postgres:/var/lib/postgresql/data`), which map via `virtiofs` to macOS APFS, enabling concurrent, high-throughput I/O.
+```sh
+brew install suruseas/opossum/opossum
+container system start
+sudo container system dns create opossum
+```
 
-3. **Zero Idle Resource Drain**:
-   * When you are done working, run:
-     ```bash
-     opossum down
-     ```
-   * All 4 microVMs terminate completely, immediately releasing all memory and CPU back to macOS.
+On stock Apple Container 1.7.1, start DockAir with its default network anchor before creating the Opossum project. Check that `dockair status` reports `Default network anchor: running`, then let Opossum start the services.
+
+```sh
+dockair start
+dockair status
+opossum -p opossum up
+opossum -p opossum ps
+```
+
+Opossum generates its own container names and gives guests the project search domain. The application uses the service names `api`, `postgres` and `cache`.
+
+The four-service stack passed through both DockAir Compose and upstream Opossum 1.1.0. In the upstream test, the Mac routed `dockair.test` to Apple’s DNS server at `127.0.0.1:2053`, with DockAir’s default bridge anchor running. Nginx served the PostgreSQL and Redis health results through both its project-qualified hostname and its published loopback port. The test incremented and read the Redis counter, restored the native inventory and passed in 13.378 seconds. [Measured bridge and DNS behavior](../../docs/NETWORK_BRIDGE_COLLISION.md#opossum-on-a-fresh-project-network)
+
+### Verify upstream ingress on a configured Mac
+
+With the four image tags cached, the default anchor running and the DNS domain already configured, run this command as your usual macOS user from the repository root. The test uses the installed Opossum CLI, a fresh project and a private loopback port.
+
+```sh
+DOCKAIR_TEST_UPSTREAM_OPOSSUM=1 make test-native FILTER=nativeUpstreamOpossumIngress
+```
+
+The test checks that macOS resolves the gateway's project-qualified name to its own guest IP. It fetches `/health` through both that hostname and the published loopback port, then increments and reads `/visits` through Nginx. It removes its own containers, network and volumes and compares the native inventory with its starting state. To select an existing Apple DNS domain or a specific Opossum binary, set `DOCKAIR_TEST_OPOSSUM_DOMAIN` or `DOCKAIR_TEST_OPOSSUM_BIN`. The defaults are `opossum` and the `opossum` executable on your PATH.
+
+## Exercise the stack
+
+These requests all reach the API through Nginx. The health response includes the result of an authenticated PostgreSQL query and the Redis ping reply. The visit count starts at zero on a fresh Redis volume.
+
+```sh
+curl -fsS http://127.0.0.1:8080/health
+# {"status": "ok", "platform": "Apple Container / MicroVM", "postgres": 1, "redis": "PONG"}
+
+curl -fsS -X POST http://127.0.0.1:8080/visits
+# {"visits": 1}
+curl -fsS http://127.0.0.1:8080/visits
+# {"visits": 1}
+```
+
+The API mounts two Python files read-only and uses the standard library. After the four image tags are cached, startup needs no package downloads. If you copy the example out of this checkout, copy the shared database client beside `app.py` and change its bind source in the Compose file to `./stackdb.py`. [Database client](../compose-stack/bootstrap/stackdb.py)
+
+PostgreSQL uses a `pgdata` subdirectory on its own named volume. Redis writes each counter increment to its append-only file on a separate volume. Run the command for the engine that started the stack. Both keep the database volumes for the next startup.
+
+```sh
+dockair compose -p opossum down
+# or
+opossum -p opossum down
+```

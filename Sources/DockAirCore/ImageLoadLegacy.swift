@@ -184,10 +184,6 @@ struct LegacyLoadPlan: Sendable {
     let images: [LegacyLoadedImage]
     let loads: [NativeImageLoad]
 
-    /// Returns the native reference of each image; see `loadOneImagePerCall`.
-    func load(workspace: ArchiveWorkspace, runtime: any ContainerRuntime) async throws -> [String] {
-        try await loadOneImagePerCall(loads, workspace: workspace, runtime: runtime).map { $0[0] }
-    }
 }
 
 /// Converts an extracted classic archive into one OCI layout per distinct image

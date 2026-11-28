@@ -70,7 +70,7 @@ func publishedPorts(_ host: JSON) throws -> [String] {
 /// snapshots also cover workloads owned by other gateways and the Apple CLI.
 func reservedHostPorts(snapshot: Snapshot, native: [JSON]) -> Set<String> {
     var result = Set<String>()
-    for record in snapshot.containers.values {
+    for record in snapshot.containers.values where !record.hasOnlyInternalNetworks {
         for (key, values) in record.config["HostConfig"]["PortBindings"].object {
             guard let proto = key.split(separator: "/").last else { continue }
             for binding in values.array {

@@ -364,9 +364,9 @@ export function runDocker(args, { env = inheritedEnv(), cwd, timeoutMs = 240_000
  * Start `docker compose watch` as an owned child with bounded log capture. The
  * caller must await `terminateWatch` before any teardown command runs.
  */
-export function spawnWatch(args, { env = inheritedEnv(), cwd, logLimit = 16 * 1024 } = {}) {
+export function spawnWatch(args, { env = inheritedEnv(), cwd, logLimit = 16 * 1024, executable = "docker" } = {}) {
   if (!Array.isArray(args) || args.length === 0) throw new TypeError("watch arguments are required");
-  const child = spawn("docker", args, { cwd, env, stdio: ["ignore", "pipe", "pipe"] });
+  const child = spawn(executable, args, { cwd, env, stdio: ["ignore", "pipe", "pipe"] });
   const log = new BoundedLog(logLimit);
   for (const stream of [child.stdout, child.stderr]) {
     stream.setEncoding("utf8");
@@ -388,7 +388,7 @@ export function spawnWatch(args, { env = inheritedEnv(), cwd, logLimit = 16 * 10
  * by its own grace periods, never by the pipeline abort signal, so teardown
  * cannot be skipped.
  */
-export async function terminateWatch(child, { graceMs = 10_000, killGraceMs = 10_000 } = {}) {
+export async function terminateWatch(child, { graceMs = 10_000, killGraceMs = 10_000, signal = "SIGTERM" } = {}) {
   if (!child || typeof child.once !== "function") return { code: null, signal: null, escalated: false };
   // A child that never spawned has no pid, cannot be signalled and will not
   // emit another event, so it is already fully reaped.
@@ -416,7 +416,7 @@ export async function terminateWatch(child, { graceMs = 10_000, killGraceMs = 10
       clearTimeout(timer);
     }
   }
-  child.kill("SIGTERM");
+  child.kill(signal);
   const graceful = await closeOrGrace(graceMs);
   if (graceful) return { ...graceful, escalated: false };
   child.kill("SIGKILL");

@@ -1,0 +1,6 @@
+{
+  "name": "Python and PostgreSQL pod",
+  "dockerComposeFile": "../compose.yaml",
+  "service": "app",
+  "workspaceFolder": "/workspace"
+}

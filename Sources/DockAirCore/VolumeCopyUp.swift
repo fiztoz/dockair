@@ -242,6 +242,28 @@ func populateLinuxVolume(
     }
 }
 
+/// Create a pod-owned disk with Docker's initial image-directory contents. Publish only
+/// the finished disk, without replacing a volume left by an earlier or concurrent up.
+public func seedPodVolume(rootfs: String, destination: String, output: String, sizeMiB: UInt64) throws {
+    guard [rootfs, destination, output].allSatisfy({ $0.hasPrefix("/") && !$0.contains("\0") }),
+        output != "/", !destination.split(separator: "/").contains(".."),
+        let size = try linuxVolumeSize(["type": "ext4", "size": .string("\(sizeMiB)M")])
+    else { throw invalid("pod volume preparation requires absolute paths and a valid disk size") }
+    let parent = URL(fileURLWithPath: output).deletingLastPathComponent()
+    let work = parent.appendingPathComponent(".pod-volume-" + UUID().uuidString)
+    try FileManager.default.createDirectory(
+        at: work, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
+    defer { try? FileManager.default.removeItem(at: work) }
+    let staged = work.appendingPathComponent("disk").path
+    let tree = try ImageTree(rootfs: rootfs)
+    if let entries = try tree.entries(at: destination) {
+        try populateLinuxVolume(staged, size: size, tree: tree, source: destination, entries: entries)
+    } else {
+        try formatLinuxVolume(staged, size: size)
+    }
+    guard link(staged, output) == 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
+}
+
 /// Copies `entries` into an empty shared host directory. VirtioFS shares cannot keep Linux
 /// owners or extended attributes, and setuid, setgid and sticky bits are dropped on the host.
 func populateHostVolume(_ root: String, tree: ImageTree, source: String, entries: [ImageTreeEntry]) throws {

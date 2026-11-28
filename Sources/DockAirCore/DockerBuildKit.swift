@@ -70,7 +70,7 @@ extension Gateway {
         }
         let lease = try buildKitCapacity.acquire(session: session ? sessionID : nil)
         let runner = buildRunner
-        try await buildKitStarter.ensure(runtime) {
+        try await buildKitStarter.ensure(runtime, protectDefaultBridge: anchorDefaultNetwork) {
             let result = try await runner.run(["builder", "start"], timeout: .seconds(600))
             guard result.code == 0 else {
                 let reason = String(decoding: result.stderr.suffix(2048), as: UTF8.self)
@@ -89,9 +89,11 @@ extension Gateway {
                     connection, runtime: runtime, exports: exports, images: images, request: request,
                     exportSpool: parent,
                     importImage: { data in
-                        let references = try await loadImageExport(data, parent: parent, runtime: runtime)
-                        for reference in references { await self.emit("image", "build", reference) }
-                        return try await runtime.image(references[0])["configuration"]["descriptor"]
+                        let images = try await loadImageExport(data, parent: parent, runtime: runtime)
+                        try await self.recordImageUpdates(images)
+                        for image in images { await self.emit("image", "build", image.reference) }
+                        if let descriptor = images[0].descriptor { return descriptor }
+                        return try await runtime.image(images[0].reference)["configuration"]["descriptor"]
                     })
             } else {
                 try await dockerBuildKitControl(
@@ -266,7 +268,9 @@ func forwardBuildKitRPC(
                     if let registered { try await images.prepare(registered, runtime: runtime) }
                 }
                 if !frontend, let exports {
-                    let (message, registered) = try await exports.rewrite(original)
+                    let (message, registered) = try await exports.rewrite(original) {
+                        try await buildKitWorkerDirectPush(target)
+                    }
                     original = message
                     exportSession = registered
                 }
@@ -335,7 +339,6 @@ func forwardBuildKitRPC(
             let upstream = try await target.open()
             let prefix = initial
             let unary = (path == solveMethod && exports != nil) || frontend
-            let adaptImageID = exportSession != nil
             let completedSession = exportSession
             let forwardedRef = solveRef
             let streamEnded = requestEnded
@@ -345,17 +348,11 @@ func forwardBuildKitRPC(
                         var messages = BuildKitMessages()
                         for try await frame in upstreamInput {
                             if case .headers = frame { responseStarted.withLock { $0 = true } }
-                            if path == "/moby.buildkit.v1.Control/ListWorkers" || adaptImageID,
+                            if let completedSession, let exports,
                                 let bytes = try buildKitPayload(frame)
                             {
                                 for message in try messages.append(bytes) {
-                                    let adapted: Data
-                                    if let completedSession, let exports {
-                                        let descriptor = try await exports.descriptor(completedSession)
-                                        adapted = try dockerBuildKitImageID(message, descriptor: descriptor)
-                                    } else {
-                                        adapted = try dockerBuildKitWorkers(message)
-                                    }
+                                    let adapted = try await exports.solveResponse(message, session: completedSession)
                                     try await output.write(
                                         buildKitData(BuildKitMessages.frame(adapted)))
                                 }
@@ -410,6 +407,43 @@ func forwardBuildKitRPC(
         // Wait for END_STREAM to drain under the peer's flow-control window;
         // executeThenClose otherwise sends CANCEL for buffered DATA frames.
         try await rpc.channel.closeFuture.get()
+    }
+}
+
+/// Buildx sends the same push=true option with both kinds of worker but calls
+/// Engine ImagePush after Solve only when *no* worker has the snapshotter label.
+/// Probe the actual upstream for push requests, including after builder restarts.
+func buildKitWorkerDirectPush(_ worker: BuildKitLink) async throws -> Bool {
+    let rpc = try await worker.open()
+    return try await rpc.executeThenClose { input, output in
+        try await output.write(
+            buildKitHeaders("/moby.buildkit.v1.Control/ListWorkers", metadata: [("grpc-timeout", "15S")]))
+        try await output.write(buildKitData(BuildKitMessages.frame(Data()), end: true))
+        var decoder = BuildKitMessages()
+        var capable: Bool?
+        var status: String?
+        for try await frame in input {
+            if case .headers(let header) = frame, let value = header.headers.first(name: "grpc-status") {
+                status = value
+            }
+            if let bytes = try buildKitPayload(frame) {
+                for message in try decoder.append(bytes) {
+                    guard capable == nil else { throw APIError(502, "invalid BuildKit worker response") }
+                    let workers = try BuildKitField.parse(message).filter { $0.number == 1 && $0.wire == 2 }
+                    capable = try workers.contains { worker in
+                        let labels = try BuildKitField.parse(worker.bytes).filter { $0.number == 2 && $0.wire == 2 }
+                        return try labels.contains { label in
+                            try BuildKitField.parse(label.bytes).last { $0.number == 1 }?.string
+                                == "org.mobyproject.buildkit.worker.snapshotter"
+                        }
+                    }
+                }
+            }
+            if buildKitEnd(frame) { break }
+        }
+        try decoder.finish()
+        guard status == "0", let capable else { throw APIError(502, "BuildKit worker capabilities unavailable") }
+        return capable
     }
 }
 

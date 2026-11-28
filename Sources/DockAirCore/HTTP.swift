@@ -144,6 +144,8 @@ private final class HTTPHandler: ChannelInboundHandler, RemovableChannelHandler,
     /// `docker load` bodies are written here instead of `body`: images can be gigabytes.
     var spool: (path: String, file: FileHandle)?
     var spooled = 0
+    var imageLoad = false
+    var bodyLimit = 1 << 20
     var task: Task<Void, Never>?
     var handling = false
     init(gateway: Gateway, connections: HTTPConnections) {
@@ -158,27 +160,33 @@ private final class HTTPHandler: ChannelInboundHandler, RemovableChannelHandler,
                 return
             }
             self.head = head
+            let path = head.uri.prefix { $0 != "?" }
+            imageLoad = head.method == .POST && path.hasSuffix("/images/load")
+            if imageLoad {
+                bodyLimit = maxImageArchiveBytes
+            } else if path.hasSuffix("/build") || (head.method == .PUT && path.hasSuffix("/archive")) {
+                bodyLimit = maxBuildBytes
+            } else if head.method == .POST, path.hasSuffix("/images/create"),
+                let request = try? Request(method: "POST", uri: head.uri),
+                request.value("fromImage").isEmpty, !request.value("fromSrc").isEmpty
+            {
+                bodyLimit = maxBuildBytes
+            }
+            if let length = head.headers.first(name: "Content-Length").flatMap(UInt64.init), length > UInt64(bodyLimit)
+            {
+                fail(context, APIError(413, "request body exceeds \(bodyLimit) bytes"))
+                return
+            }
             if head.headers["expect"].contains(where: { $0.lowercased() == "100-continue" }) {
                 context.writeAndFlush(wrapOutboundOut(.head(.init(version: .http1_1, status: .continue))), promise: nil)
             }
         case .body(var buffer):
-            let isBuild = head?.uri.split(separator: "?").first?.hasSuffix("/build") == true
-            let isArchive =
-                head?.method == .PUT
-                && (head?.uri.split(separator: "?", maxSplits: 1).first?.hasSuffix("/archive") == true)
-            let isImageLoad =
-                head?.method == .POST
-                && (head?.uri.split(separator: "?", maxSplits: 1).first?.hasSuffix("/images/load") == true)
-            // Only `fromSrc` imports carry a body; a pull has none.
-            let isImageImport =
-                head?.method == .POST
-                && (head?.uri.split(separator: "?", maxSplits: 1).first?.hasSuffix("/images/create") == true)
-                && (head?.uri.contains("fromSrc=") == true)
-            if isImageLoad {
-                guard spooled <= maxImageArchiveBytes - buffer.readableBytes else {
-                    fail(context, APIError(413, "request body exceeds \(maxImageArchiveBytes) bytes"))
-                    return
-                }
+            guard !handling else { return }
+            guard (imageLoad ? spooled : body.count) <= bodyLimit - buffer.readableBytes else {
+                fail(context, APIError(413, "request body exceeds \(bodyLimit) bytes"))
+                return
+            }
+            if imageLoad {
                 do {
                     if spool == nil {
                         let path = gateway.store.directory + "/upload-" + newID()
@@ -195,11 +203,6 @@ private final class HTTPHandler: ChannelInboundHandler, RemovableChannelHandler,
                 } catch {
                     fail(context, runtimeError(error))
                 }
-                return
-            }
-            let limit = isBuild || isArchive || isImageImport ? maxBuildBytes : 1 << 20
-            guard body.count <= limit - buffer.readableBytes else {
-                fail(context, APIError(413, "request body exceeds \(limit) bytes"))
                 return
             }
             if let bytes = buffer.readBytes(length: buffer.readableBytes) { body.append(contentsOf: bytes) }
@@ -340,24 +343,35 @@ public final class GatewayServer: Sendable {
     private let group: MultiThreadedEventLoopGroup
     private let channel: any Channel
     private let gateway: Gateway
+    private let hostDNS: HostDNSServer?
     private let connections: HTTPConnections
     public let socket: String
     private let stopTask = Mutex<Task<Void, Never>?>(nil)
     private init(
         group: MultiThreadedEventLoopGroup, channel: any Channel, socket: String, gateway: Gateway,
-        connections: HTTPConnections
+        connections: HTTPConnections, hostDNS: HostDNSServer?
     ) {
         self.group = group
         self.channel = channel
         self.socket = socket
         self.gateway = gateway
         self.connections = connections
+        self.hostDNS = hostDNS
     }
-    public static func start(gateway: Gateway, socket: String) async throws -> GatewayServer {
+    public static func start(gateway: Gateway, socket: String, hostDNSDomain: String? = nil, hostDNSPort: Int = 10553)
+        async throws -> GatewayServer
+    {
         try prepareSocket(socket)
         let group = MultiThreadedEventLoopGroup(numberOfThreads: 2)
         let connections = HTTPConnections()
+        var hostDNS: HostDNSServer?
         do {
+            if let hostDNSDomain {
+                hostDNS = try await HostDNSServer.start(zone: hostDNSDomain, port: hostDNSPort) { service, project in
+                    try await gateway.hostDNSAddresses(service: service, project: project)
+                }
+            }
+            await gateway.servingHostDNS(hostDNS)
             await gateway.startReconciliation()
             let channel = try await ServerBootstrap(group: group)
                 .serverChannelOption(ChannelOptions.backlog, value: 128)
@@ -385,8 +399,10 @@ public final class GatewayServer: Sendable {
             }
             await gateway.serving(socket: socket)
             return GatewayServer(
-                group: group, channel: channel, socket: socket, gateway: gateway, connections: connections)
+                group: group, channel: channel, socket: socket, gateway: gateway, connections: connections,
+                hostDNS: hostDNS)
         } catch {
+            await hostDNS?.stop()
             connections.beginShutdown()
             await gateway.closeStreams()
             await connections.waitUntilDrained()
@@ -401,6 +417,7 @@ public final class GatewayServer: Sendable {
             let task = Task {
                 connections.beginShutdown()
                 try? await channel.close()
+                await hostDNS?.stop()
                 await gateway.closeStreams()
                 await connections.waitUntilDrained()
                 try? await group.shutdownGracefully()
@@ -485,27 +502,39 @@ private final class ClientHandler: ChannelInboundHandler, @unchecked Sendable {
         }
     }
 }
-public func requestDaemon(socket: String, method: String = "GET", path: String = "/dockair/status") async throws
-    -> HTTPResult
-{
+public func requestDaemon(
+    socket: String, method: String = "GET", path: String = "/dockair/status", json: JSON? = nil,
+    timeoutSeconds: Int64 = 15, deadline: NIODeadline = .distantFuture
+) async throws -> HTTPResult {
+    let content = try json?.data()
     let group = MultiThreadedEventLoopGroup(numberOfThreads: 1)
     let loop = group.next()
     let promise = loop.makePromise(of: HTTPResult.self)
     do {
-        let channel = try await ClientBootstrap(group: group).connectTimeout(.seconds(3))
+        let connectTimeout = min(TimeAmount.seconds(3), deadline - .now())
+        let channel = try await ClientBootstrap(group: group).connectTimeout(connectTimeout)
             .channelInitializer { channel in
                 channel.pipeline.addHTTPClientHandlers().flatMap {
                     channel.pipeline.addHandler(ClientHandler(promise: promise))
                 }
             }.connect(unixDomainSocketPath: socket).get()
-        let deadline = loop.scheduleTask(in: .seconds(15)) { channel.close(promise: nil) }
+        let closeTask = loop.scheduleTask(deadline: min(deadline, .now() + .seconds(timeoutSeconds))) {
+            channel.close(promise: nil)
+        }
+        var headers: HTTPHeaders = [
+            "Host": "localhost", "Connection": "close", "Content-Length": String(content?.count ?? 0),
+        ]
+        if content != nil { headers.add(name: "Content-Type", value: "application/json") }
         let head = HTTPRequestHead(
             version: .http1_1, method: .RAW(value: method), uri: path,
-            headers: ["Host": "localhost", "Connection": "close", "Content-Length": "0"])
+            headers: headers)
         channel.write(HTTPClientRequestPart.head(head), promise: nil)
+        if let content {
+            channel.write(HTTPClientRequestPart.body(.byteBuffer(ByteBuffer(bytes: content))), promise: nil)
+        }
         try await channel.writeAndFlush(HTTPClientRequestPart.end(nil)).get()
         let result = try await promise.futureResult.get()
-        deadline.cancel()
+        closeTask.cancel()
         try? await channel.close()
         try await group.shutdownGracefully()
         return result

@@ -1,8 +1,10 @@
+import ContainerizationExtras
 import Darwin
 import Foundation
+import NIOCore
 import SystemPackage
 
-func validateCreate(_ q: JSON) throws {
+func validateCreate(_ q: JSON, enginePod: Bool = false) throws {
     try checkFields(
         q,
         allowed: [
@@ -27,17 +29,26 @@ func validateCreate(_ q: JSON) throws {
             "NanoCpus",
             "ReadonlyRootfs", "AutoRemove", "Privileged", "CapAdd", "CapDrop", "Dns", "DnsSearch", "DnsOptions",
             "Tmpfs", "ShmSize", "Init", "RestartPolicy", "LogConfig", "ConsoleSize", "ExtraHosts", "Ulimits",
-            "SecurityOpt",
+            "SecurityOpt", "GroupAdd", "Links",
         ])
     try validateTypes(
         h, strings: ["NetworkMode"], bools: ["ReadonlyRootfs", "AutoRemove", "Privileged", "Init", "PublishAllPorts"],
         ints: ["Memory", "MemorySwappiness", "NanoCpus", "ShmSize"], arrays: ["Mounts", "ConsoleSize"],
         maps: ["PortBindings", "RestartPolicy", "LogConfig"],
-        stringArrays: ["Binds", "CapAdd", "CapDrop", "Dns", "DnsSearch", "DnsOptions", "ExtraHosts", "SecurityOpt"],
+        stringArrays: [
+            "Binds", "CapAdd", "CapDrop", "Dns", "DnsSearch", "DnsOptions", "ExtraHosts", "SecurityOpt", "GroupAdd",
+            "Links",
+        ],
         stringMaps: ["Tmpfs"])
     try validateExtraHosts(h["ExtraHosts"].strings, networkMode: h["NetworkMode"].string)
-    _ = try nativeUlimits(h)
-    _ = try noNewPrivileges(h)
+    let ulimits = try nativeUlimits(h)
+    if enginePod {
+        guard ulimits.isEmpty else { throw unsupported("ulimits in an Engine-managed pod") }
+        try validateEnginePodSecurity(h)
+    } else {
+        _ = try noNewPrivileges(h)
+    }
+    _ = try supplementalGroupIDs(h)
     try validateLogConfig(h["LogConfig"])
     for console in [q["ConsoleSize"], h["ConsoleSize"]] where console != .null {
         // Docker includes its host terminal dimensions even for non-TTY detached runs.
@@ -60,13 +71,7 @@ func validateCreate(_ q: JSON) throws {
     if q["Labels"].object.keys.contains(where: { $0.hasPrefix("io.dockair.") }) {
         throw invalid("labels prefixed io.dockair. are reserved")
     }
-    for ip in h["Dns"].strings {
-        var v4 = in_addr()
-        var v6 = in6_addr()
-        guard inet_pton(AF_INET, ip, &v4) == 1 || inet_pton(AF_INET6, ip, &v6) == 1 else {
-            throw invalid("invalid DNS address")
-        }
-    }
+    for ip in h["Dns"].strings { _ = try dnsAddress(ip) }
     for destination in h["Tmpfs"].object.keys {
         guard destination.hasPrefix("/"), !destination.contains(where: { ":,\0".contains($0) }) else {
             throw invalid("invalid tmpfs destination")
@@ -82,24 +87,57 @@ func validateCreate(_ q: JSON) throws {
         try validateTypes(
             mount, strings: ["Type", "Source", "Target", "Consistency"], bools: ["ReadOnly"],
             maps: ["BindOptions", "VolumeOptions", "TmpfsOptions"])
-        // Dev Containers requests cached workspace binds. This advisory hint keeps
-        // Apple's ordinary VirtioFS behavior; it does not select a new cache policy.
-        if !mount["Consistency"].isEmpty
-            && !(mount["Type"].string == "bind" && mount["Consistency"].string == "cached")
-        {
-            throw unsupported("mount consistency \(mount["Consistency"].string) for \(mount["Type"].string)")
+        let consistency = mount["Consistency"].string
+        if !consistency.isEmpty {
+            guard let mode = BindConsistency(rawValue: consistency) else {
+                throw unsupported("mount consistency \(consistency) for \(mount["Type"].string)")
+            }
+            try mode.validate(type: mount["Type"].string)
         }
     }
     let networking = q["NetworkingConfig"]
     try checkFields(networking, allowed: ["EndpointsConfig"])
     try validateTypes(networking, maps: ["EndpointsConfig"])
+    try validateContainerEndpoints(networking["EndpointsConfig"])
+    try validateLinkConfiguration(q, enginePod: enginePod)
+}
+
+func dnsAddress(_ ip: String) throws -> String {
+    // An IPv6 zone names a host interface and cannot be carried into the guest.
+    guard !ip.contains("%"), !ip.contains("\0"),
+        let address = try? SocketAddress(ipAddress: ip, port: 0).ipAddress
+    else {
+        throw invalid("invalid DNS address")
+    }
+    return address
+}
+
+func supplementalGroupIDs(_ host: JSON) throws -> [UInt32] {
+    var seen = Set<UInt32>()
+    var groups: [UInt32] = []
+    for group in host["GroupAdd"].strings {
+        if let gid = Int32(group), gid >= 0 {
+            if seen.insert(UInt32(gid)).inserted { groups.append(UInt32(gid)) }
+        } else if group.allSatisfy({ $0.isNumber || $0 == "-" || $0 == "+" }) {
+            throw invalid("supplemental group IDs must be in 0...2147483647")
+        } else {
+            throw unsupported("named supplemental groups (use the numeric Linux GID in --group-add)")
+        }
+    }
+    return groups
+}
+
+func validateContainerEndpoints(_ endpoints: JSON) throws {
     // The supported Apple VM configuration accepts four network devices; five fails bootstrap.
-    if networking["EndpointsConfig"].object.count > 4 {
+    if endpoints.object.count > 4 {
         throw invalid("at most four container networks are supported")
     }
-    for endpoint in networking["EndpointsConfig"].object.values {
-        try checkFields(endpoint, allowed: ["Aliases", "NetworkID", "IPAMConfig"])
-        try validateTypes(endpoint, strings: ["NetworkID"], maps: ["IPAMConfig"], stringArrays: ["Aliases"])
+    for endpoint in endpoints.object.values {
+        try checkFields(endpoint, allowed: ["Aliases", "Links", "NetworkID", "IPAMConfig", "GwPriority", "MacAddress"])
+        try validateTypes(
+            endpoint, strings: ["NetworkID", "MacAddress"], ints: ["GwPriority"], maps: ["IPAMConfig"],
+            stringArrays: ["Aliases", "Links"])
+        _ = try endpointMAC(endpoint)
         guard endpoint["Aliases"].array.count <= 128 else { throw invalid("at most 128 network aliases are supported") }
         for alias in endpoint["Aliases"].strings {
             guard discoveryName(alias) != nil,
@@ -113,6 +151,38 @@ func validateCreate(_ q: JSON) throws {
     }
 }
 
+func endpointMAC(_ endpoint: JSON) throws -> MACAddress? {
+    let text = endpoint["MacAddress"].string
+    guard !text.isEmpty else { return nil }
+    guard let mac = try? MACAddress(text), mac.value != 0, mac.value & (1 << 40) == 0 else {
+        throw invalid("a container network requires a nonzero 48-bit unicast MAC address")
+    }
+    return mac
+}
+
+/// Moby keeps the create request in order, including bare names, then appends missing image defaults.
+func mergedImageEnvironment(_ configured: [String], image: [String]) -> [String] {
+    guard !configured.isEmpty else { return image }
+    var names = Set(configured.map { $0.prefix { $0 != "=" } })
+    return configured + image.filter { names.insert($0.prefix { $0 != "=" }).inserted }
+}
+
+/// Moby's ReplaceOrAppendEnvValues can unset its daemon defaults. For other keys it appends
+/// assignments and ignores bare names. runc then keeps the last assignment for each key.
+/// A key with only a bare name must still mask its image default when the runtime loads the image.
+func processEnvironmentOverrides(_ entries: [String], tty: Bool) -> [String: String?] {
+    let defaults: Set<String> = tty ? ["PATH", "HOSTNAME", "TERM"] : ["PATH", "HOSTNAME"]
+    var overrides: [String: String?] = [:]
+    for entry in entries {
+        if let equals = entry.firstIndex(of: "=") {
+            overrides[String(entry[..<equals])] = String(entry[entry.index(after: equals)...])
+        } else if overrides[entry] == nil || defaults.contains(entry) {
+            overrides.updateValue(nil, forKey: entry)
+        }
+    }
+    return overrides
+}
+
 func mergeImageConfig(_ config: inout JSON, image: JSON) {
     var exposed = image["ExposedPorts"].object
     exposed.merge(config["ExposedPorts"].object, uniquingKeysWith: { _, new in new })
@@ -120,19 +190,7 @@ func mergeImageConfig(_ config: inout JSON, image: JSON) {
     if config["WorkingDir"].isEmpty, !image["WorkingDir"].isEmpty { config["WorkingDir"] = image["WorkingDir"] }
     if config["User"].isEmpty, !image["User"].isEmpty { config["User"] = image["User"] }
     if !image["Env"].isEmpty {
-        var env: [String: String] = [:]
-        var unset: [String] = []
-        for entry in image["Env"].strings + config["Env"].strings {
-            let parts = entry.split(separator: "=", maxSplits: 1, omittingEmptySubsequences: false)
-            if parts.count == 2 {
-                env[String(parts[0])] = String(parts[1])
-            } else {
-                // Moby's `merge` keeps the bare name and skips the image's value for it.
-                env[entry] = nil
-                if !unset.contains(entry) { unset.append(entry) }
-            }
-        }
-        config["Env"] = .strings(env.sorted { $0.key < $1.key }.map { "\($0.key)=\($0.value)" } + unset)
+        config["Env"] = .strings(mergedImageEnvironment(config["Env"].strings, image: image["Env"].strings))
     }
     if !image["Labels"].isEmpty {
         var labels = image["Labels"].stringMap
@@ -182,7 +240,11 @@ func nativeNetwork(_ name: String) throws -> String {
 
 func resolveContainerNetwork(_ config: inout JSON, networks: [String: JSON]) throws -> String {
     func resolve(_ reference: String) throws -> String {
-        try nativeNetwork(networks[reference]?["Name"].string ?? reference)
+        // Older stores may already have a managed network named after the built-in Docker ID.
+        if reference == "dockair-default", !networks.values.contains(where: { $0["Name"].string == reference }) {
+            return "default"
+        }
+        return try nativeNetwork(networks[reference]?["Name"].string ?? reference)
     }
     let hostMode = config["HostConfig"]["NetworkMode"].string
     var network = try resolve(hostMode)
@@ -194,8 +256,8 @@ func resolveContainerNetwork(_ config: inout JSON, networks: [String: JSON]) thr
         let key = selected == "default" ? "bridge" : selected
         guard normalized[key] == nil else { throw invalid("duplicate container network: \(selected)") }
         let owned = networks.values.first { $0["Name"].string == selected }
-        if endpoints.count > 1 && owned == nil {
-            throw unsupported("multiple networks require DockAir-created networks")
+        if endpoints.count > 1 && owned == nil && selected != "default" {
+            throw unsupported("multiple networks require the built-in bridge or DockAir-created networks")
         }
         if !endpoint["NetworkID"].isEmpty {
             guard
@@ -223,14 +285,13 @@ func resolveContainerNetwork(_ config: inout JSON, networks: [String: JSON]) thr
     var host = config["HostConfig"]
     host["NetworkMode"] = .string(network == "default" ? "bridge" : network)
     config["HostConfig"] = host
-    if networks.values.contains(where: { $0["Name"].string == network }) {
-        if !host["Dns"].isEmpty { throw unsupported("custom DNS servers on a service DNS network") }
+    if networks.values.contains(where: { $0["Name"].string == network || normalized[$0["Name"].string] != nil }) {
+        try validateManagedDNS(config)
         for target in tmpfsTargets(config) {
             if ["/", "/etc", "/etc/resolv.conf"].contains(FilePath(target).lexicallyNormalized().string) {
                 throw unsupported("tmpfs mounts over the managed resolver file")
             }
         }
-        _ = try resolverContents("127.0.0.1", config: config)
     }
     return network
 }
@@ -268,6 +329,14 @@ func containerNetworkNames(_ record: ContainerRecord) -> Set<String> {
     return names
 }
 
+extension ContainerRecord {
+    var hasOnlyInternalNetworks: Bool {
+        guard let internalAttachments else { return false }
+        let names = containerNetworkNames(self).map { $0 == "default" ? "bridge" : $0 }
+        return Set(names).isSubset(of: internalAttachments)
+    }
+}
+
 /// Docker names and IDs for the persisted creation membership: `bridge` is
 /// `dockair-default`, unmanaged Apple networks use their names as IDs, and
 /// DockAir exposes no ID for `none`.
@@ -281,17 +350,35 @@ func containerNetworkIdentities(_ record: ContainerRecord, networks: [String: JS
     }
 }
 
-/// Keep the selected primary interface first; JSON object order is not significant.
+/// Apple installs the guest default route on its first NIC. With endpoint gateway priorities,
+/// equal IPv4 bridge candidates are ordered by Docker network name, independently of NetworkMode.
+/// Host-only attachments cannot provide egress. Records predating this selection keep their native order.
 func containerNetworkOrder(_ record: ContainerRecord, primary: String) -> [String] {
-    let additional = record.config["NetworkingConfig"]["EndpointsConfig"].object.keys.map {
-        ["bridge", "default"].contains($0) ? "default" : $0
+    let endpoints = record.config["NetworkingConfig"]["EndpointsConfig"].object
+    let primaryKey = primary == "default" ? "bridge" : primary
+    let names = Set(endpoints.keys.map { $0 == "default" ? "bridge" : $0 }).union([primaryKey])
+    let routed = names.subtracting(record.internalAttachments ?? [])
+    let candidates = routed.isEmpty ? names : routed
+    var first = candidates.contains(primaryKey) ? primaryKey : candidates.min() ?? primaryKey
+    if endpoints.values.contains(where: { $0["GwPriority"] != .null }) {
+        first =
+            candidates.min {
+                let a = endpoints[$0]?["GwPriority"].int ?? 0
+                let b = endpoints[$1]?["GwPriority"].int ?? 0
+                return a == b ? $0 < $1 : a > b
+            } ?? primaryKey
     }
-    return [primary] + Set(additional).subtracting([primary]).sorted()
+    return ([first] + names.subtracting([first]).sorted()).map { $0 == "bridge" ? "default" : $0 }
 }
 
 func primaryServiceDNSNetwork(_ record: ContainerRecord, networks: [String: JSON]) -> JSON? {
     let primary = record.config["HostConfig"]["NetworkMode"].string
-    return networks[primary] ?? networks.values.first { $0["Name"].string == primary }
+    if let managed = networks[primary] ?? networks.values.first(where: { $0["Name"].string == primary }) {
+        return managed
+    }
+    let names = containerNetworkNames(record)
+    return networks.values.filter { names.contains($0["Name"].string) || names.contains($0["ID"].string) }
+        .min { $0["Name"].string < $1["Name"].string }
 }
 
 func processFields(_ record: ContainerRecord, _ native: JSON?) -> (executable: JSON, arguments: JSON, environment: JSON)
@@ -306,6 +393,7 @@ func processFields(_ record: ContainerRecord, _ native: JSON?) -> (executable: J
     )
 }
 func dockerPorts(_ record: ContainerRecord) -> (JSON, JSON) {
+    if record.hasOnlyInternalNetworks { return ([], [:]) }
     var bindings: [String: JSON] = record.config["ExposedPorts"].object.mapValues { _ in .null }
     bindings.merge(record.config["HostConfig"]["PortBindings"].object, uniquingKeysWith: { _, new in new })
     bindings = bindings.mapValues { value in
@@ -357,6 +445,14 @@ func networkSettings(_ record: ContainerRecord, _ native: JSON?, networks: [Stri
             "MacAddress": "",
         ]
     }
+    let endpoints = record.config["NetworkingConfig"]["EndpointsConfig"].object
+    for (name, endpoint) in endpoints {
+        if !endpoint["Links"].isEmpty { connections[name]?["Links"] = endpoint["Links"] }
+        if endpoint["GwPriority"] != .null { connections[name]?["GwPriority"] = endpoint["GwPriority"] }
+        if !endpoint["MacAddress"].string.isEmpty { connections[name]?["MacAddress"] = endpoint["MacAddress"] }
+    }
+    let mode = record.config["HostConfig"]["NetworkMode"].string
+    let gatewayNetwork = containerNetworkOrder(record, primary: mode == "bridge" ? "default" : mode).first
     for attachment in native?["status"]["networks"].array ?? [] {
         var name = attachment["network"].string
         var id = name
@@ -369,7 +465,7 @@ func networkSettings(_ record: ContainerRecord, _ native: JSON?, networks: [Stri
         let parts = attachment["ipv4Address"].string.split(separator: "/")
         let attachmentAddress = parts.first.map(String.init) ?? ""
         let attachmentGateway = attachment["ipv4Gateway"].string
-        if address.isEmpty || name == record.config["HostConfig"]["NetworkMode"].string {
+        if address.isEmpty || attachment["network"].string == gatewayNetwork {
             address = attachmentAddress
             gateway = attachmentGateway
         }
@@ -415,7 +511,8 @@ func containerInspect(_ record: ContainerRecord, _ native: JSON?, networks: [Str
     let state = dockerContainerState(record, native)
     let process = processFields(record, native)
     var config = record.config
-    config["Env"] = process.environment
+    // Config.Env includes bare unset markers that the guest's effective environment cannot contain.
+    config["Env"] = .strings(mergedImageEnvironment(config["Env"].strings, image: process.environment.strings))
     // Moby merges the image's STOPSIGNAL into the container config at create; Apple stored it.
     if config["StopSignal"].string.isEmpty, let signal = native?["configuration"]["stopSignal"].optionalString,
         !signal.isEmpty
@@ -460,6 +557,9 @@ func containerInspect(_ record: ContainerRecord, _ native: JSON?, networks: [Str
             "FinishedAt": .string(observed ? record.finishedAt ?? "0001-01-01T00:00:00Z" : "0001-01-01T00:00:00Z"),
         ],
     ]
+    if let manifest = record.imageManifest, let native, manifest.matches(native, owner: record.id) {
+        result["ImageManifestDescriptor"] = manifest.descriptor
+    }
     if let health { result["State"]["Health"] = health }
     return result
 }
@@ -474,6 +574,12 @@ func imageVariant(_ image: JSON, platform: String = "") -> JSON? {
     return nil
 }
 let defaultImagePlatforms = "linux/arm64 or linux/amd64"
+let storedImagePlatforms = "linux/arm64, linux/amd64 or linux/386"
+// A cross-built artifact has inspectable metadata even when this Mac cannot start it.
+func storedImageVariant(_ image: JSON, platform: String = "") -> JSON? {
+    if let selected = imageVariant(image, platform: platform) { return selected }
+    return platform.isEmpty ? imageVariant(image, platform: "linux/386") : nil
+}
 func variantPlatform(_ variant: JSON) -> String {
     variant["platform"]["os"].string + "/" + variant["platform"]["architecture"].string
 }
@@ -489,7 +595,7 @@ func imageRepoReferences(_ name: String) -> (tags: JSON, digests: JSON) {
     return (tagged ? [.string(parts[0])] : [], [.string(repository + "@" + parts[1])])
 }
 func imageSummary(_ image: JSON) -> JSON {
-    let variant = imageVariant(image) ?? .null
+    let variant = storedImageVariant(image) ?? .null
     let references = imageRepoReferences(image["configuration"]["name"].string)
     // Keep summaries consistent with time filtering, including floor seconds before the epoch.
     // Preserve legacy unfiltered fallback behavior if creation metadata cannot be established.
@@ -505,17 +611,19 @@ func imageSummary(_ image: JSON) -> JSON {
     ]
 }
 func imageInspect(_ image: JSON, platform: String) throws -> JSON {
-    guard let variant = imageVariant(image, platform: platform) else {
-        throw missing("image platform", platform.isEmpty ? defaultImagePlatforms : platform)
+    guard let variant = storedImageVariant(image, platform: platform) else {
+        throw missing("image platform", platform.isEmpty ? storedImagePlatforms : platform)
     }
     let references = imageRepoReferences(image["configuration"]["name"].string)
+    let rootFS = variant["config"]["rootfs"]
     return [
         "Id": image["configuration"]["descriptor"]["digest"], "RepoTags": references.tags,
         "RepoDigests": references.digests,
         "Created": variant["config"]["created"], "Size": variant["size"], "VirtualSize": variant["size"],
         "Architecture": variant["platform"]["architecture"], "Os": variant["platform"]["os"],
         "Variant": variant["platform"]["variant"],
-        "Config": variant["config"]["config"], "RootFS": variant["config"]["rootfs"],
+        "Config": variant["config"]["config"],
+        "RootFS": rootFS == .null ? .null : ["Type": rootFS["type"], "Layers": rootFS["diff_ids"]],
         "GraphDriver": ["Name": "apple-container", "Data": [:]],
     ]
 }

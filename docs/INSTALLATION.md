@@ -8,6 +8,8 @@ Runtime requirements:
 
 - The signed **Apple Container 1.7.x** distribution, with its `container` command on `PATH`. DockAir 0.21.0 uses the 1.7.x API; other runtime versions are not interchangeable.
 - Docker CLI on `PATH` for Docker commands. Docker Desktop is not required.
+- The Docker Compose plugin for `dockair compose` and `docker compose`, and the Buildx plugin for
+  projects that build images through either Compose or `docker buildx`.
 - macOS 26 or later and Apple Silicon, running as your normal account, not root.
 
 Building from this checkout additionally needs Xcode with Swift 6.2+ and `make`. Installing a trusted prebuilt binary does **not** need Xcode, Swift, Node.js or npm. The source build may fetch missing Swift package dependencies. A missing Docker CLI is installed only after an explicit Yes to `brew install docker`; that action can download dependencies and update Homebrew. No Apple runtime or Xcode package is downloaded/installed automatically.
@@ -23,6 +25,16 @@ Building from this checkout additionally needs Xcode with Swift 6.2+ and `make`.
 ```
 
 The checks report **Ready / Missing / Incompatible / Stopped** for the toolchain, Apple Container and Docker CLI, after checking macOS/architecture. Source builds require actual Swift 6.2+ (not just an `xcrun` executable); the Swift compiler version is distinguished from `swift-driver`'s version. Prebuilt installs skip the toolchain check. Both the Apple CLI and the running API server must be compatible with 1.7.x. `--check` exits 0 when these prerequisites are ready and 1 otherwise; it does not check or create a running DockAir gateway. With `--binary PATH`, it also rejects a missing/empty payload.
+
+Setup reports Compose and Buildx separately by running their Docker CLI version commands. These
+optional checks leave the basic gateway readiness result intact. To use either plugin with Homebrew,
+install its formula (`brew install docker-compose` or `brew install docker-buildx`). If Docker still
+reports an unknown command, add Homebrew’s plugin directory to the existing `cliPluginsExtraDirs`
+array in your Docker configuration. By default this file is `~/.docker/config.json`. When
+`DOCKER_CONFIG` is set, it is `config.json` in that directory. Preserve existing entries.
+The directory is the output of `brew --prefix` followed by `/lib/docker/cli-plugins`, normally
+`/opt/homebrew/lib/docker/cli-plugins` on Apple Silicon. Verify with `docker compose version`
+and `docker buildx version`. [Homebrew Compose formula](https://formulae.brew.sh/formula/docker-compose) · [Homebrew Buildx formula](https://formulae.brew.sh/formula/docker-buildx)
 
 Before optional changes, setup displays the report, then asks separately to:
 
@@ -61,6 +73,30 @@ For another **user-writable** prefix:
 ```
 
 Use only a trusted binary. The installer's SHA-256 checks verify copy integrity and owned-file cleanup; they do not authenticate a downloaded release or replace macOS signing/notarization. No quarantine or Gatekeeper setting is changed.
+
+## Opt in to LinuxPod from an installed command
+
+Build and install the optional bundle from this checkout.
+
+```sh
+make pod-bundle
+./install.sh --with-pod --non-interactive
+```
+
+For a prebuilt installation, put the matching `dockair-pod` directory beside
+the executable and pass `--binary PATH --with-pod`. The installed helper needs
+Python 3 on `PATH`, the stock ARM64 kernel and matching vminit image, and
+local Linux/ARM64 service images. The bundle includes the signed supervisor
+and compiled guest helpers. Stock Apple Container is the default backend.
+To use the pod backend, select one project when starting its gateway.
+[Compose setup](COMPOSE.md#start-a-shared-network-namespace-with-docker-compose)
+
+For source development, set `DOCKAIR_POD_HOST` to the absolute path of a
+matching checkout's `runtime/pod/host.py`. The source host imports neighboring
+files and builds its supervisor from that package. Source builds require Swift
+6.2+ with a macOS 26+ SDK and SwiftPM manifest sandboxing. Building the project
+networking and live replacement helpers also requires Go 1.22+.
+[Pod prerequisites](../runtime/pod/README.md#prerequisites) · [Compose pod example](../examples/compose-pod/README.md)
 
 ## Start the runtime and gateway
 
@@ -111,6 +147,96 @@ docker version
 ```
 
 Context selection changes which daemon subsequent Docker commands use. Select your previous context to return to another Docker backend. Guided setup requires explicit approval before selecting a context, preserves an existing `dockair` context pointing elsewhere, respects the chosen Docker config directory, and never replaces `/var/run/docker.sock`. The prompt warns if the gateway is not ready: you may preconfigure the context, but Docker commands against it will fail until the gateway starts. `DOCKER_HOST`/`DOCKER_CONTEXT` in your terminal can override the saved selection; setup does not rewrite that environment.
+
+### Use macOS Keychain for one registry
+
+Docker selects the credential helper on the client. With
+`docker-credential-osxkeychain` available on `PATH`, add an entry for
+your registry under `credHelpers` in your Docker CLI `config.json`.
+Keep any existing entries. Include the port when the registry uses one.
+
+```json
+{
+  "credHelpers": {
+    "registry.example.com": "osxkeychain"
+  }
+}
+```
+
+Run `docker login registry.example.com` with DockAir selected. Docker uses
+the helper to save the credential in macOS Keychain and retrieve it for
+subsequent pulls. Use `docker logout registry.example.com` to remove it.
+
+On 2026-11-22 the Docker CLI and stock Apple Container 1.7.1 passed this
+sequence against a private loopback HTTPS registry. An incorrect password
+left the Keychain empty for that registry. A successful login created an
+Internet password, a separate `docker pull --platform=linux/arm64` matched
+the seeded OCI index, and logout erased the item. The helper then reported
+the credential missing, and an independent HTTPS request with the test CA
+received HTTP 401 for the private manifest.
+
+To repeat from this checkout, start Apple Container, build `bin/dockair`
+and use Go with the upstream `github.com/docker/docker-credential-helpers`
+v0.9.3 module and its dependencies cached.
+
+```sh
+python3 scripts/verify-registry-credentials.py --dockair ./bin/dockair --challenge keychain
+```
+
+The case builds Docker's upstream osxkeychain command with a test startup
+guard that disables Keychain dialogs, restricts helper actions and records
+their names. A metadata check confirms the bound loopback port has no
+existing item. Docker's temporary config selects the real helper only for
+that authority. The test uses the current unlocked Keychain and removes
+the synthetic credential. A live private Docker Hub run verified an existing
+Linux AMD64 image and pushed and pulled back a new Linux ARM64 fixture.
+The registry returned HTTP 401 for anonymous reads of both pinned images,
+and Docker logout cleared the isolated Keychain entries. Private GHCR and
+Amazon ECR repositories also passed an ARM64 push, a digest-pinned pull from
+an empty local fixture cache, and login and logout with macOS Keychain. The
+ECR check used an AWS-issued password in `ap-southeast-7`.
+[GHCR and ECR verification](VERIFICATION.md#private-ghcr-and-ecr-with-macos-keychain)
+
+A separate local Keychain run pulled both an index by digest
+and a standalone ARM64 manifest by digest and verified each against the
+local image store. [Live Docker Hub results](VERIFICATION.md#live-private-docker-hub-push-and-pulls) · [Local manifest pin results](VERIFICATION.md#private-manifest-pins-and-testcontainers-socket-selection)
+
+Local results from the original check are in
+`.build/temp/registry-keychain.OBiWgGlF/verified.log` and
+`.build/temp/registry-keychain.OBiWgGlF/keychain-postflight.log`.
+
+### Verify a pull from a private registry
+
+Use Node.js 26, a running DockAir gateway, and the `docker` and Apple
+`container` CLIs on your `PATH` alongside your pull-authorized credential
+helper. Set `PRIVATE_IMAGE` to a repository and its exact manifest or index
+digest, including the registry host. The default platform is `linux/arm64`.
+For a Linux AMD64 image, add `--platform linux/amd64` to the command below.
+Set `REGISTRY_HELPER` to the suffix of your configured helper, such
+as `osxkeychain` for Docker Hub or GHCR, or `ecr-login` for private ECR.
+If your Hub helper uses a device-login refresh token, start DockAir with its
+documented [ORAS token support](COMPATIBILITY.md#deliberate-limits).
+
+```sh
+node scripts/verify-private-pull.mjs --image "$PRIVATE_IMAGE" \
+  --helper "$REGISTRY_HELPER" --socket "$HOME/.dockair/docker.sock"
+```
+
+Run once per authorized provider. Supported names include
+`docker.io/OWNER/IMAGE@sha256:…`, `ghcr.io/OWNER/IMAGE@sha256:…` and
+`ACCOUNT.dkr.ecr.REGION.amazonaws.com/REPOSITORY@sha256:…`. The check
+first tries an anonymous manifest read, including the provider's anonymous
+Bearer exchange when challenged. It then pulls through the selected socket
+and verifies the repository digest and architecture. For an index pin it
+compares the requested digest with the imported root. Apple wraps a standalone
+manifest in a local index. For that case the verifier runs
+`container image inspect` on the exact pinned reference, matches its index identity with
+DockAir, and checks the selected Linux platform's manifest digest inside it. The Apple CLI
+must use the same local image store as the gateway. The verifier's temporary Docker
+configuration permits a helper lookup only for that image's registry.
+**The requested image remains in the Mac's shared Apple Container cache.**
+The command performs no registry writes, login, logout or image removal.
+A successful run prints a JSON receipt for that provider.
 
 ## Diagnose XPC `Connection invalid`
 

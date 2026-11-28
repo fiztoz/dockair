@@ -65,16 +65,43 @@ func nativeComposeDevelopment() async throws {
 @Test(
     .enabled(
         if: ProcessInfo.processInfo.environment["DOCKAIR_TEST_RUNTIME"] != nil
+            && ProcessInfo.processInfo.environment["DOCKAIR_TEST_COMPOSE_DEVELOPMENT"] == "1"
+            && ProcessInfo.processInfo.environment["DOCKAIR_TEST_BUILD"] == "1"))
+func nativeDockAirComposeDevelopment() async throws {
+    let runtime = try await NativeRuntime()
+    let baseline = try await capturePhase2Profile(runtime)
+    let builder = try #require(baseline.containers["buildkit"])
+    try #require(["stopped", "running"].contains(builder))
+    func restore() async throws {
+        if builder == "stopped", try await runtime.container("buildkit")["status"]["state"].string == "running" {
+            try await runtime.stop("buildkit", seconds: 10, signal: nil)
+        }
+        try #require(try await capturePhase2Profile(runtime) == baseline, "native inventory changed")
+    }
+    do {
+        try await nativeClientWorkflow(
+            kind: "compose-development", script: "verify.mjs", marker: "dockair-compose-development-ok",
+            managedCompose: true)
+    } catch {
+        do { try await restore() } catch { Issue.record("Compose development cleanup failed: \(error)") }
+        throw error
+    }
+    try await restore()
+}
+
+@Test(
+    .enabled(
+        if: ProcessInfo.processInfo.environment["DOCKAIR_TEST_RUNTIME"] != nil
             && ProcessInfo.processInfo.environment["DOCKAIR_TEST_DEVCONTAINERS"] == "1"
             && ProcessInfo.processInfo.environment["DOCKAIR_TEST_BUILD"] == "1"))
 func nativeDevContainersCompose() async throws {
     try await nativeClientWorkflow(
         kind: "devcontainers", script: "verify-compose.mjs", marker: "devcontainers-compose-ok",
-        configuration: "compose/.devcontainer")
+        configuration: "../compose-development/.devcontainer")
 }
 
 private func nativeClientWorkflow(
-    kind: String, script: String, marker: String, configuration: String = ".devcontainer"
+    kind: String, script: String, marker: String, configuration: String = ".devcontainer", managedCompose: Bool = false
 ) async throws {
     let directory = try temporaryDirectory()
     defer { try? FileManager.default.removeItem(atPath: directory) }
@@ -98,10 +125,18 @@ private func nativeClientWorkflow(
     }
     environment["DOCKER_HOST"] = "unix://" + server.socket
     environment["DOCKER_CONFIG"] = directory + "/docker-config"
+    if managedCompose {
+        environment["DOCKAIR_TEST_BINARY"] =
+            ProcessInfo.processInfo.environment["DOCKAIR_TEST_BINARY"] ?? root + "/bin/dockair"
+    }
     // The Dev Containers CLI stages Features under TMPDIR in a folder named by
     // the millisecond clock, so concurrent workflows must not share TMPDIR.
-    environment["TMPDIR"] = directory + "/tmp"
-    try privateDirectory(directory + "/tmp")
+    if script == "verify-compose.mjs" {
+        environment = environment.filter { !$0.key.hasPrefix("COMPOSE_") && !$0.key.hasPrefix("BUILDKIT_") }
+    } else {
+        environment["TMPDIR"] = directory + "/tmp"
+        try privateDirectory(directory + "/tmp")
+    }
     if kind == "compose-development"
         || kind == "devcontainers"
             && ["verify-build.mjs", "verify-registry.mjs", "verify-uid.mjs", "verify-compose.mjs"].contains(script)
@@ -152,7 +187,11 @@ private func nativeClientWorkflow(
                 if repository == buildRepository || repository.hasPrefix(buildRepository + "-")
                     || composeProject.map({ repository == $0 + "-app" || repository.hasPrefix($0 + "-app-") }) == true
                 {
-                    try? await runtime.deleteImage(reference)
+                    if script == "verify-compose.mjs" || managedCompose {
+                        try? await runtime.untagImage(image["buildReference"].string)
+                    } else {
+                        try? await runtime.deleteImage(reference)
+                    }
                 }
             }
         }
@@ -163,11 +202,13 @@ private func nativeClientWorkflow(
             try FileManager.default.copyItem(atPath: example + "/" + configuration, toPath: argument + "/.devcontainer")
         }
         let result = try await ProcessRunner(binary: try executablePath("node"), environment: environment).run(
-            [example + "/" + script, argument], timeout: .seconds(300))
+            [example + "/" + script, argument] + (managedCompose ? ["--dockair"] : []), timeout: .seconds(300))
         let output = String(decoding: result.stdout + result.stderr, as: UTF8.self)
         try #require(result.code == 0, "\(output)")
         try #require(output.contains(marker))
-        if kind == "compose-development" || ["verify-registry.mjs", "verify-uid.mjs"].contains(script) {
+        if kind == "compose-development"
+            || ["verify-registry.mjs", "verify-uid.mjs", "verify-compose.mjs"].contains(script)
+        {
             print(output)
         }
         let deadline = ContinuousClock.now.advanced(by: .seconds(30))
@@ -180,6 +221,14 @@ private func nativeClientWorkflow(
         #expect(snapshot.networks.isEmpty)
         await cleanup()
     } catch {
+        if script == "verify-compose.mjs" {
+            for record in store.snapshot().containers.values {
+                let native = try? await runtime.container(record.runtimeName)
+                print(
+                    "Compose teardown record \(record.name): \(record.id), native state \(native?["status"]["state"].string ?? "absent")"
+                )
+            }
+        }
         await cleanup()
         throw error
     }

@@ -8,6 +8,8 @@
 /examples/devcontainers/node_modules/
 /examples/devcontainers/.created-proof
 /examples/devcontainers/.started-proof
+/examples/compose-development/.compose-created-proof
+/examples/compose-development/.compose-started-proof
 *.log
 .DS_Store
 /.claude/
@@ -21,5 +23,8 @@
 /examples/testcontainers-java/target/
 /examples/testcontainers-python/.venv/
 /examples/testcontainers-python/__pycache__/
+/runtime/balloon/**/__pycache__/
+/runtime/pod/__pycache__/
 /examples/testcontainers-dotnet/bin/
 /examples/testcontainers-dotnet/obj/
+__pycache__/

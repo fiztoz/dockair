@@ -22,12 +22,17 @@ public actor Gateway {
     var restartBackoff: [String: TimeInterval] = [:]
     var healthTasks: [String: Task<Void, Never>] = [:]
     var healthStates: [String: HealthState] = [:]
+    var podHealthIDs = Set<String>()
     var dnsRetryAfter: [String: Date] = [:]
     var dnsErrors: [String: String] = [:]
     let anchorDefaultNetwork: Bool
+    let logCollector: String?
+    let podHostPath: String?
+    let enginePodProject: String?
     var anchorRetryAfter: Date?
     var anchorError: String?
     var anchorRetired = false
+    var anchorLease: DefaultAnchorLease?
     var subscribers: [String: EventSubscriber] = [:]
     var eventHistory = EventHistory()
     var consoles: [String: ConsoleSession] = [:]
@@ -35,25 +40,34 @@ public actor Gateway {
     var shutdown: (@Sendable () async -> Void)?
     /// The socket this gateway serves, which containers reach for `/var/run/docker.sock`.
     var engineSocket: String?
+    var hostDNSEndpoint: JSON = .null
     /// Container creates received, including those still waiting for the mutation gate.
     var pendingCreates = 0
 
     public init(
         store: Store, runtime: any ContainerRuntime, containerBinary: String = "container",
-        anchorDefaultNetwork: Bool = false
+        anchorDefaultNetwork: Bool = false, logCollector: String? = nil, podHostPath: String? = nil,
+        enginePodProject: String? = nil
     ) {
         self.store = store
         self.runtime = runtime
         self.buildRunner = ProcessRunner(binary: containerBinary)
         self.anchorDefaultNetwork = anchorDefaultNetwork
+        self.logCollector = logCollector
+        self.podHostPath = podHostPath
+        self.enginePodProject = enginePodProject
     }
     public func onShutdown(_ action: @escaping @Sendable () async -> Void) { shutdown = action }
     func serving(socket: String) { engineSocket = socket }
+    func servingHostDNS(_ server: HostDNSServer?) {
+        hostDNSEndpoint = server.map { ["domain": .string($0.zone), "port": .integer(Int64($0.port))] } ?? .null
+    }
     func closeStreams() async {
         closing = true
         await mutations.acquire()
         reconciliationTask?.cancel()
         reconciliationTask = nil
+        anchorLease = nil
         let observers = Array(monitors.values)
         for observer in observers { observer.cancel() }
         monitors.removeAll()
@@ -79,8 +93,15 @@ public actor Gateway {
         let guestRead =
             ["GET", "HEAD"].contains(request.method)
             && ["top", "changes", "archive"].contains(String(request.path.split(separator: "/").last ?? ""))
+        // A registry login only checks remote credentials. A slow registry should not
+        // hold the mutation gate while other clients are starting or stopping containers.
+        let registryLogin =
+            request.method == "POST" && request.path.hasSuffix("/auth")
+            && (request.path == "/auth"
+                || request.path.range(of: #"^/v[0-9]+\.[0-9]+/auth$"#, options: .regularExpression) != nil)
         let mutation =
-            request.method == "POST" || request.method == "DELETE" || request.method == "PUT" || guestRead
+            (request.method == "POST" && !registryLogin) || request.method == "DELETE" || request.method == "PUT"
+            || guestRead
         // Counted before the gate, so a listing also waits for creates queued behind another.
         let create = request.method == "POST" && request.path.hasSuffix("/containers/create")
         if create { pendingCreates += 1 }
@@ -106,6 +127,11 @@ public actor Gateway {
             apiMinor = version[1]
             path = "/" + path[match.upperBound...]
         }
+        if let expected = request.query["dockair-engine-pod"],
+            expected.count != 1 || enginePodProject == nil || expected.first != enginePodProject
+        {
+            throw conflict("the gateway no longer selects the requested Engine pod project")
+        }
         switch request.method + " " + path {
         case "GET /_ping", "HEAD /_ping":
             return Response(200, body: Data("OK".utf8), headers: ["Content-Type": "text/plain"])
@@ -129,20 +155,33 @@ public actor Gateway {
         case "GET /dockair/status":
             do {
                 let health = try await runtime.health()
-                return try Response(json: [
+                var status: JSON = [
                     "version": .string(dockAirVersion), "apiVersion": .string(dockerAPIVersion),
                     "language": "Swift", "integration": "XPC", "runtime": "ready", "health": health,
                     "dataDir": .string(store.directory),
+                    "enginePodProject": enginePodProject.map(JSON.string) ?? .null,
+                    "composeEnginePodLifecycle": true,
                     "serviceDNSErrors": .strings(dnsErrors),
+                    "hostDNS": hostDNSEndpoint,
+                    "composeExternalVolumeProtection": true,
+                    "composeInternalNetworking": true,
                     "defaultNetworkAnchor": .string(
-                        anchorDefaultNetwork ? anchorError ?? "running" : "disabled"),
-                ])
+                        anchorError ?? (anchorDefaultNetwork ? "running" : "disabled")),
+                ]
+                if request.flag("compose-pod-state"), let project = enginePodProject {
+                    status["composeEnginePodRunning"] = .bool(try await enginePodRunning(project))
+                }
+                return try Response(json: status)
             } catch {
                 return try Response(json: [
                     "version": .string(dockAirVersion), "runtime": "unavailable",
                     "detail": .string(String(describing: error)), "dataDir": .string(store.directory),
                 ])
             }
+        case "GET /dockair/host-dns":
+            let result = try await hostDNSAddresses(
+                service: request.value("service"), project: request.value("project"))
+            return try Response(json: .array(result.map(JSON.string)))
         case "POST /dockair/stop":
             guard let shutdown else { throw unsupported("daemon shutdown in this mode") }
             Task {
@@ -164,7 +203,7 @@ public actor Gateway {
         case "POST /commit": return try await commitContainer(request)
         case "GET /volumes": return try listVolumes(request)
         case "POST /volumes/create": return try createVolume(request)
-        case "POST /volumes/prune": return try pruneVolumes(request, apiMinor: apiMinor)
+        case "POST /volumes/prune": return try await pruneVolumes(request, apiMinor: apiMinor)
         case "GET /networks": return try await listNetworks(request)
         case "POST /networks/create": return try await createNetwork(request)
         case "POST /networks/prune": return try await pruneNetworks(request)
@@ -172,18 +211,18 @@ public actor Gateway {
         case "GET /system/df": return try await systemDiskUsage(request, apiMinor: apiMinor)
         case "POST /build/prune": return try await pruneBuildCache(request)
         case "POST /auth":
-            throw unsupported("Docker credential synchronization; authenticate with container registry login")
+            return try await dockerRegistryLogin(request)
         default: break
         }
         let parts = path.split(separator: "/").map(String.init)
-        if parts.count == 3, parts[0] == "networks", request.method == "POST",
-            ["connect", "disconnect"].contains(parts[2])
-        {
-            throw unsupported(
-                "network connect/disconnect in Apple Container 1.7.1; recreate the container with all required networks"
-            )
+        if parts.count == 3, parts[0] == "networks", request.method == "POST" {
+            if parts[2] == "connect" { return try await connectContainer(request, networkRef: parts[1]) }
+            if parts[2] == "disconnect" {
+                throw unsupported("network disconnect; recreate the container with the required networks")
+            }
         }
         if parts.count >= 2 && parts[0] == "containers" {
+            if let response = try await enginePodLifecycle(request, parts: parts) { return response }
             if parts.count == 2 && request.method == "DELETE" {
                 return try await deleteContainer(request, ref: parts[1])
             }
@@ -215,11 +254,26 @@ public actor Gateway {
             if request.method == "GET" && parts[2] == "json" { return try execInspect(parts[1]) }
             if request.method == "POST" && parts[2] == "resize" { return try await resizeExec(request, id: parts[1]) }
         }
+        if request.method == "GET", path.hasPrefix("/distribution/"), path.hasSuffix("/json") {
+            let name = String(path.dropFirst("/distribution/".count).dropLast("/json".count))
+            return try await inspectDistribution(request, name: name)
+        }
         if path.hasPrefix("/images/") { return try await imageRoute(request, tail: String(path.dropFirst(8))) }
         if parts.count == 2 && parts[0] == "volumes" {
+            if request.method == "DELETE" && store.snapshot().enginePodVolumes[parts[1]] != nil {
+                try store.checkComposeVolumeInstances(request, deleting: parts[1])
+            }
+            if let response = try await enginePodVolumeRoute(request, name: parts[1]) { return response }
             guard let volume = store.snapshot().volumes[parts[1]] else { throw missing("volume", parts[1]) }
-            if request.method == "GET" { return try Response(json: volume) }
+            if request.method == "GET" {
+                var result = volume
+                if request.query["dockair-external-instance"] == ["1"] {
+                    result["DockAirInstance"] = .string(try store.externalVolumeInstance(parts[1]))
+                }
+                return try Response(json: result)
+            }
             if request.method == "DELETE" {
+                try store.checkComposeVolumeInstances(request, deleting: parts[1])
                 try store.removeVolume(parts[1])
                 emitVolumeEvent("destroy", volume: volume)
                 return Response()
@@ -230,27 +284,42 @@ public actor Gateway {
     }
 
     func lookup(_ ref: String) async throws -> (ContainerRecord, JSON?) {
-        let record = try store.container(ref)
-        do { return (record, try await runtime.container(record.runtimeName)) } catch {
-            if runtimeError(error).status == 404 { return (record, nil) }
-            throw error
+        var record = try await stockContainer(ref)
+        while true {
+            do { return (record, try await runtime.container(record.runtimeName)) } catch {
+                guard runtimeError(error).status == 404 else { throw error }
+                // A concurrent pre-start connect can retire the original while inspect is awaiting Apple.
+                guard let current = store.snapshot().containers[record.id], current.runtimeName != record.runtimeName
+                else { return (record, nil) }
+                record = current
+            }
         }
     }
     private func info() async throws -> Response {
         let snapshot = store.snapshot()
+        let pods = try await podMembers()
+        let count = snapshot.containers.count + pods.count
         let native = Dictionary(
             (try await runtime.containers()).map { ($0["id"].string, $0) }, uniquingKeysWith: { _, new in new })
-        let running = snapshot.containers.values.filter {
-            ["running", "restarting"].contains(dockerContainerState($0, native[$0.runtimeName]))
-        }.count
+        let running =
+            snapshot.containers.values.filter {
+                ["running", "restarting"].contains(dockerContainerState($0, native[$0.runtimeName]))
+            }.count + pods.values.filter { ["running", "restarting"].contains($0.state) }.count
         let images = try imageIdentityGroups(await runtime.images())
         return try Response(json: [
             "ID": "dockair", "Name": "dockair", "ServerVersion": .string(dockerEngineVersion),
-            "Containers": .integer(Int64(snapshot.containers.count)), "ContainersRunning": .integer(Int64(running)),
-            "ContainersStopped": .integer(Int64(snapshot.containers.count - running)), "ContainersPaused": 0,
+            "Containers": .integer(Int64(count)), "ContainersRunning": .integer(Int64(running)),
+            "ContainersStopped": .integer(Int64(count - running)), "ContainersPaused": 0,
             "Images": .integer(Int64(images.count)),
             "Driver": "apple-container", "DockerRootDir": .string(store.directory), "LoggingDriver": "apple-container",
+            // Buildx uses this exact API feature marker before it will send a multi-platform
+            // --load. The actual native store and its Apple-managed snapshots are identified alongside it.
+            "DriverStatus": [
+                ["driver-type", "io.containerd.snapshotter.v1"],
+                ["Image store", "Apple Container (DockAir Buildx adapter)"],
+            ],
             "OperatingSystem": "DockAir on macOS", "OSType": "linux", "Architecture": "aarch64",
+            "SystemTime": .string(Date().ISO8601Format(.init(includingFractionalSeconds: true))),
             "NCPU": .integer(Int64(ProcessInfo.processInfo.processorCount)),
             "MemTotal": .integer(Int64(ProcessInfo.processInfo.physicalMemory)),
             "Plugins": ["Volume": ["local"], "Network": ["bridge", "null"], "Log": ["apple-container"]],
@@ -262,17 +331,16 @@ public actor Gateway {
 }
 
 func checkRegistryAuth(_ request: Request) throws {
-    guard let header = request.headers["x-registry-auth"], !header.isEmpty else { return }
-    var text = header.replacingOccurrences(of: "-", with: "+").replacingOccurrences(of: "_", with: "/")
-    text += String(repeating: "=", count: (4 - text.count % 4) % 4)
-    guard let data = Data(base64Encoded: text), let auth = try? JSON.decode(data), case .object = auth else {
-        throw invalid("invalid registry authentication header")
+    let unsupportedAuth = unsupported("per-request registry authentication for classic builds; use docker buildx build")
+    if try DockerRegistryCredentials.header(request) != nil {
+        throw unsupportedAuth
     }
-    for key in ["username", "password", "identitytoken", "registrytoken"] {
-        if auth.object.contains(where: { $0.key.lowercased() == key && !$0.value.isEmpty }) {
-            throw unsupported(
-                "forwarding Docker registry credentials; use container registry login and an empty Docker auth configuration"
-            )
+    if let header = request.headers["x-registry-config"], !header.isEmpty {
+        guard case .object(let registries) = try DockerRegistryCredentials.decodeHeader(header) else {
+            throw invalid("invalid registry configuration header")
+        }
+        for auth in registries.values where try DockerRegistryCredentials.parse(auth) != nil {
+            throw unsupportedAuth
         }
     }
 }

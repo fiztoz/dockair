@@ -15,21 +15,7 @@ func nativeBuildKitSessions() async throws {
     let store = try Store(directory: directory + "/state")
     let gateway = Gateway(store: store, runtime: runtime)
     let dockerServer = try await GatewayServer.start(gateway: gateway, socket: directory + "/docker.sock")
-    var environment = ProcessInfo.processInfo.environment.filter {
-        !$0.key.hasPrefix("DOCKER_") && !$0.key.hasPrefix("BUILDX_") && $0.key != "BUILDKIT_HOST"
-    }
-    environment["DOCKER_CONFIG"] = directory + "/docker-config"
-    environment["DOCKER_HOST"] = "unix://" + dockerServer.socket
-    environment["DOCKER_BUILDKIT"] = "1"
-    try privateDirectory(environment["DOCKER_CONFIG"]!)
-    // Homebrew installs Buildx through cliPluginsExtraDirs in the user's config.
-    // Keep credentials and builder selection isolated while retaining that binary.
-    if let buildx = try? executablePath("docker-buildx") {
-        let plugins = environment["DOCKER_CONFIG"]! + "/cli-plugins"
-        try privateDirectory(plugins)
-        try FileManager.default.createSymbolicLink(atPath: plugins + "/docker-buildx", withDestinationPath: buildx)
-    }
-    let docker = ProcessRunner(binary: try executablePath("docker"), environment: environment)
+    let docker = try isolatedBuildxClient(directory: directory, socket: dockerServer.socket)
     let builder = "dockair-session-" + newID().prefix(10)
     let imageTag = String(builder) + ":verification"
     let automaticBuilder = String(builder) + "-auto"
@@ -210,4 +196,98 @@ func nativeBuildKitSessions() async throws {
         await cleanup()
         throw error
     }
+}
+
+func isolatedBuildxClient(directory: String, socket: String) throws -> ProcessRunner {
+    var environment = ProcessInfo.processInfo.environment.filter {
+        !$0.key.hasPrefix("DOCKER_") && !$0.key.hasPrefix("BUILDX_") && !$0.key.hasPrefix("BUILDKIT_")
+    }
+    let config = directory + "/docker-config"
+    environment["DOCKER_CONFIG"] = config
+    environment["DOCKER_HOST"] = "unix://" + socket
+    environment["DOCKER_BUILDKIT"] = "1"
+    try privateDirectory(config)
+    // Homebrew installs Buildx through cliPluginsExtraDirs in the user's config.
+    // Keep credentials and builder selection isolated while retaining that binary.
+    if let buildx = try? executablePath("docker-buildx") {
+        let plugins = config + "/cli-plugins"
+        try privateDirectory(plugins)
+        try FileManager.default.createSymbolicLink(atPath: plugins + "/docker-buildx", withDestinationPath: buildx)
+    }
+    return ProcessRunner(binary: try executablePath("docker"), environment: environment)
+}
+
+@Test(
+    .enabled(
+        if: ProcessInfo.processInfo.environment["DOCKAIR_TEST_RUNTIME"] != nil
+            && ProcessInfo.processInfo.environment["DOCKAIR_TEST_BUILDX_CACHE_MOUNT"] == "1"))
+func nativeDockerDriverReusesCacheMount() async throws {
+    let runtime = try await NativeRuntime()
+    let baseline = try await capturePhase2Profile(runtime)
+    let builder = try #require(baseline.containers["buildkit"], "Configure the managed Apple builder first")
+    try #require(["running", "stopped"].contains(builder))
+    _ = try await runtime.image("alpine:3.22")
+    let directory = try temporaryDirectory()
+    defer { try? FileManager.default.removeItem(atPath: directory) }
+    let context = directory + "/context"
+    try privateDirectory(context)
+    let cacheID = "dockair-mount-" + newID()
+    try Data(cacheID.utf8).write(to: URL(fileURLWithPath: context + "/invocation"))
+    let socket = directory + "/docker.sock"
+    let docker = try isolatedBuildxClient(directory: directory, socket: socket)
+    let gateway = Gateway(store: try Store(directory: directory + "/state"), runtime: runtime)
+    let server = try await GatewayServer.start(gateway: gateway, socket: socket)
+
+    func build(_ round: String, id: String, command: String) async throws -> String {
+        // The COPY invalidates earlier test runs; the different commands invalidate earlier rounds.
+        // --no-cache can discard exec cache mounts, which would invalidate this check.
+        let dockerfile = """
+            FROM alpine:3.22 AS build
+            COPY invocation /invocation
+            RUN --mount=type=cache,target=/cache,id=\(id) \(command)
+            FROM scratch
+            COPY --from=build /proof /proof
+
+            """
+        try Data(dockerfile.utf8).write(to: URL(fileURLWithPath: context + "/Dockerfile"))
+        let output = directory + "/" + round
+        _ = try await docker.checked(
+            [
+                "buildx", "build", "--builder", "default", "--platform=linux/arm64", "--network=none",
+                "--progress=plain", "--output=type=local,dest=" + output, context,
+            ], timeout: .seconds(180))
+        try #require(try FileManager.default.contentsOfDirectory(atPath: output) == ["proof"])
+        return try String(contentsOfFile: output + "/proof", encoding: .utf8)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+    func cleanup() async throws {
+        await server.stop()
+        if builder == "stopped", try await runtime.container("buildkit")["status"]["state"].string == "running" {
+            try await runtime.stop("buildkit", seconds: 10, signal: nil)
+        }
+        try #require(try await capturePhase2Profile(runtime) == baseline, "Buildx cache test changed native inventory")
+    }
+    do {
+        let inspection = try await docker.checked(
+            ["buildx", "inspect", "default", "--bootstrap"], timeout: .seconds(90))
+        let lines = String(decoding: inspection, as: UTF8.self).split(separator: "\n").map {
+            $0.split(whereSeparator: \.isWhitespace).joined(separator: " ")
+        }
+        try #require(lines.contains("Driver: docker"))
+        let seeded = try await build(
+            "seed", id: cacheID,
+            command: "test ! -e /cache/marker && cat /proc/sys/kernel/random/uuid | tee /cache/marker > /proof")
+        try #require(UUID(uuidString: seeded) != nil)
+        let control = try await build(
+            "control", id: cacheID + "-fresh", command: "test ! -e /cache/marker && echo empty > /proof")
+        try #require(control == "empty")
+        let recovered = try await build(
+            "reuse", id: cacheID, command: "cp /cache/marker /proof && rm /cache/marker")
+        try #require(recovered == seeded)
+        print("Docker driver cache mount recovered guest UUID \(recovered) across builds. Fresh cache ID was empty.")
+    } catch {
+        do { try await cleanup() } catch let failure { Issue.record("Cache mount test cleanup failed: \(failure)") }
+        throw error
+    }
+    try await cleanup()
 }

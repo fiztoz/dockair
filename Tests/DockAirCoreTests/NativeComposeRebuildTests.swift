@@ -256,6 +256,19 @@ func rebuildVerifierOutputRetainsBoundedTails() async throws {
 /// Borrows only the already-running builder. No native service lifecycle or GC.
 @Test(.enabled(if: nativeComposeRebuildEnabled))
 func nativeComposeRebuild() async throws {
+    try await runComposeRebuildFixture(dockairLabels: false)
+}
+
+@Test(
+    .enabled(
+        if: ProcessInfo.processInfo.environment["DOCKAIR_TEST_RUNTIME"] != nil
+            && ProcessInfo.processInfo.environment["DOCKAIR_TEST_BUILD"] == "1"
+            && ProcessInfo.processInfo.environment["DOCKAIR_TEST_COMPOSE_LABELS"] == "1"))
+func nativeDockAirComposeResourceLabels() async throws {
+    try await runComposeRebuildFixture(dockairLabels: true)
+}
+
+private func runComposeRebuildFixture(dockairLabels: Bool) async throws {
     let runtime = try await NativeRuntime()
     try await checkBuildKit(runtime)
     let requiredImages: Set<String> = [
@@ -270,6 +283,18 @@ func nativeComposeRebuild() async throws {
     let buildx = try executablePath("docker-buildx")
     let repository = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
         .deletingLastPathComponent().deletingLastPathComponent().path
+    let fixtureDirectory = repository + "/examples/compose-rebuild/"
+    let script: [String]
+    let success: String
+    if dockairLabels {
+        let binary = ProcessInfo.processInfo.environment["DOCKAIR_TEST_BINARY"] ?? repository + "/bin/dockair"
+        _ = try await ProcessRunner(binary: "/usr/bin/codesign").checked(["--verify", "--strict", binary])
+        script = [fixtureDirectory + "verify-labels.ts", binary]
+        success = "compose-resource-labels-ok"
+    } else {
+        script = [fixtureDirectory + "verify.ts"]
+        success = "compose-rebuild-ok"
+    }
     // Exact SDK inventory, including infrastructure images, before any mutation.
     let baseline = try await capturePhase2Profile(runtime)
     let root = URL(fileURLWithPath: try temporaryDirectory()).resolvingSymlinksInPath().path
@@ -310,14 +335,13 @@ func nativeComposeRebuild() async throws {
         try fixture.data().write(to: URL(fileURLWithPath: fixturePath))
         try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: fixturePath)
         let capture = RebuildVerifierOutput(root: root)
-        let code = try await ProcessRunner(binary: bun, environment: environment).stream(
-            [repository + "/examples/compose-rebuild/verify.ts"], timeout: .seconds(420)
-        ) { stream, data in
+        let code = try await ProcessRunner(binary: bun, environment: environment).stream(script, timeout: .seconds(420))
+        { stream, data in
             try await capture.append(stream, data)
         }
         let output = await capture.combined()
         try rebuildRequire(code == 0, "Compose rebuild verifier failed (\(code)): \(output)")
-        try rebuildRequire(output.contains("compose-rebuild-ok"), "missing compose-rebuild-ok: \(output)")
+        try rebuildRequire(output.contains(success), "missing \(success): \(output)")
         print(output)
     } catch {
         originalFailure = String(describing: error)
@@ -370,7 +394,7 @@ func nativeComposeRebuild() async throws {
                     let images = try await runtime.images()
                     if images.contains(where: { $0["buildReference"].string == reference }) {
                         let image = try await runtime.image(reference)
-                        let variants = image["variants"].array
+                        let variants = image["variants"].array.filter { !isComposeBuildAttestation($0) }
                         try rebuildRequire(
                             !variants.isEmpty
                                 && variants.allSatisfy {

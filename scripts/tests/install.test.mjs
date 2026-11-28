@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { execFile, execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { chmod, copyFile, mkdir, mkdtemp, readFile, readdir, readlink, realpath, rm, stat, symlink, writeFile } from "node:fs/promises";
+import { chmod, copyFile, link, mkdir, mkdtemp, readFile, readdir, readlink, realpath, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -13,7 +13,7 @@ const installer = fileURLToPath(new URL("../../install.sh", import.meta.url));
 const setupHelper = fileURLToPath(new URL("../install-setup.sh", import.meta.url));
 
 // Tools install.sh shells out to besides the mocked host/build commands.
-const REAL_TOOLS = ["cat", "chmod", "ln", "mkdir", "mktemp", "mv", "readlink", "rm", "rmdir", "sed", "shasum"];
+const REAL_TOOLS = ["cat", "chmod", "cmp", "find", "ln", "mkdir", "mktemp", "mv", "readlink", "rm", "rmdir", "sed", "shasum"];
 
 function realToolPath(name) {
   return execFileSync("/bin/sh", ["-c", `command -v ${name}`], { encoding: "utf8" }).trim();
@@ -247,7 +247,7 @@ test("--help and -h describe every option without side effects", async t => {
     const result = await f.run([flag]);
     assert.equal(result.stderr, "");
     assert.match(result.stdout, /Usage: \.\/install\.sh/);
-    for (const option of ["--prefix", "--binary", "--uninstall", "--help", "--check", "--interactive", "--terminal", "--non-interactive"]) {
+    for (const option of ["--prefix", "--binary", "--with-pod", "--uninstall", "--help", "--check", "--interactive", "--terminal", "--non-interactive"]) {
       assert.ok(result.stdout.includes(option), `help must document ${option}`);
     }
     assert.match(result.stdout, /each require their own confirmation/);
@@ -266,6 +266,7 @@ test("invalid arguments fail with usage hints and install nothing", async t => {
     [["--prefix="], /--prefix requires a PATH/],
     [["--binary"], /--binary requires a PATH/],
     [["--binary", f.binarySource, "--uninstall"], /--binary cannot be combined with --uninstall/],
+    [["--with-pod", "--uninstall"], /--with-pod cannot be combined with --uninstall/],
   ];
   for (const [args, message] of cases) {
     await assert.rejects(f.run(args), error => {
@@ -338,6 +339,125 @@ test("prebuilt install works without make or xcrun and never invokes the build",
   const bareResult = await bare.run(["--prefix", bare.prefix, "--binary", bare.binarySource]);
   assert.equal(bareResult.stderr, "");
   await assertInstalled(bare.prefix, bare.binarySource);
+});
+
+const podFiles = [
+  "Package.resolved", "PodSupervisor", "engine_follower.py", "engine_images.py", "host.py",
+  "loop-manager", "packaged_assets.py", "pod_inventory.py", "project-dns", "project_network.py",
+  "replace_provider.py", "stream_exec.py", "verify.py",
+];
+const podBinaries = new Set(["PodSupervisor", "loop-manager", "project-dns"]);
+
+async function writePod(dir, binary, revision = "v1") {
+  await mkdir(dir, { recursive: true });
+  let manifest = "";
+  for (const name of podFiles) {
+    const content = `fixture ${name} ${name === "host.py" ? revision : "v1"}\n`;
+    await writeFile(join(dir, name), content, { mode: podBinaries.has(name) ? 0o755 : 0o644 });
+    manifest += `${sha256hex(content)}  ${name}\n`;
+  }
+  await writeFile(join(dir, "SHA256SUMS"), manifest);
+  const binarySha = sha256hex(await readFile(binary));
+  return sha256hex(`dockair-version v2\nbinary=${binarySha}\npod=${sha256hex(manifest)}\n`);
+}
+
+test("opting in, replacing just a pod helper, and returning to stock switch complete versions", async t => {
+  const f = await fixture(t, { spaces: true, make: false, xcrun: false });
+  const args = ["--prefix", f.prefix, "--binary", f.binarySource];
+  const prebuilt = join(f.root, "dockair-pod");
+  const first = await writePod(prebuilt, f.binarySource);
+  await f.run(args);
+  const stock = await assertInstalled(f.prefix, f.binarySource);
+  const root = libexecRoot(f.prefix);
+  await assert.rejects(stat(join(root, stock, "dockair-pod")), /ENOENT/);
+
+  await f.run([...args, "--with-pod"]);
+  assert.equal(await readlink(currentPath(f.prefix)), first);
+  assert.equal(await readFile(markerPath(f.prefix, first), "utf8"), `dockair-version v2\nsha256=${first}\n`);
+  assert.equal(await readFile(receiptPath(f.prefix), "utf8"), `dockair-install-receipt v2\nsha256=${first}\nprevious=${stock}\n`);
+  const installed = join(root, first, "dockair-pod");
+  assert.deepEqual((await readdir(installed)).sort(), [...podFiles, "SHA256SUMS"].sort());
+  for (const name of [...podFiles, "SHA256SUMS"]) {
+    assert.deepEqual(await readFile(join(installed, name)), await readFile(join(prebuilt, name)));
+    assert.equal((await stat(join(installed, name))).mode & 0o777, podBinaries.has(name) ? 0o755 : 0o644);
+  }
+  await assert.rejects(stat(join(root, stock)), /ENOENT/);
+  const second = await writePod(prebuilt, f.binarySource, "v2");
+  await f.run([...args, "--with-pod"]);
+  assert.notEqual(first, second);
+  assert.equal(await readlink(currentPath(f.prefix)), second);
+  await assert.rejects(stat(join(root, first)), /ENOENT/);
+  await f.run(args);
+  await assertInstalled(f.prefix, f.binarySource, second);
+  await assert.rejects(stat(join(root, second)), /ENOENT/);
+  await f.run(["--prefix", f.prefix, "--uninstall"]);
+  await assertNotInstalled(f.prefix);
+});
+
+test("--with-pod --check validates the prebuilt inventory before any prompts or prefix writes", async t => {
+  const f = await fixture(t);
+  const env = await setupMocks(f, { answer: "Yes" });
+  const pod = join(f.repo, "bin/dockair-pod");
+  const args = ["--check", "--with-pod", "--interactive"];
+  const refusal = async (message = /invalid pod bundle/) => {
+    await assert.rejects(f.run(args, { env }), error => {
+      assert.match(error.stderr, message);
+      return true;
+    });
+    for (const path of [f.prefix, env.SETUP_ACTIONS, env.SETUP_PROMPTS]) await assert.rejects(stat(path), /ENOENT/);
+  };
+  await refusal(/missing pod bundle/);
+  await writePod(pod, f.binarySource);
+  assert.match((await f.run(args, { env })).stdout, /Pod bundle: Ready/);
+  await writeFile(join(pod, ".extra"), "mine");
+  await refusal();
+  await rm(join(pod, ".extra"));
+  await writeFile(join(pod, "host.py"), "changed");
+  await refusal();
+  await writePod(pod, f.binarySource);
+  const manifest = await readFile(join(pod, "SHA256SUMS"));
+  await writeFile(join(pod, "SHA256SUMS"), Buffer.concat([manifest, Buffer.from("an unexpected entry\n")]));
+  await refusal();
+  await writeFile(join(pod, "SHA256SUMS"), manifest);
+  const foreign = join(f.root, "outside.py");
+  await copyFile(join(pod, "host.py"), foreign);
+  await rm(join(pod, "host.py"));
+  await symlink(foreign, join(pod, "host.py"));
+  await refusal();
+  await rm(join(pod, "host.py"));
+  await link(foreign, join(pod, "host.py"));
+  await refusal();
+  await rm(join(pod, "host.py"));
+  await copyFile(foreign, join(pod, "host.py"));
+  await chmod(join(pod, "host.py"), 0o664);
+  await refusal();
+  await chmod(join(pod, "host.py"), 0o644);
+  await f.run(["--with-pod", "--non-interactive"]);
+  assert.equal((await stat(join(libexecRoot(f.prefix), "current/dockair-pod/host.py"))).isFile(), true);
+});
+
+test("bundled install interrupted before its receipt is reusable; uninstall removes only an exact bundle", async t => {
+  const f = await fixture(t, { mktempMock: true });
+  const pod = join(f.root, "dockair-pod");
+  const sha = await writePod(pod, f.binarySource);
+  const args = ["--binary", f.binarySource, "--with-pod"];
+  await assert.rejects(f.run(args, { env: { MOCK_MKTEMP_FAIL_AT: "2" } }), /cannot stage the receipt/);
+  assert.deepEqual(await readdir(libexecRoot(f.prefix)), [sha]);
+  await assertNotInstalled(f.prefix);
+  await f.run(args);
+  assert.equal(await readlink(currentPath(f.prefix)), sha);
+  await f.run(["--uninstall"]);
+  await assert.rejects(stat(libexecRoot(f.prefix)), /ENOENT/);
+
+  // Even a self-consistent substituted manifest cannot grant permission to
+  // delete different content under the recorded old identity.
+  await f.run(args);
+  const installed = join(libexecRoot(f.prefix), sha, "dockair-pod");
+  await writePod(installed, f.binarySource, "different");
+  await assert.rejects(f.run(args), /exists but is not a version directory written by this installer/);
+  assert.match((await f.run(["--uninstall"])).stderr, /warning: leaving/);
+  assert.equal(await readFile(join(installed, "host.py"), "utf8"), "fixture host.py different\n");
+  assert.equal((await readdir(installed)).length, podFiles.length + 1);
 });
 
 test("missing build prerequisites produce actionable messages", async t => {
@@ -918,6 +1038,8 @@ async function setupMocks(f, { ready = true, answer = "No" } = {}) {
     docker: ready ? `if [ "$1" = --config ]; then shift 2; fi
       case "$*" in
         --version) echo 'Docker version 29.9.3' ;;
+        'compose version') exit "\${MOCK_COMPOSE_EXIT:-0}" ;;
+        'buildx version') exit "\${MOCK_BUILDX_EXIT:-0}" ;;
         'context inspect dockair --format {{.Endpoints.docker.Host}}') exit 1 ;;
         *) ${action} ;;
       esac` : null,
@@ -947,6 +1069,11 @@ test("--check is read-only even with --interactive and reports complete prerequi
       const result = await f.run(args, { env });
       assert.match(result.stdout, /Apple Container: Ready/);
       assert.match(result.stdout, /Docker CLI:      Ready/);
+      assert.match(result.stdout, /Compose plugin:\s+Ready/);
+      assert.match(result.stdout, /Buildx plugin:\s+Ready/);
+      const partial = await f.run(args, { env: { ...env, MOCK_COMPOSE_EXIT: "1" } });
+      assert.match(partial.stdout, /Compose plugin:\s+Unavailable .*docker compose version/);
+      assert.match(partial.stdout, /Buildx plugin:\s+Ready/);
     } else {
       await assert.rejects(f.run(args, { env }), error => {
         assert.equal(error.code, 1);

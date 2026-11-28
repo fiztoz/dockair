@@ -1,6 +1,16 @@
 import CryptoKit
 import Foundation
 
+/// A native import can return the exact root it stored, even if another build immediately moves the tag.
+public struct LoadedImage: Sendable {
+    public let reference: String
+    public let descriptor: JSON?
+    public init(reference: String, descriptor: JSON?) {
+        self.reference = reference
+        self.descriptor = descriptor
+    }
+}
+
 /// Directories of the OCI layout that commit and import assemble inside an
 /// `ArchiveWorkspace` before Apple's loader reads it.
 struct ImageLayoutStaging: Sendable {
@@ -76,23 +86,24 @@ func packImageLayout(
 /// the same stored blob fails with "item with the same name already exists"
 /// (containerization 0.54.0, `ImageStore+OCILayout.swift` lines 80-89 and
 /// `ImageStore+Import.swift` lines 185-196). Each image therefore gets its own
-/// layout with exactly one descriptor, and its other names are applied by tag.
+/// layout with exactly one descriptor. Additional names use its imported root.
 struct NativeImageLoad: Sendable {
     /// A layout directory whose blobs are hard links to the shared ones.
     let layout: String
-    /// The first is the index descriptor's name; the rest are applied by tag.
+    /// The first is the index descriptor's name. Remaining names are aliases.
     let names: [String]
 }
 
-/// Loads the images one at a time, then applies each one's remaining names with
-/// the runtime's tag operation. Returns, per image, its native reference
-/// followed by the names tagged onto it. On any failure it removes the names
-/// this request created; a tag it replaced in the store cannot be restored.
+/// Loads the images one at a time, then applies each one's remaining names to
+/// its imported root. Returns, per image, its native reference
+/// followed by the names tagged onto it. On failure only newly introduced names
+/// are eligible for cleanup. Replaced tags cannot be restored by Apple's loader.
 func loadOneImagePerCall(
     _ loads: [NativeImageLoad], workspace: ArchiveWorkspace, runtime: any ContainerRuntime
-) async throws -> [[String]] {
-    var created: [String] = []
-    var loaded: [[String]] = []
+) async throws -> [[LoadedImage]] {
+    let existing = try await runtime.imageReferenceNames()
+    var created: [(reference: String, digest: String?)] = []
+    var loaded: [[LoadedImage]] = []
     do {
         for (number, item) in loads.enumerated() {
             try Task.checkCancellation()
@@ -100,25 +111,68 @@ func loadOneImagePerCall(
             let archive = try await packImageLayout(
                 staging, in: workspace, name: "image-\(number).tar", timeout: .seconds(300))
             try checkPackedSize(archive)
-            let references = try await runtime.loadImages(from: archive)
-            created += references
+            let imported = try await runtime.loadImageDescriptions(from: archive)
+            created += imported.map { ($0.reference, $0.descriptor?["digest"].optionalString) }
             try? FileManager.default.removeItem(atPath: archive)
-            guard references.count == 1 else {
-                throw APIError(502, "native image loader returned \(references.count) images")
+            guard imported.count == 1, let image = imported.first else {
+                throw APIError(502, "native image loader returned \(imported.count) images")
             }
-            var names = references
+            var names = imported
             for name in item.names.dropFirst() {
-                try await runtime.tag(references[0], target: name)
-                created.append(name)
-                names.append(name)
+                try Task.checkCancellation()
+                if let descriptor = image.descriptor {
+                    let alias = try await loadImageAlias(
+                        name, descriptor: descriptor, workspace: workspace, runtime: runtime)
+                    created.append((alias.reference, alias.descriptor?["digest"].optionalString))
+                    names.append(LoadedImage(reference: name, descriptor: alias.descriptor))
+                } else {
+                    let digest = try await runtime.tagWithIdentity(image.reference, target: name)
+                    created.append((name, digest))
+                    names.append(LoadedImage(reference: name, descriptor: nil))
+                }
             }
             loaded.append(names)
         }
     } catch {
-        for name in created.reversed() { try? await runtime.deleteImage(name) }
+        for image in created.reversed() {
+            let canonical = (try? runtime.normalizeImageReference(image.reference)) ?? image.reference
+            guard !existing.contains(image.reference), !existing.contains(canonical) else { continue }
+            if let expected = image.digest {
+                let current = try? await runtime.image(image.reference)
+                guard current?["configuration"]["descriptor"]["digest"].string == expected else { continue }
+            }
+            try? await runtime.deleteImage(image.reference)
+        }
         throw error
     }
     return loaded
+}
+
+/// Apple's tag RPC takes a mutable source name. Its OCI loader instead accepts
+/// an exact root and resolves the blobs already installed by the primary import.
+private func loadImageAlias(
+    _ name: String, descriptor: JSON, workspace: ArchiveWorkspace, runtime: any ContainerRuntime
+) async throws -> LoadedImage {
+    let reference = try runtime.normalizeImageReference(name)
+    let aliasWorkspace = try ArchiveWorkspace(parent: workspace.directory)
+    defer { withExtendedLifetime(aliasWorkspace) {} }
+    let staging = try stageImageLayout(in: aliasWorkspace)
+    var root = descriptor
+    for key in [
+        "com.apple.containerization.image.name", "io.containerd.image.name", "org.opencontainers.image.ref.name",
+    ] {
+        root["annotations"][key] = .string(reference)
+    }
+    try JSON.object(["imageLayoutVersion": "1.0.0"]).data()
+        .write(to: URL(fileURLWithPath: staging.layout + "/oci-layout"))
+    try JSON.object(["schemaVersion": 2, "manifests": [root]]).data()
+        .write(to: URL(fileURLWithPath: staging.layout + "/index.json"))
+    let archive = try await packImageLayout(staging, in: aliasWorkspace, timeout: .seconds(300))
+    let imported = try await runtime.loadImageDescriptions(from: archive)
+    guard imported.count == 1, let alias = imported.first, alias.reference == reference,
+        let expected = descriptor["digest"].optionalString, alias.descriptor?["digest"].optionalString == expected
+    else { throw APIError(502, "native image loader returned an unexpected export alias") }
+    return alias
 }
 
 /// Hashes a staged file in bounded chunks and renames it to its blob path. A

@@ -114,7 +114,8 @@ private enum HealthProbeEvent: Sendable {
 /// Budget exec startup separately from the command, as Docker does. Cancellation
 /// kills only the exec probe; await its cleanup before starting another.
 func runHealthProbe(
-    runtime: any ContainerRuntime, name: String, options: HealthOptions, startTimeout: Duration = .seconds(30)
+    runtime: any ContainerRuntime, name: String, options: HealthOptions, startTimeout: Duration = .seconds(30),
+    pod: PodExecProcess? = nil
 ) async throws -> JSON {
     let start = Date()
     let output = HealthOutput()
@@ -126,10 +127,17 @@ func runHealthProbe(
         defer { continuation.finish() }
         code = try await withThrowingTaskGroup(of: HealthProbeEvent.self, returning: Int32.self) { group in
             group.addTask {
+                let request: JSON = ["Cmd": .strings(options.command), "AttachStdout": true, "AttachStderr": true]
+                let started: @Sendable (any RuntimeProcess) async -> Void = { _ in
+                    continuation.yield(ContinuousClock.now)
+                }
+                let receive: @Sendable (UInt8, Data) async throws -> Void = { _, bytes in output.append(bytes) }
+                if let pod {
+                    return .completed(
+                        try await pod.execute(request: request, stdin: nil, started: started, output: receive))
+                }
                 let result = try await runtime.execute(
-                    name, request: ["Cmd": .strings(options.command), "AttachStdout": true, "AttachStderr": true],
-                    stdin: nil, started: { _ in continuation.yield(ContinuousClock.now) },
-                    output: { _, bytes in output.append(bytes) })
+                    name, request: request, stdin: nil, started: started, output: receive)
                 return .completed(result)
             }
             group.addTask {
@@ -183,21 +191,33 @@ func runHealthProbe(
 }
 
 extension Gateway {
-    func startHealth(_ record: ContainerRecord, runID: String, started: String?) {
+    func startHealth(_ record: ContainerRecord, runID: String, started: String?, pod: PodGatewayMember? = nil) {
         healthTasks.removeValue(forKey: record.id)?.cancel()
         guard let options = HealthOptions(record.config) else {
             healthStates.removeValue(forKey: record.id)
             return
         }
-        healthStates[record.id] = HealthState(runID: runID, started: parsedDate(started ?? "") ?? Date())
+        if healthStates[record.id]?.runID != runID {
+            healthStates[record.id] = HealthState(runID: runID, started: parsedDate(started ?? "") ?? Date())
+        }
         let runtime = runtime
+        let directory = store.directory
         healthTasks[record.id] = Task { [weak self] in
             while !Task.isCancelled {
                 guard let delay = await self?.healthDelay(record.id, runID: runID, options: options) else { return }
                 do {
                     try await Task.sleep(for: .nanoseconds(delay))
-                    let result = try await runHealthProbe(runtime: runtime, name: record.runtimeName, options: options)
-                    await self?.recordHealth(record, runID: runID, started: started, result: result, options: options)
+                    var probe: PodExecProcess?
+                    if let pod {
+                        guard let helper = try await self?.podHelperPath() else { return }
+                        probe = PodExecProcess(
+                            helper: helper, stateDirectory: directory + "/pods/" + pod.project,
+                            generation: pod.generation, service: pod.service, execID: newID(), expectedRunID: runID)
+                    }
+                    let result = try await runHealthProbe(
+                        runtime: runtime, name: record.runtimeName, options: options, pod: probe)
+                    await self?.recordHealth(
+                        record, runID: runID, started: started, result: result, options: options, pod: pod)
                 } catch { return }
             }
         }
@@ -210,28 +230,63 @@ extension Gateway {
             ? options.startInterval : options.interval
     }
 
-    func recordHealth(_ record: ContainerRecord, runID: String, started: String?, result: JSON, options: HealthOptions)
+    func recordHealth(
+        _ record: ContainerRecord, runID: String, started: String?, result: JSON, options: HealthOptions,
+        pod: PodGatewayMember? = nil
+    )
         async
     {
         await mutations.acquire()
         defer { mutations.release() }
-        guard !closing, !Task.isCancelled, monitorRunIDs[record.id] == runID,
-            var health = healthStates[record.id], health.runID == runID,
-            let native = try? await runtime.container(record.runtimeName),
-            native["configuration"]["labels"]["io.dockair.id"].string == record.id,
-            native["status"]["startedDate"].optionalString == started,
-            containerState(native) == "running", !closing
-        else { return }
+        guard !closing, !Task.isCancelled else { return }
+        let current: ContainerRecord?
+        if let pod {
+            guard let live = try? await podMember(record.id), live.generation == pod.generation,
+                live.state == "running", live.row["runID"].string == runID
+            else { return }
+            current = live.record
+        } else {
+            guard monitorRunIDs[record.id] == runID,
+                let native = try? await runtime.container(record.runtimeName),
+                native["configuration"]["labels"]["io.dockair.id"].string == record.id,
+                native["status"]["startedDate"].optionalString == started, containerState(native) == "running"
+            else { return }
+            current = store.snapshot().containers[record.id]
+        }
+        guard !closing, !Task.isCancelled, var health = healthStates[record.id], health.runID == runID else { return }
         let old = health.status
         health.record(result, options: options, probeStarted: parsedDate(result["Start"].string) ?? Date())
         healthStates[record.id] = health
         // The monitor's launch record can predate a rename. Snapshot event
         // attributes at the transition, not when the monitor started.
-        if old != health.status, let current = store.snapshot().containers[record.id] {
+        if old != health.status, let current {
             var labels = current.config["Labels"]
             labels["name"] = .string(current.name)
             labels["image"] = current.config["Image"]
             emit("container", "health_status: " + health.status, record.id, labels: labels)
+        }
+    }
+
+    func observePodHealth(_ members: [String: PodGatewayMember]) {
+        guard let enginePodProject, !closing else { return }
+        let receipts = store.snapshot().enginePodContainers
+        for id in podHealthIDs {
+            if receipts[id] == nil || receipts[id]?["removed"] == true {
+                healthTasks.removeValue(forKey: id)?.cancel()
+                healthStates.removeValue(forKey: id)
+                podHealthIDs.remove(id)
+            } else if members[id]?.state != "running" {
+                healthTasks.removeValue(forKey: id)?.cancel()
+            }
+        }
+        for member in members.values where member.project == enginePodProject && member.state == "running" {
+            guard let receipt = receipts[member.id], !receipt["removed"].bool, member.row["engineManaged"].bool,
+                let runID = member.row["runID"].optionalString,
+                HealthOptions(member.config) != nil,
+                healthTasks[member.id] == nil || healthStates[member.id]?.runID != runID
+            else { continue }
+            podHealthIDs.insert(member.id)
+            startHealth(member.record, runID: runID, started: member.row["startedAt"].optionalString, pod: member)
         }
     }
 }

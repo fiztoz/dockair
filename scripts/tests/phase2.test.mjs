@@ -32,6 +32,7 @@ const expectedFilters = [
   "nativeArchiveOwnershipReadsStoppedTargetPasswdNotHelperImage",
   "nativeArchiveOwnershipLeavesExistingDestinationParentAlone",
   "nativeComposeStack",
+  "nativeAnchoredDefaultNetworkPreservesDNSAndPublishedPort",
   "nativePhase2ProfilePostflight",
 ];
 
@@ -400,12 +401,13 @@ test(
         assert.equal(env.has(gate), false, `${gate} leaked into ${expectedFilters[index - 1]}`);
       }
       const metaIndex = index - 1;
-      const expectedStage = metaIndex === 0 ? "preflight" : metaIndex === 15 ? "postflight" : undefined;
+      const expectedStage = metaIndex === 0 ? "preflight" : metaIndex === expectedFilters.length - 1 ? "postflight" : undefined;
       assert.equal(env.get("DOCKAIR_PHASE2_STAGE"), expectedStage);
       assert.equal(env.has("DOCKAIR_TEST_COMPOSE_WATCH"), metaIndex === 7);
       assert.equal(env.has("DOCKAIR_TEST_PHASE2_NETWORK"), metaIndex === 8);
       assert.equal(env.has("DOCKAIR_TEST_ARCHIVE_OWNERSHIP"), metaIndex >= 9 && metaIndex <= 13);
       assert.equal(env.has("DOCKAIR_TEST_COMPOSE_STACK"), metaIndex === 14);
+      assert.equal(env.has("DOCKAIR_TEST_DEFAULT_ANCHOR"), metaIndex === 15);
 
       assert.equal((await readFile(join(workspace.capture, `mode-${index}.txt`), "utf8")).trim(), "700");
       const marker = JSON.parse(await readFile(join(workspace.capture, `marker-${index}.json`), "utf8"));

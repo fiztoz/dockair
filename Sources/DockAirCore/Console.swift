@@ -18,41 +18,42 @@ struct DuplexConnection: Sendable {
         console: ConsoleSession?, detachKeys: [UInt8], closeStdin: Bool, closeOnDisconnect: Bool = false,
         sendOutput: @escaping @Sendable (HTTPOutput) async throws -> Void
     ) async throws {
-        do {
-            try await withThrowingTaskGroup(of: Bool.self) { group in
-                group.addTask {
-                    var iterator = input.makeAsyncIterator()
-                    var escape = DetachSequence(keys: detachKeys)
-                    while true {
-                        try Task.checkCancellation()
-                        output.channel.read()
-                        guard let data = try await iterator.next() else {
-                            if let console {
-                                try await console.write(escape.pending)
-                                if closeStdin { await console.closeInput() }
-                            }
-                            return false
+        try await withThrowingTaskGroup(of: Bool.self) { group in
+            group.addTask {
+                var iterator = input.makeAsyncIterator()
+                var escape = DetachSequence(keys: detachKeys)
+                while true {
+                    try Task.checkCancellation()
+                    output.channel.read()
+                    guard let data = try await iterator.next() else {
+                        if let console {
+                            try await console.write(escape.pending)
+                            if closeStdin { await console.closeInput() }
                         }
-                        guard let console else { continue }
-                        let (bytes, detached) = escape.consume(data)
-                        try await console.write(bytes)
-                        if detached { return true }
+                        return false
                     }
-                }
-                group.addTask {
-                    try await sendOutput(output)
-                    return true
-                }
-                defer { group.cancelAll() }
-                while let done = try await group.next() {
-                    if done { return }
+                    guard let console else { continue }
+                    let (bytes, detached) = escape.consume(data)
+                    try await console.write(bytes)
+                    if detached { return true }
                 }
             }
-        } catch {
+            group.addTask {
+                try await sendOutput(output)
+                return true
+            }
+            defer { group.cancelAll() }
+            // The output task can be a process blocked on stdin. Send EOF before joining it.
+            do {
+                while let done = try await group.next() {
+                    if done { break }
+                }
+            } catch {
+                if closeOnDisconnect { await console?.closeInput() }
+                throw error
+            }
             if closeOnDisconnect { await console?.closeInput() }
-            throw error
         }
-        if closeOnDisconnect { await console?.closeInput() }
     }
 }
 

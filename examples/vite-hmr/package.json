@@ -1,0 +1,16 @@
+{
+  "name": "dockair-vite-hmr",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "verify": "node verify.mjs"
+  },
+  "devDependencies": {
+    "next": "16.4.6",
+    "nodemon": "3.1.14",
+    "playwright-core": "1.65.1",
+    "react": "19.1.10",
+    "react-dom": "19.1.10",
+    "vite": "7.3.8"
+  }
+}

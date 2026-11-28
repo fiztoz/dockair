@@ -7,11 +7,15 @@ import Testing
     for (options, enabled) in [
         (["no-new-privileges"], true), (["no-new-privileges:true"], true), (["no-new-privileges=1"], true),
         (["no-new-privileges=false"], false), (["no-new-privileges", "no-new-privileges=false"], false),
+        (["label=disable"], false), (["label:disable"], false), (["no-new-privileges", "label=disable"], true),
         ([], false),
     ] as [([String], Bool)] {
         #expect(try noNewPrivileges(["SecurityOpt": .strings(options)]) == enabled, "\(options)")
     }
-    for option in ["seccomp=unconfined", "apparmor=unconfined", "label=disable", "no-new-privileges=maybe"] {
+    for option in [
+        "seccomp=unconfined", "apparmor=unconfined", "label=user:guest", "label=disable:more",
+        "no-new-privileges=maybe",
+    ] {
         #expect(throws: APIError.self, "\(option)") { try noNewPrivileges(["SecurityOpt": [.string(option)]]) }
     }
 }
@@ -38,6 +42,11 @@ func noNewPrivilegesDockerClient() async throws {
         #expect(stderr.contains("WARNING: Apple Container 1.7.1 does not enforce no-new-privileges"), "\(stderr)")
         let quiet = try await docker.run(["create", "--security-opt", "no-new-privileges=false", "alpine:3.22", "true"])
         #expect(quiet.code == 0 && !String(decoding: quiet.stderr, as: UTF8.self).contains("WARNING"))
+        let unlabeled = try await docker.run(["create", "--security-opt", "label=disable", "alpine:3.22", "true"])
+        try #require(unlabeled.code == 0 && !String(decoding: unlabeled.stderr, as: UTF8.self).contains("WARNING"))
+        let id = String(decoding: unlabeled.stdout, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+        let requested = try JSON.decode(try await docker.checked(["inspect", id])).array.first
+        #expect(requested?["HostConfig"]["SecurityOpt"].strings == ["label=disable"])
         let refused = try await docker.run(["create", "--security-opt", "seccomp=unconfined", "alpine:3.22", "true"])
         #expect(refused.code != 0)
         await server.stop()
