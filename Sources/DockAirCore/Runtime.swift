@@ -832,30 +832,45 @@ func runtimeError(_ error: any Error) -> APIError {
     return APIError(500, String(describing: error))
 }
 
-/// Blocking pipe reads run on Dispatch workers, never on NIO or Swift's cooperative executor.
+/// Reads the bytes available now, up to `count`, never on NIO or Swift's cooperative executor.
+/// A pipe, socket or terminal waits on a Dispatch read source, so an idle stream holds no thread.
+/// GCD runs at most 64 constrained workers per process: when each idle exec, attach, log or
+/// process pump blocked one, 64 idle streams stalled every other read in the gateway.
+/// Regular files never wait for data and are read directly; a read source never fires at their end.
 func readChunk(_ handle: FileHandle, count: Int = 32768) async throws -> Data {
-    try await withCheckedThrowingContinuation { continuation in
-        DispatchQueue.global(qos: .utility).async {
-            do {
-                // Foundation's read(upToCount:) can wait to fill the buffer on a pipe.
-                // A POSIX read returns available bytes so live logs and exec output flow immediately.
-                var buffer = Data(count: count)
-                while true {
-                    let amount = buffer.withUnsafeMutableBytes {
-                        Darwin.read(handle.fileDescriptor, $0.baseAddress, count)
-                    }
-                    if amount < 0 {
-                        if errno == EINTR { continue }
-                        throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
-                    }
+    let descriptor = handle.fileDescriptor
+    var info = stat()
+    let regularFile = fstat(descriptor, &info) != 0 || (info.st_mode & S_IFMT) == S_IFREG
+    return try await withCheckedThrowingContinuation { continuation in
+        let queue = DispatchQueue.global(qos: .utility)
+        // Foundation's read(upToCount:) can wait to fill the buffer on a pipe.
+        // A POSIX read returns available bytes so live logs and exec output flow immediately.
+        // Returns false only when a nonblocking stream has nothing yet, to keep waiting.
+        @Sendable func attempt() -> Bool {
+            var buffer = Data(count: count)
+            while true {
+                let amount = buffer.withUnsafeMutableBytes { Darwin.read(descriptor, $0.baseAddress, count) }
+                if amount >= 0 {
                     buffer.count = amount
                     continuation.resume(returning: buffer)
-                    break
+                    return true
                 }
-            } catch {
-                continuation.resume(throwing: error)
+                switch errno {
+                case EINTR: continue
+                case EAGAIN where !regularFile: return false
+                default:
+                    continuation.resume(throwing: POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO))
+                    return true
+                }
             }
         }
+        guard !regularFile else {
+            queue.async { _ = attempt() }
+            return
+        }
+        let source = DispatchSource.makeReadSource(fileDescriptor: descriptor, queue: queue)
+        source.setEventHandler { if attempt() { source.cancel() } }
+        source.resume()
     }
 }
 func pump(_ handle: FileHandle, output: @Sendable (Data) async throws -> Void) async throws {
