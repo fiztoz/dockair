@@ -1,6 +1,6 @@
 # 07. Building a Foundation Wrapper for Apple Container: 100% Docker, BuildKit & Compose Compatibility
 
-> **Proposal, not shipped guarantees.** The runnable **DockAir 0.21.0** implementation is available in this repository. See [implementation architecture](IMPLEMENTATION.md) and the [compatibility contract](COMPATIBILITY.md). DockAir 0.21.0 uses Swift and Apple’s public XPC clients (targeting Apple Container 1.7.x, the current upstream release), shipping Docker API v1.41–1.45, Buildx remote/Docker drivers, CoreDNS service discovery, shared/ext4 volume brokering, Compose recreation, Testcontainers (Node.js + Ryuk) and Dev Containers subsets. Host Metal/MLX sidecars, FSEvents-to-inotify guest sync and memory ballooning remain roadmap work.
+> **Proposal, not shipped guarantees.** The runnable **DockAir 0.21.0** implementation is available in this repository. See [implementation architecture](IMPLEMENTATION.md) and the [compatibility contract](COMPATIBILITY.md). DockAir 0.21.0 uses Swift and Apple’s public XPC clients (targeting Apple Container 1.7.x, the current upstream release), shipping Docker API v1.41–1.45, Buildx remote/Docker drivers, CoreDNS service discovery, shared/ext4 volume brokering, Compose recreation, Testcontainers (Node.js + Ryuk) and Dev Containers subsets. The checkout adds an opt-in [FSEvents-to-inotify guest mirror](../guest/README.md) and an [experimental memory balloon runtime](../runtime/balloon/README.md). The original 25 MiB live-worker goal is a longer-term research target. The host Metal/MLX sidecar remains proposed.
 
 This document provides a comprehensive technical blueprint and architectural specification for building an open-source foundation platform (named **`DockAir`** / **`apple-container-bridge`**) that wraps around Apple Container (`apple/container` and `apple/containerization`).
 
@@ -157,7 +157,7 @@ Standard `container build` only handles base OCI builds, missing advanced BuildK
    * It proxies the build context directly over `virtio-vsock` into the BuildKit microVM.
 3. BuildKit performs the build utilizing native Apple Silicon hardware acceleration and Rosetta 2 translation for x86 targets.
 4. The output OCI tarball is committed directly to Apple Container's local store (`container-core-images`).
-5. If no builds occur for 10 minutes, the BuildKit microVM automatically suspends to 0 MB RAM.
+5. The original design proposed suspending the builder after ten idle minutes. DockAir starts Apple’s shared builder on demand and keeps it available for later builds. [Builder lifecycle](BUILDKIT.md)
 
 ---
 
@@ -223,13 +223,9 @@ Dev Server (Vite / Nodemon / Air) triggers instant hot reload (< 50ms)
 Preventing memory accumulation and managing guest page cache when running 20+ microVMs concurrently.
 
 #### Architecture
-1. The Foundation Manager attaches `VZVirtioTraditionalMemoryBalloonDevice` to each microVM.
-2. The Gateway monitors guest memory pressure via gRPC over `vsock`.
-3. When a container becomes idle:
-   * The host inflates the memory balloon inside the guest Linux kernel.
-   * Inactive pages are returned to the macOS Unified Memory pool.
-   * MicroVM base RAM drops from ~120 MB to **~25 MB**.
-4. When workload spikes, the balloon instantly deflates.
+The stock Apple Container runtime is DockAir’s default. An opt-in runtime for networkless workloads attaches a `VZVirtioTraditionalMemoryBalloonDevice`, samples guest memory telemetry over vsock, and requests unused memory after a quiet period. When demand rises, the controller restores the boot allowance asynchronously. [Controller and recovery protocol](../runtime/balloon/README.md)
+
+On the stock runtime with DockAir’s opt-in 16 KiB read-ahead guest, one worker measured 184.04 MiB cold and 256.47 MiB after 30 idle minutes following a 96 MiB allocation. It then verified another 96 MiB allocation without an OOM. These measurements give future runtime changes a baseline. [Warm worker measurement](IDLE_MEMORY.md#thirty-minute-hold-with-the-promoted-guest-on-stock-apple-container)
 
 ---
 
@@ -310,6 +306,5 @@ pytest tests/
 | **Named Volume Multi-Attach** | ❌ Block-level single-writer lock | **✅ APFS directory virtiofs broker (concurrent RW)** |
 | **AI / GPU Acceleration** | ❌ CPU only (No Metal in guest) | **✅ Full Apple Silicon Metal/ANE speed (vsock proxy)**|
 | **File Watching (`inotify`)** | ⚠️ Occasional virtiofs lag | **✅ Sub-50ms FSEvents vsock bridge** |
-| **Multi-VM Memory Scaling** | ⚠️ Linear kernel overhead | **✅ Dynamic Virtio memory ballooning (~25MB idle)** |
-| **Idle Battery & CPU Drain** | **✅ 0 MB / 0% CPU** | **✅ 0 MB / 0% CPU (Preserved!)** |
+| **Multi-VM Memory Scaling** | One VZ worker per running container | Stock Apple runtime by default, experimental balloon control for networkless workloads |
 | **Security Isolation** | **✅ Hardware ARM EL2 VM** | **✅ Hardware ARM EL2 VM (Preserved!)** |

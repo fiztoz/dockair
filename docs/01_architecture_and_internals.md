@@ -90,7 +90,7 @@ The architecture is structured around Apple's native inter-process communication
 Image construction via `container build` is decoupled from individual app microVMs. Apple introduced a dedicated **BuildKit builder microVM** managed via `container builder`. As of v1.6.0, `container build` and `container builder` ship as CLI plugins (`#2298`), with the builder logic extracted into a reusable `ContainerBuild` library (`#2370`):
 * **`apple/container-builder-shim` (`0.13.2` in v1.6.0; `0.13.1` in v1.5.0)**: An open-source Swift bridge that connects host CLI commands over vsock (default port `8088`) to an isolated BuildKit daemon (`buildkitd`) running inside its own microVM.
 * **Independent Resource Allocation**: The builder microVM can be independently allocated vCPUs and RAM (e.g., `container builder start --cpus 4 --memory 8g`) so compilation loads do not impact running container services.
-* **Persistent Cache, Secrets & SSH Forwarding**: BuildKit cache mounts (`--mount=type=cache`), build secrets (`--secret`), SSH agent forwarding (`--ssh default`, added in v1.2.0+), and OCI/tar/local image exports (`-o`) are maintained on a dedicated APFS-backed sparse disk.
+* **Build cache and client sessions**. The builder stores build cache on its disk. A build can request a client-supplied secret or SSH agent socket for a particular `RUN` instruction. The selected exporter determines where the output goes. [DockAir Buildx usage](BUILDKIT.md)
 
 ---
 
