@@ -10,6 +10,15 @@ also passed installation and removal in an isolated prefix. The installed
 CLI matched the binary used for the native hook verification byte for byte.
 [Run the stock profile](PHASE2.md#run)
 
+Later on November 28, after the pipe-read and Compose field changes, the
+profile ran twice more. The first run stopped at the service DNS case: the
+host could not send to the helper on a new network (`Broken pipe`), with no VPN
+connected. A fresh network accepted host traffic straight afterwards, and the
+next full run passed all 15 cases. The preflight and postflight both recorded
+41 images, two containers, one network and zero volumes. This matches the
+Apple vmnet bridge fault described in [NETWORK_BRIDGE_COLLISION.md](NETWORK_BRIDGE_COLLISION.md).
+`make check` passed 1069 Swift tests, 183 Node tests and 15 Bun tests.
+
 ## Compose label files
 
 On November 28, 2026, DockAir Compose and Docker Compose 5.8.0 each passed
@@ -64,6 +73,35 @@ python3 examples/compose-migration/verify-engine-settings.py --client docker --d
 ```
 
 [Native verifier](../examples/compose-migration/verify-engine-settings.py) · [Field support](COMPOSE.md#service-field-support)
+
+## Compose upstream project sweep
+
+On November 28, 2026, the release CLI ran `dockair compose up -d --wait` on all
+39 docker/awesome-compose projects at 30f4b7f, one at a time, with a 300-second
+readiness wait. It then ran Immich, Paperless-ngx, Mattermost and Supabase at
+the revisions pinned on November 16, with a 600-second wait and an HTTP probe.
+A private gateway used a Docker client configuration holding only the Compose
+and Buildx plugins. Each project was removed with `down -v`, and the listing
+afterwards checked that none of its containers remained.
+
+Results: 23 awesome-compose projects passed, 5 were refused before creating
+resources, and 11 failed in the application or image. The four self-hosting
+stacks passed with the setup in
+[the results table](COMPOSE.md#dockair-compose-on-upstream-projects-2026-11-28).
+
+The first Immich run used the default 1 GiB VM for its server. During its
+geodata import the guest's init log showed each exec step taking seconds, then
+nothing after 13:30:15 UTC. Health checks, logs, exec through DockAir or Apple's
+CLI, `stop` and forced removal all hung. The next stack's image pull stalled as
+well. `container system stop` waited on that VM until its runtime helper was
+killed. After `container system start`, the leftover containers and network
+were removed and the inventory matched its earlier state, except that the
+leftover default-network anchor from an earlier verifier run was now stopped. The rerun with
+`mem_limit: 3g` passed.
+
+Two other findings came out of the sweep. Fixed host ports held by another
+process now produce an error that names the port (commit 0e30e3b). Builds failed
+until the private Docker configuration also linked the Buildx plugin.
 
 ## Compose lifecycle hooks and interactive one-offs
 

@@ -166,6 +166,8 @@ have nothing to attach to.
 | `use_api_socket` | Refused. Bind-mount `/var/run/docker.sock` instead. DockAir connects it to its own socket, without injecting registry credentials |
 | `models`, `provider`, `credential_spec` | Refused. They need Docker Model Runner, a Compose provider plugin or a Windows host |
 
+A service without `mem_limit` gets Apple Container's default 1 GiB VM, where Docker would let it use all of the engine's memory. Give memory-hungry services an explicit limit. [Default memory](COMPATIBILITY.md#deliberate-limits)
+
 DockAir Compose prints each warning the gateway returns while creating a container. On the opt-in pod backend, the pod's own limits are also checked before any project resource is created.
 
 An offline check passed 40 upstream fixture files individually through Docker Compose
@@ -1316,6 +1318,56 @@ The separate [compose-rebuild fixture](../examples/compose-rebuild/README.md) pa
 | Cleanup | Watch stops before ownership-checked teardown; exact test image untagging disables GC; full SDK inventory restored |
 
 This case requires explicit `DOCKAIR_TEST_BUILD=1` and `DOCKAIR_TEST_COMPOSE_REBUILD=1` opt-ins and an already-running builder. It **writes shared BuildKit cache** and is deliberately not added to the build-free Phase 2 profile. Short generated project names leave room for Compose's temporary recreation name within the 63-character limit. See the [verification record](VERIFICATION.md) for failures found during fixture development, cleanup evidence and limits.
+
+## DockAir Compose on upstream projects (2026-11-28)
+
+On November 28, `dockair compose up -d --wait` ran every project of
+[docker/awesome-compose](https://github.com/docker/awesome-compose/tree/30f4b7f)
+at 30f4b7f and four upstream self-hosting stacks on stock Apple Container 1.7.1.
+Each project ran on its own through a private gateway, followed by `down -v`.
+n8n, Plausible and Authentik were verified earlier with both Compose clients,
+with the adjustments listed in the next section's table: the Docker Hub n8n
+image, an ext4 ClickHouse log volume and the opt-in ownership-aware guest. All
+seven self-hosting stacks therefore have a DockAir Compose pass.
+
+| Stack | Result | Setup |
+| --- | --- | --- |
+| Immich v3.4.1 | API ping `200` | `mem_limit: 3g` on `immich-server`. In the default 1 GiB VM the server stopped responding while it imported geodata |
+| Paperless-ngx at 4610171 | `302` to login | Upstream requires a generated `PAPERLESS_SECRET_KEY` in `docker-compose.env` |
+| Mattermost at 12bbeda, without nginx | Ping `200` | None |
+| Supabase at e709326 | All services healthy; Kong answers `401` | None |
+
+Of the 39 awesome-compose projects, 23 pass: angular, apache-php, django,
+fastapi, flask, flask-redis, minecraft, nextcloud-postgres,
+nextcloud-redis-mariadb, nginx-aspnet-mysql, nginx-flask-mongo, nginx-golang,
+nginx-golang-mysql, portainer, postgresql-pgadmin, react-express-mongodb,
+react-express-mysql, react-java-mysql, react-nginx, sparkjava, sparkjava-mysql,
+traefik-golang and wordpress-mysql. Docker Compose 5.8.0 passed 23 of the 37
+projects it ran on November 16, which excluded the two WasmEdge projects.
+nextcloud-postgres failed once, when its database exited, and passed on its rerun.
+
+Five projects are refused before any resource exists, each with its reason:
+pihole-cloudflared-DoH (a static IPAM address), plex (host networking),
+wireguard (sysctls) and the two WasmEdge projects (the `wasi/wasm` platform).
+
+The other eleven fail inside the application or its image, and the container
+logs show why:
+
+- PostgreSQL 18, now `postgres:latest`, refuses the old
+  `/var/lib/postgresql/data` mount: gitea-postgres, nginx-golang-postgres and
+  spring-postgres.
+- An image build step fails: `pip install` in nginx-wsgi-flask, `cargo fetch`
+  in react-rust-postgres and `yarn global add` in vuejs.
+- Newer software rejects the sample: Werkzeug 3 removed `url_quote`
+  (nginx-flask-mysql), Prometheus 3 rejects Alertmanager API v1
+  (prometheus-grafana), and the SQL Server image no longer has the
+  `/opt/mssql-tools/bin/sqlcmd` its health check calls (aspnet-mssql).
+- nginx-nodejs-redis sets `ignore-scripts` in `.npmrc`, so `npm start` exits 0
+  without starting the server.
+- In elasticsearch-logstash-kibana, Elasticsearch 7.16's JDK fails while
+  reading memory information, and the macOS AirPlay Receiver holds Logstash's
+  port 5000. DockAir now names that port in the start error.
+[Sweep record](VERIFICATION.md#compose-upstream-project-sweep)
 
 ## Real-world stacks (2026-11-16)
 
