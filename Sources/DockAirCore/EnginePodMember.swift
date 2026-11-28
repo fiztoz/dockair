@@ -115,7 +115,7 @@ struct EnginePodMember: Sendable {
         value.utf8.count == 64 && value.utf8.allSatisfy { (48...57).contains($0) || (97...102).contains($0) }
     }
 
-    private static func validatePodOptions(_ config: JSON) throws {
+    static func validatePodOptions(_ config: JSON) throws {
         // validateCreate validated the Docker field types and recognized options. Reject active
         // stock-only features instead of pretending empty Go wire defaults were explicit requests.
         try checkFields(

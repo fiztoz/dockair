@@ -433,7 +433,16 @@ public struct ComposeService: Sendable {
                 "deploy", "labels", "mac_address", "extra_hosts", "read_only", "tmpfs", "shm_size", "cap_add",
                 "cap_drop", "stop_signal", "stop_grace_period", "init", "ulimits", "links", "stdin_open", "tty",
                 "hostname", "group_add", "dns", "dns_search", "dns_opt", "post_start", "pre_stop", "label_file",
-            ]).union(usesEnginePod ? ["security_opt"] : []), at: "service \(name)")
+                "security_opt",
+                // Engine settings and client features decided in composeEngineSettings.
+                "annotations", "attach", "blkio_config", "cgroup", "cgroup_parent", "cpu_count", "cpu_percent",
+                "cpu_period", "cpu_quota", "cpu_rt_period", "cpu_rt_runtime", "cpu_shares", "cpuset",
+                "credential_spec", "device_cgroup_rules", "devices", "domainname", "external_links", "gpus", "ipc",
+                "isolation", "logging", "mem_reservation", "mem_swappiness", "memswap_limit", "models",
+                "oom_kill_disable", "oom_score_adj", "pid", "pids_limit", "pre_start", "privileged", "provider",
+                "pull_refresh_after", "runtime", "storage_opt", "sysctls", "umask", "use_api_socket", "userns_mode",
+                "uts", "volumes_from",
+            ]), at: "service \(name)")
         try validateTypes(
             service,
             strings: [
@@ -447,6 +456,7 @@ public struct ComposeService: Sendable {
                 "command", "entrypoint", "expose", "profiles", "extra_hosts", "cap_add", "cap_drop", "security_opt",
                 "links", "group_add", "dns", "dns_search", "dns_opt", "label_file",
             ])
+        try rejectComposeClientFeatures(service, name: name)
         platform = try platformScope.normalize(service["platform"].string)
         build =
             try service["build"] == .null
@@ -543,6 +553,7 @@ public struct ComposeService: Sendable {
         }
         if service["init"] != .null { host["Init"] = service["init"] }
         if service["security_opt"] != .null { host["SecurityOpt"] = service["security_opt"] }
+        try composeEngineSettings(service, name: name, body: &body, host: &host)
         let add = service["cap_add"].strings
         let drop = service["cap_drop"].strings
         if !add.isEmpty || !drop.isEmpty {
@@ -657,6 +668,8 @@ public struct ComposeService: Sendable {
         if service["healthcheck"] != .null { body["Healthcheck"] = try composeHealthcheck(service["healthcheck"]) }
         applyComposeLinks(links, project: project, index: 1, config: &body)
         try validateCreate(body, enginePod: usesEnginePod)
+        // Report pod-only limits now rather than after project networks and volumes exist.
+        if usesEnginePod { try EnginePodMember.validatePodOptions(body) }
         config = body
         var dependencies = try service["depends_on"].object.mapValues { edge in
             try composeFields(edge, ["condition", "required", "restart"], at: "service \(name) dependency")
@@ -725,9 +738,11 @@ private func composeResourceLimits(_ service: JSON) throws -> JSON {
     if resources != .null {
         try composeFields(resources, ["limits", "reservations"], at: "deploy.resources")
         try validateTypes(resources, maps: ["limits", "reservations"])
-        if !resources["reservations"].object.isEmpty { throw unsupported("Compose deploy resource reservations") }
     }
-    if limits != .null { try composeFields(limits, ["memory", "cpus"], at: "deploy.resources.limits") }
+    if limits != .null {
+        try composeFields(limits, ["memory", "cpus", "pids"], at: "deploy.resources.limits")
+        try validateTypes(limits, ints: ["pids"])
+    }
     func value(_ name: String, alias: String) throws -> JSON {
         let local = service[alias]
         let limit = limits[name]
@@ -765,6 +780,28 @@ private func composeResourceLimits(_ service: JSON) throws -> JSON {
             throw invalid("Compose cpus must be a whole vCPU count")
         }
         host["NanoCpus"] = .integer(count * 1_000_000_000)
+    }
+    // Compose 5.8 (create.go setLimits and setReservations) applies a pids limit only when it is
+    // positive, and sends memory and device reservations. CPU, pids and generic resource
+    // reservations only guide Swarm scheduling, so Compose leaves them out of the request.
+    if limits["pids"].int > 0 { host["PidsLimit"] = limits["pids"] }
+    let reservations = resources["reservations"]
+    if reservations != .null {
+        try composeFields(
+            reservations, ["cpus", "memory", "pids", "devices", "generic_resources"],
+            at: "deploy.resources.reservations")
+        try validateTypes(reservations, arrays: ["devices", "generic_resources"])
+        if reservations["memory"] != .null {
+            let bytes = try composeByteCount(reservations["memory"], field: "memory reservation")
+            if !bytes.isEmpty { host["MemoryReservation"] = bytes }
+        }
+        let devices = reservations["devices"].array.map { device -> JSON in
+            [
+                "Capabilities": [device["capabilities"]], "Count": device["count"], "DeviceIDs": device["device_ids"],
+                "Driver": device["driver"], "Options": device["options"],
+            ]
+        }
+        if !devices.isEmpty { host["DeviceRequests"] = .array(devices) }
     }
     return host
 }

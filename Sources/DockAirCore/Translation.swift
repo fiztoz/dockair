@@ -22,6 +22,7 @@ func validateCreate(_ q: JSON, enginePod: Bool = false) throws {
     try validateStopSettings(q)
     try validateHostname(q)
     let h = q["HostConfig"]
+    try validateHostSettingsDockAirHonors(h, enginePod: enginePod)
     try checkFields(
         h,
         allowed: [
@@ -29,7 +30,8 @@ func validateCreate(_ q: JSON, enginePod: Bool = false) throws {
             "NanoCpus",
             "ReadonlyRootfs", "AutoRemove", "Privileged", "CapAdd", "CapDrop", "Dns", "DnsSearch", "DnsOptions",
             "Tmpfs", "ShmSize", "Init", "RestartPolicy", "LogConfig", "ConsoleSize", "ExtraHosts", "Ulimits",
-            "SecurityOpt", "GroupAdd", "Links",
+            "SecurityOpt", "GroupAdd", "Links", "CgroupnsMode", "IpcMode", "Isolation", "PidsLimit", "UsernsMode",
+            "MemorySwap",
         ])
     try validateTypes(
         h, strings: ["NetworkMode"], bools: ["ReadonlyRootfs", "AutoRemove", "Privileged", "Init", "PublishAllPorts"],

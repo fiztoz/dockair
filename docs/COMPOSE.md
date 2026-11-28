@@ -130,11 +130,43 @@ for each of the other 46 with `docker compose config --format json`. Two source 
 handles. The remaining 44 survived normalization. For example, Compose
 read a `label_file` and emitted its label value, but kept the file path
 under the `label_file` key, which DockAir rejected at that checkpoint.
-DockAir has since accepted `label_file` ([label files](#find-resources-by-label)).
-Remeasured against the same schema, the stock parser recognizes 49 fields
-directly, two are normalized and 43 remain unmatched. Other gaps include `logging`,
-`ipc` and `pids_limit`. A property name can also have supported and
-unsupported values within DockAir. [Pinned service schema](https://github.com/compose-spec/compose-go/blob/v2.17.0/schema/compose-spec.json)
+[Pinned service schema](https://github.com/compose-spec/compose-go/blob/v2.17.0/schema/compose-spec.json)
+
+DockAir Compose now recognizes all 94 service properties, as described in [Service field support](#service-field-support). No field is
+silently dropped. Each one is either applied, accepted only when its value
+matches what every DockAir container already does, or rejected before any
+project resource exists with the reason it cannot work.
+
+### Service field support
+
+For each Engine-backed field, DockAir Compose builds the same container create
+request as Docker Compose 5.8.0. The gateway then makes the same decision for
+DockAir Compose, Docker Compose and the Docker CLI, and names the reason when it
+refuses a setting. Default and zero values always pass. Each container is its
+own Apple Container VM, so host namespaces, cgroup controls and host devices
+have nothing to attach to.
+
+| Fields | DockAir behavior |
+| --- | --- |
+| `privileged` | Grants every capability, the same as `cap_add: [ALL]` |
+| `logging` | The `json-file` driver is accepted. DockAir warns that it does not rotate logs with `max-size` or `max-file`. Other drivers are refused |
+| `security_opt` | `no-new-privileges` is accepted with a warning, because Apple Container cannot set it. Other options are refused |
+| `attach` | Accepted. `dockair compose up` never follows service output, so there is nothing to select |
+| `pull_refresh_after` | Accepted. Docker Compose 5.8.0 does not read it either, and `pull_policy: refresh` pulls on every `up` |
+| `cgroup`, `ipc`, `userns_mode`, `isolation`, `pids_limit`, `memswap_limit`, `oom_kill_disable`, `oom_score_adj`, `mem_swappiness` | Only values that match what every DockAir container already has are accepted: `cgroup: private`, `ipc: private` or `shareable`, `userns_mode: host` (Apple Container creates no user namespace), `isolation: default` in any case, an unlimited `pids_limit` (zero or negative), `memswap_limit` of `-1` or equal to `mem_limit` (guests have no swap device), `oom_kill_disable: false`, `oom_score_adj: 0` and `mem_swappiness: -1` |
+| `cpu_shares`, `cpu_period`, `cpu_quota`, `cpu_rt_period`, `cpu_rt_runtime`, `cpuset`, `cpu_count`, `cpu_percent` | Refused. Size a service with whole vCPUs through `cpus`. `cpu_count` and `cpu_percent` are Windows settings |
+| `mem_reservation` | Refused. `mem_limit` fixes the VM memory |
+| `deploy.resources` | `limits.memory` and whole `limits.cpus` size the VM. As in Docker Compose, CPU, pids and generic resource reservations are left out of the request because they only guide Swarm scheduling, and a `limits.pids` of zero or less is ignored. Memory and device reservations and a positive `limits.pids` are refused like `mem_reservation`, `devices` and `pids_limit` |
+| `pid`, `uts`, `volumes_from` | Refused. Namespaces and anonymous disks cannot be shared between VMs. Share data through named volumes |
+| `devices`, `device_cgroup_rules`, `gpus` | Refused. Apple Container passes no host devices, CDI devices or GPUs into a VM |
+| `blkio_config`, `cgroup_parent`, `storage_opt`, `sysctls`, `annotations`, `runtime`, `domainname` | Refused, each with its reason |
+| `umask` | Refused, as Docker Compose does for any Docker Engine before 29.8. DockAir reports Engine 26.1.0 |
+| `external_links` | Refused. Links must name services of the same project and network |
+| `pre_start` | Refused. Docker Compose shares the service volumes with each hook through `volumes_from`. Use a one-off service and `depends_on` with `condition: service_completed_successfully` |
+| `use_api_socket` | Refused. Bind-mount `/var/run/docker.sock` instead. DockAir connects it to its own socket, without injecting registry credentials |
+| `models`, `provider`, `credential_spec` | Refused. They need Docker Model Runner, a Compose provider plugin or a Windows host |
+
+DockAir Compose prints each warning the gateway returns while creating a container. On the opt-in pod backend, the pod's own limits are also checked before any project resource is created.
 
 An offline check passed 40 upstream fixture files individually through Docker Compose
 5.8.0 and DockAir. Docker Compose normalized 37 as standalone projects. DockAir

@@ -312,7 +312,7 @@ func composeProjectPreservesDollarsFromTheComposePlugin() async throws {
     project["services"]["missing"]["depends_on"] = ["cache": edge]
     #expect(throws: APIError.self) { try ComposeProject(config: project.data()) }
     project = baseline
-    project["services"]["cache"]["privileged"] = true
+    project["services"]["cache"]["pid"] = "host"
     #expect(throws: APIError.self) { try ComposeProject(config: project.data()) }
     project = baseline
     project["networks"]["default"]["external"] = true

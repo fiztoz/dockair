@@ -38,6 +38,33 @@ python3 examples/compose-rebuild/verify-label-files.py --client docker --dockair
 
 [Native verifier](../examples/compose-rebuild/verify-label-files.py) · [Label usage](COMPOSE.md#find-resources-by-label)
 
+## Compose service field support
+
+On November 28, 2026, DockAir Compose and Docker Compose 5.8.0 each passed
+the engine-settings verifier on stock Apple Container 1.7.1. The service set
+`privileged`, `json-file` logging with `max-size` and `no-new-privileges`. It
+also used values that restate DockAir's behavior: `cgroup: private`,
+`ipc: private`, `userns_mode: host`, `isolation: default`, `pids_limit: -1`,
+`attach: false` and a CPU reservation. The service started, and the guest's
+effective capabilities included `CAP_SYS_ADMIN`. Both clients printed the
+gateway's warnings that log rotation and `no-new-privileges` are not applied.
+Adding `cpu_shares: 512` failed with the CPU shares reason. With DockAir
+Compose the running container kept its ID. Both clients removed the project.
+The native containers, networks and volumes then matched the inventory taken
+before the runs.
+
+Unit tests cover all 94 service fields. For each mapped field, the Engine
+request matches Docker Compose 5.8.0's `create.go`. A refused field names its
+reason before any project resource exists, and the Docker CLI reaches the same
+gateway rules. `make check` passed with 1069 Swift tests.
+
+```sh
+python3 examples/compose-migration/verify-engine-settings.py --client dockair --dockair .build/release/dockair
+python3 examples/compose-migration/verify-engine-settings.py --client docker --dockair .build/release/dockair
+```
+
+[Native verifier](../examples/compose-migration/verify-engine-settings.py) · [Field support](COMPOSE.md#service-field-support)
+
 ## Compose lifecycle hooks and interactive one-offs
 
 On November 28, 2026, Docker Compose 5.8.0 and DockAir Compose each wrote

@@ -690,8 +690,13 @@ public struct ComposeOrchestrator: Sendable {
             try await inheritImageVolumes(from: old, image: image, config: &config)
             path += "&dockair-inherit-from=" + old["Id"].string
         }
-        let id = try await request(path, method: "POST", body: config)["Id"].string
+        let created = try await request(path, method: "POST", body: config)
+        let id = created["Id"].string
         guard !id.isEmpty else { throw APIError(502, "missing container ID for \(service.name)") }
+        // Docker Compose reports create warnings, such as settings DockAir accepts but cannot apply.
+        for warning in created["Warnings"].strings {
+            FileHandle.standardError.write(Data("Warning: service \(service.name): \(warning)\n".utf8))
+        }
         return id
     }
 
