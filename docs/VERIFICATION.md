@@ -19,6 +19,71 @@ next full run passed all 15 cases. The preflight and postflight both recorded
 Apple vmnet bridge fault described in [NETWORK_BRIDGE_COLLISION.md](NETWORK_BRIDGE_COLLISION.md).
 `make check` passed 1069 Swift tests, 183 Node tests and 15 Bun tests.
 
+## Official Dev Container templates
+
+On November 29, 2026, the 40 templates in devcontainers/templates at 21724ab ran
+through Dev Containers CLI 0.89.0 and a private gateway on stock Apple Container
+1.7.1. The harness repeated that repository's CI steps
+(`.github/workflows/test-pr.yaml`):
+
+1. Substitute each option's default.
+2. Copy `test/<id>` and `test-utils.sh` into `test-project`.
+3. Run `devcontainer up --id-label test-container=<id>`.
+4. Stub the extension folders.
+5. Run the template's `test.sh` through `devcontainer exec`.
+
+It then removed the template's containers, Compose networks and volumes, and
+any image the template had added. Client tools ran with a scratch `HOME`, so a
+host-side `initializeCommand` could not touch the real home folder. The ten
+templates that use `network_mode: service:db` each ran on a fresh pod gateway
+(`DOCKAIR_ENGINE_POD_PROJECT` and `COMPOSE_PROJECT_NAME` both set to `<id>-dc`), with a pod
+bundle built from the same checkout.
+
+With every fix in place, the 37 templates that have arm64 images gave these results:
+
+- **26 passed on a stock gateway.**
+- **6 passed on pod gateways.**
+- **4 could not download their base images:** `anaconda`, `anaconda-postgres`, `miniconda` and `miniconda-postgres`.
+- **1 open DockAir issue: `dotnet-postgres`.** BuildKit reported `failed to copy: the connection is draining` while exporting its image back to DockAir.
+
+The `docker-existing-*` templates ran with a minimal Dockerfile or Compose file, because upstream CI skips them. Three templates have no arm64 image and were not counted:
+
+- `powershell` (`mcr.microsoft.com/powershell:lts-debian-12`)
+- `universal` (`devcontainers/universal:6-linux`)
+- `dotnet-mssql` (`mssql/server:2019-latest`, behind the arm64-only pod gateway)
+
+The built-in builder's cache grew to 34 GB during the sweep. `docker builder prune --all` through DockAir returned that space to the Mac.
+
+Earlier runs in the same sweep found the DockAir gaps fixed in this change:
+- `seccomp=unconfined` from the Go, Rust and C++ images, refused before.
+- The 72-character `dind-var-lib-docker-${devcontainerId}` volume.
+- The docker-in-docker Feature. Its inner `dockerd` stopped first on
+  `chmod /var/lib/docker: operation not permitted` (a shared directory), then on
+  read-only `/proc/sys/net/ipv4/ip_forward`.
+- Apple's 1 GiB default VM: minikube refused to start (`RSRC_INSUFFICIENT_CONTAINER_MEMORY`, 1800 MiB required) and `yarn` was
+  killed in typescript-node.
+- BuildKit's `failed to copy: ... only one connection allowed` in
+  miniconda-based and dotnet-postgres builds.
+- `docker pull` waiting for hours on a stalled Apple image transfer.
+
+A debug handler on the BuildKit links traced the session failures to NIO's
+`ExcessiveControlFrames` heuristic, which gRPC's local PINGs tripped. With the per-millisecond limit, the
+miniconda Dockerfile on a 577 MB local base built three times with no link errors.
+
+Registry transfers from `mcr.microsoft.com` repeatedly failed in Apple's image service with
+`StreamClosed(... HTTP2ErrorCode<0x8 Cancel>)` after one to three minutes. Apple's
+`container image pull` failed the same way, while a plain HTTP/1.1 download of the same layer
+from the same CDN host streamed steadily. The go and dotnet images transferred on other attempts.
+
+```sh
+python3 -I examples/devcontainers/run-templates.py --dockair .build/release/dockair \
+  --templates ../templates --out results.jsonl alpine debian ...
+python3 -I examples/devcontainers/run-templates.py --dockair .build/release/dockair \
+  --templates ../templates --out pod.jsonl --pod-host bin/dockair-pod/host.py postgres php-mariadb ...
+```
+
+[Harness](../examples/devcontainers/run-templates.py) · [Template results](DEVCONTAINERS.md#official-templates)
+
 ## Dev Containers property matrix
 
 On November 29, 2026, Dev Containers CLI 0.89.0 passed the property verifier on

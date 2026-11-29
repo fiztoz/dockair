@@ -32,6 +32,44 @@ image, then checks each effect inside the container.
 | `hostRequirements` | Without `--memory` or `--cpus`, a Dev Container's VM gets at least 4 GiB instead of Apple's 1 GiB default, and more when `memory` or `cpus` ask, never below the configured default and never above the Mac, with a create warning. Apple adds one vCPU of overhead to each VM. `storage` is not enforced. Apple VMs have no GPUs, so `gpu` is skipped as the CLI does for an engine without GPU runtimes, and `--gpu-availability all` is refused |
 | `forwardPorts`, `portsAttributes`, `otherPortsAttributes`, `customizations`, `secrets`, `name`, `$schema` | Used by the editor or CLI only; DockAir keeps them in the `devcontainer.metadata` label |
 
+## Official templates
+
+On November 29, 2026, the 40 templates in
+[devcontainers/templates](https://github.com/devcontainers/templates) at
+21724ab ran through DockAir the way that repository's own CI tests them. Each
+template's option defaults were substituted and its `test/<id>` folder was copied
+in. Then `devcontainer up --id-label` ran, and the template's own `test.sh` ran
+through `devcontainer exec`. Dev Containers CLI 0.89.0 used a private gateway on
+stock Apple Container 1.7.1. 37 templates have arm64 images, so they can run on
+Apple Silicon. 32 of them passed their own tests. Four others could not download their base images from `mcr.microsoft.com`, and `dotnet-postgres` fails while exporting its image, which is an open DockAir issue.
+
+| Result | Templates |
+| --- | --- |
+| Pass on a stock gateway | 26: `alpine`, `debian`, `ubuntu`, `markdown`, `python`, `ruby`, `php`, `javascript-node`, `typescript-node`, `java`, `dotnet`, `dotnet-fsharp`, `go`, `rust`, `cpp`, `jekyll`, `docker-in-docker`, `docker-outside-of-docker`, `docker-outside-of-docker-compose`, `docker-existing-dockerfile`, `docker-existing-docker-compose`, `kubernetes-helm`, `kubernetes-helm-minikube`, `javascript-node-postgres`, `java-postgres`, `ruby-rails-postgres` |
+| Pass on a [pod gateway](#cold-start-the-official-postgresql-template) | 6: `postgres`, `go-postgres`, `rust-postgres`, `cpp-mariadb`, `php-mariadb`, `javascript-node-mongo` |
+| Not verified: registry transfer | `anaconda`, `anaconda-postgres`, `miniconda` and `miniconda-postgres` could not download their arm64 base images. Apple Container's image service, and its own `container image pull`, lost the transfer from Microsoft's CDN with an HTTP/2 `Cancel` after one to three minutes. The `miniconda` Dockerfile was verified on a local base instead |
+| Open issue | `dotnet-postgres` builds its image, then BuildKit reports `failed to copy: the connection is draining` while it sends the image back to DockAir |
+| Not runnable on Apple Silicon | `powershell` and `universal` use amd64-only images: a Feature build on top of `powershell` needs an arm64 base, as with Docker, and `universal` is an amd64-only image of more than 10 GB. `dotnet-mssql` runs SQL Server, an amd64-only image, and shares its network namespace, which needs the arm64-only pod gateway |
+
+Ten Compose templates put the editor in the database's network namespace
+(`network_mode: service:db`). They ran on a gateway started with
+`DOCKAIR_ENGINE_POD_PROJECT` and the same `COMPOSE_PROJECT_NAME`. A stock gateway
+refuses them, and its error names that setting. `docker-existing-dockerfile` and
+`docker-existing-docker-compose` extend a project's own Dockerfile or Compose
+file, so upstream CI skips them. Here each got a minimal project based on
+`mcr.microsoft.com/devcontainers/base:bookworm`.
+
+The sweep found these DockAir gaps, now fixed:
+
+- **Go, Rust and C++ images and Features:** they request `seccomp=unconfined`.
+- **docker-in-docker and kubernetes-helm-minikube:**
+  - their Feature volume names are longer than 63 characters;
+  - the inner Docker needs ext4 storage at `/var/lib/docker` and a writable `/proc/sys`.
+- **kubernetes-helm-minikube and typescript-node:** minikube and `yarn` needed more than Apple's default 1 GiB. Dev Containers now get at least 4 GiB.
+- **BuildKit session drops (`only one connection allowed`), first seen in miniconda, miniconda-postgres and dotnet-postgres:** an HTTP/2 rate limit closed the build session. The fix was verified with the miniconda Dockerfile on a local base, since those templates could not download their images.
+
+[Template results](VERIFICATION.md#official-dev-container-templates)
+
 ## Image-based workflow
 
 The [configuration](../examples/devcontainers/.devcontainer/devcontainer.json) uses the existing Alpine image, root, a 256 MiB memory limit, one vCPU, and no environment probe or UID update. The [native scenario](../examples/devcontainers/verify.mjs) runs against a private DockAir gateway and a temporary workspace copied from the example.
