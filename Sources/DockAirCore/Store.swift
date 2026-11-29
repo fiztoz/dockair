@@ -36,6 +36,8 @@ public struct ContainerRecord: Codable, Sendable {
     public var restartCount: Int = 0
     public var manuallyStopped: Bool = false
     public var restartPending: Bool = false
+    /// The VM size DockAir chose from Dev Container `hostRequirements` when no limit was set.
+    var requirementSize: RequirementSize?
     enum CodingKeys: String, CodingKey {
         case id = "ID"
         case name = "Name"
@@ -59,6 +61,7 @@ public struct ContainerRecord: Codable, Sendable {
         case restartCount = "RestartCount"
         case manuallyStopped = "ManuallyStopped"
         case restartPending = "RestartPending"
+        case requirementSize = "RequirementSize"
     }
 }
 public struct ResolvedMount: Codable, Sendable {
@@ -117,6 +120,7 @@ extension ContainerRecord {
         restartCount = try c.decodeIfPresent(Int.self, forKey: .restartCount) ?? 0
         manuallyStopped = try c.decodeIfPresent(Bool.self, forKey: .manuallyStopped) ?? false
         restartPending = try c.decodeIfPresent(Bool.self, forKey: .restartPending) ?? false
+        requirementSize = try c.decodeIfPresent(RequirementSize.self, forKey: .requirementSize)
     }
 }
 public struct Snapshot: Codable, Sendable {

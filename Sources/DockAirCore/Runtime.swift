@@ -23,6 +23,8 @@ extension RuntimeProcess {
 
 /// The Docker layer depends on this port; the production adapter uses Apple's XPC clients.
 public protocol ContainerRuntime: Sendable {
+    /// The VM size a container gets when its request sets no limit.
+    var defaultVMSize: VMSize { get }
     func health() async throws -> JSON
     func containers() async throws -> [JSON]
     func container(_ name: String) async throws -> JSON
@@ -246,6 +248,12 @@ public struct NativeRuntime: ContainerRuntime {
             registry: loaded.registry, vminit: vminit)
     }
 
+    /// Apple's `Parser.resources` starts from the configured `[container]` defaults.
+    public var defaultVMSize: VMSize {
+        VMSize(
+            memory: Int64(config.container.memory.measurement.converted(to: .mebibytes).value) << 20,
+            cpus: Int64(config.container.cpus))
+    }
     public func health() async throws -> JSON { try JSON.encode(await ClientHealthCheck.ping(timeout: .seconds(5))) }
     public func containers() async throws -> [JSON] {
         try await client.list().map { try JSON.encode(ManagedContainer($0)) }
@@ -304,9 +312,10 @@ public struct NativeRuntime: ContainerRuntime {
         )
         // The full initializer did not assign useInit before 1.6.0; keep it explicit.
         management.useInit = h["Init"].bool
+        let sized = record.requirementSize
         let resource = Flags.Resource(
-            cpus: h["NanoCpus"].int > 0 ? h["NanoCpus"].int / 1_000_000_000 : nil,
-            memory: h["Memory"].int > 0 ? String(h["Memory"].int) : nil)
+            cpus: h["NanoCpus"].int > 0 ? h["NanoCpus"].int / 1_000_000_000 : sized?.cpus,
+            memory: h["Memory"].int > 0 ? String(h["Memory"].int) : sized?.memory.map { String($0) })
         let selected = management
         // The server snapshots the image from the description resolved here,
         // so a retag in between must re-resolve both steps together.

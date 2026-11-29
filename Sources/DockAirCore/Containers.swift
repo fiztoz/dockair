@@ -154,6 +154,8 @@ extension Gateway {
         try mergeProcessDefaults(&config, image: imageConfig)
         mergeImageConfig(&config, image: imageConfig)
         try mergeHealthcheck(&config, image: imageConfig)
+        let (requirementSize, sizeWarning) = devContainerVMSize(config, defaults: runtime.defaultVMSize)
+        if let sizeWarning { warnings.append(sizeWarning) }
         var volumes = config["Volumes"].object
         for target in imageConfig["Volumes"].object.keys { volumes[target] = [:] }
         config["Volumes"] = .object(volumes)
@@ -196,6 +198,7 @@ extension Gateway {
             created: Date().ISO8601Format(.init(includingFractionalSeconds: true)),
             config: config, platform: platform, mounts: mounts)
         record.serviceLinks = serviceLinks.isEmpty ? nil : serviceLinks
+        record.requirementSize = requirementSize
         record.internalAttachments = internalNames.isEmpty ? nil : internalNames
         var nativeCreated = false
         do {
