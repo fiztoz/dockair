@@ -240,7 +240,9 @@ func nativeNetwork(_ name: String) throws -> String {
     return name
 }
 
-func resolveContainerNetwork(_ config: inout JSON, networks: [String: JSON]) throws -> String {
+func resolveContainerNetwork(_ config: inout JSON, networks: [String: JSON], composeProject: String? = nil) throws
+    -> String
+{
     func resolve(_ reference: String) throws -> String {
         // Older stores may already have a managed network named after the built-in Docker ID.
         if reference == "dockair-default", !networks.values.contains(where: { $0["Name"].string == reference }) {
@@ -249,6 +251,16 @@ func resolveContainerNetwork(_ config: inout JSON, networks: [String: JSON]) thr
         return try nativeNetwork(networks[reference]?["Name"].string ?? reference)
     }
     let hostMode = config["HostConfig"]["NetworkMode"].string
+    // Docker Compose sends `network_mode: service:db` as `container:<id>`. Separate VMs cannot share
+    // a network namespace; a gateway that runs the project as one Compose pod can.
+    if hostMode.hasPrefix("container:"), let project = composeProject,
+        (try? ComposePodPlan.validateProjectName(project)) != nil
+    {
+        throw unsupported(
+            "container network sharing (Compose network_mode: service or container) on a stock gateway; "
+                + "run Compose project \(project) on its own gateway started with DOCKAIR_ENGINE_POD_PROJECT=\(project)"
+        )
+    }
     var network = try resolve(hostMode)
     let endpoints = config["NetworkingConfig"]["EndpointsConfig"].object
     var normalized: [String: JSON] = [:]

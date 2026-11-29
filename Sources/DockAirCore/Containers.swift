@@ -151,6 +151,8 @@ extension Gateway {
                     + " (linux/arm64/v8) and no specific platform was requested")
         }
         let imageConfig = variant["config"]["config"]
+        // The pod gateway routes by the request's own Compose label, not one a built image carries.
+        let requestedProject = config["Labels"]["com.docker.compose.project"].optionalString
         try mergeProcessDefaults(&config, image: imageConfig)
         mergeImageConfig(&config, image: imageConfig)
         try mergeHealthcheck(&config, image: imageConfig)
@@ -162,7 +164,8 @@ extension Gateway {
         let requestedNetworks = Set(config["NetworkingConfig"]["EndpointsConfig"].object.keys)
             .union([config["HostConfig"]["NetworkMode"].string])
         try await rejectPodNetworkAttachments(requestedNetworks)
-        let network = try resolveContainerNetwork(&config, networks: snapshot.networks)
+        let network = try resolveContainerNetwork(
+            &config, networks: snapshot.networks, composeProject: requestedProject)
         let serviceLinks = try resolveContainerLinks(config, network: network, snapshot: snapshot)
         var attachments = Set(config["NetworkingConfig"]["EndpointsConfig"].object.keys)
         if attachments.isEmpty { attachments.insert(network == "default" ? "bridge" : network) }
