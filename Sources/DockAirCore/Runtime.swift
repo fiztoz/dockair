@@ -587,12 +587,23 @@ public struct NativeRuntime: ContainerRuntime {
             }
         }
         let image: ClientImage
+        let config = config
+        let nativePlatform = try nativePlatform(platform)
         do {
-            image = try await ClientImage.pull(
-                reference: reference, platform: try nativePlatform(platform), containerSystemConfig: config,
-                progressUpdate: { events in
-                    if let update = tracker.update(events) { continuation.yield(update) }
-                })
+            image = try await withProgressDeadline(
+                idle: pullStallLimit,
+                stalled: APIError(
+                    504,
+                    "Apple Container's image service received nothing for \(reference) in 5 minutes;"
+                        + " the registry transfer stalled. Retry the pull")
+            ) { progressed in
+                try await ClientImage.pull(
+                    reference: reference, platform: nativePlatform, containerSystemConfig: config,
+                    progressUpdate: { events in
+                        progressed()
+                        if let update = tracker.update(events) { continuation.yield(update) }
+                    })
+            }
         } catch {
             continuation.finish()
             await publisher.value
