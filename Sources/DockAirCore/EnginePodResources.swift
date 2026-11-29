@@ -81,7 +81,7 @@ extension Gateway {
         guard ownsEnginePodResource(body), let project = enginePodProject else { return nil }
         try ComposePodPlan.validateProjectName(project)
         let name = body["Name"].string
-        try checkName(name, limit: 64)
+        try checkName(name, limit: enginePodVolumeNameLimit)
         try checkName(body["Labels"]["com.docker.compose.volume"].string, limit: nil)
         guard ["", "local"].contains(body["Driver"].string), body["DriverOpts"].isEmpty else {
             throw unsupported("Compose pod volume driver options")
@@ -145,7 +145,7 @@ extension Gateway {
             throw conflict("project volume belongs to a different gateway project")
         }
         try ComposePodPlan.validateProjectName(project)
-        try checkName(name, limit: 64)
+        try checkName(name, limit: enginePodVolumeNameLimit)
         let snapshot = store.snapshot()
         guard let current = snapshot.enginePodVolumes[name], current == volume else {
             throw conflict("project volume changed before removal: " + name)

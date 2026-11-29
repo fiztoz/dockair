@@ -44,8 +44,13 @@ func longContainerNameDockerClient() async throws {
         #expect(try await docker.run(["rename", limit, renamed]).code == 0)
         #expect(store.snapshot().containers.values.first { $0.name == renamed }?.runtimeName == limit)
 
+        // Volume names follow Moby's local driver, which has no 63-character limit; networks keep it.
         let volume = try await docker.run(["volume", "create", String(repeating: "v", count: 64)])
-        #expect(volume.code != 0 && String(decoding: volume.stderr, as: UTF8.self).contains("1–63"))
+        #expect(volume.code == 0, "\(String(decoding: volume.stderr, as: UTF8.self))")
+        let tooLong = try await docker.run(["volume", "create", String(repeating: "v", count: 256)])
+        #expect(tooLong.code != 0 && String(decoding: tooLong.stderr, as: UTF8.self).contains("1–255"))
+        let network = try await docker.run(["network", "create", String(repeating: "n", count: 64)])
+        #expect(network.code != 0 && String(decoding: network.stderr, as: UTF8.self).contains("1–63"))
         await server.stop()
     } catch {
         await server.stop()

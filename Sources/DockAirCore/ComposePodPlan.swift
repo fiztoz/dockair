@@ -50,7 +50,7 @@ public struct ComposePodPlan: Sendable {
             guard !spec["external"].bool, spec["name"] == .string(name + "_" + key),
                 spec["driver"] == .null || spec["driver"] == "local"
             else { throw invalid("pod volume \(key) must be local and project-owned with its default name") }
-            try checkName(spec["name"].string, limit: 64)
+            try checkName(spec["name"].string, limit: enginePodVolumeNameLimit)
             volumes[key] = spec["name"].string
         }
         var owners: [String: String] = [:]

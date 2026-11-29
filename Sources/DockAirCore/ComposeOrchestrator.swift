@@ -1401,7 +1401,7 @@ extension Store {
     /// Its filesystem identity also covers volumes created by older versions, without changing
     /// their labels or adopting ownership. A same-name replacement gets a new directory identity.
     func externalVolumeInstance(_ name: String) throws -> String {
-        try checkName(name)
+        try checkName(name, limit: volumeNameLimit)
         var info = stat()
         guard lstat(directory + "/volumes/" + name, &info) == 0, info.st_mode & S_IFMT == S_IFDIR,
             info.st_uid == getuid()

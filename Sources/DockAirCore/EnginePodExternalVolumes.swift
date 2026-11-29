@@ -15,7 +15,7 @@ extension Store {
     func enginePodExternalDirectory(_ name: String) throws -> JSON? {
         let snapshot = snapshot()
         guard let volume = snapshot.volumes[name] else { return nil }
-        try checkName(name)
+        try checkName(name, limit: volumeNameLimit)
         let parent = directory + "/volumes/" + name
         let path = parent + "/_data"
         guard volume["Name"] == .string(name), volume["Driver"] == "local", volume["Scope"] == "local",

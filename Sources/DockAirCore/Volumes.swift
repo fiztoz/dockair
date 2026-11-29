@@ -28,7 +28,7 @@ extension Store {
         if snapshot.enginePodVolumes.keys.contains(where: { $0.lowercased() == name.lowercased() }) {
             throw conflict("a stock container cannot claim a project-owned volume: " + name)
         }
-        try checkName(name)
+        try checkName(name, limit: volumeNameLimit)
         guard driver.isEmpty || driver == "local" else { throw unsupported("custom volume drivers") }
         let size = try linuxVolumeSize(options)
         if let volume = snapshot.volumes[name] { return (volume, false) }
@@ -77,7 +77,7 @@ extension Store {
         where record.id != ignoringContainer && record.mounts.contains(where: { $0.name == name }) {
             throw conflict("volume \(name) is in use by container \(record.name)")
         }
-        try checkName(name)
+        try checkName(name, limit: volumeNameLimit)
         let directory = directory + "/volumes/" + name
         let trash = self.directory + "/volumes/.removed-" + newID()
         let renamed = rename(directory, trash) == 0

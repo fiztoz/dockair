@@ -111,7 +111,7 @@ func unsupported(_ feature: String) -> APIError {
     APIError(501, "DockAir \(dockAirVersion) does not support \(feature); see docs/COMPATIBILITY.md")
 }
 /// Moby's name characters (`daemon/names`). Container names have no length limit there, so
-/// callers pass `limit: nil` for them; network and volume names keep 63.
+/// callers pass `limit: nil` for them; network names keep 63.
 func checkName(_ name: String, limit: Int? = 63) throws {
     guard name.count <= limit ?? .max,
         name.range(of: "^[A-Za-z0-9][A-Za-z0-9_.-]*$", options: .regularExpression) != nil
@@ -121,6 +121,12 @@ func checkName(_ name: String, limit: Int? = 63) throws {
             "name must be \(length)letters, digits, dots, underscores or hyphens, starting with a letter or digit")
     }
 }
+/// Moby's local volume driver sets no length limit; each name is one APFS directory name, at
+/// most 255 bytes. Dev Containers names Feature volumes after its 52-character
+/// `${devcontainerId}`, so `dind-var-lib-docker-${devcontainerId}` is already 72 characters.
+let volumeNameLimit = 255
+/// A Compose pod keeps each project volume as one `<name>.ext4` file.
+let enginePodVolumeNameLimit = volumeNameLimit - 5
 func checkReference(_ ref: String) throws {
     guard !ref.isEmpty, !ref.hasPrefix("-"), !ref.contains(where: { $0.isWhitespace || $0 == "\0" }) else {
         throw invalid("invalid image reference")

@@ -212,3 +212,38 @@ func nativeWorkingDirectoryVolume() async throws {
         throw error
     }
 }
+
+/// Dev Containers names Feature volumes after its 52-character `${devcontainerId}`, and Moby's
+/// local driver sets no length limit, so 72-character names must work. Networks keep 63.
+@Test func volumeNamesFollowMobyBeyondSixtyThreeCharacters() throws {
+    let directory = try temporaryDirectory()
+    defer { try? FileManager.default.removeItem(atPath: directory) }
+    let store = try Store(directory: directory)
+    let dind = "dind-var-lib-docker-" + String(repeating: "0a1b2c3d", count: 6) + "4e5f"
+    #expect(dind.count == 72)
+    let (volume, created) = try store.createVolume(name: dind)
+    #expect(created && volume["Name"].string == dind)
+    let bind = dind + ":/var/lib/docker"
+    let (mounts, _) = try store.resolveMounts(["HostConfig": ["Binds": [.string(bind)]]])
+    #expect(mounts.first?.name == dind)
+    _ = try store.createVolume(name: String(repeating: "v", count: volumeNameLimit))
+    for name in [dind, String(repeating: "v", count: volumeNameLimit)] {
+        try store.removeVolume(name)
+        #expect(store.snapshot().volumes[name] == nil)
+    }
+    #expect(throws: APIError.self) { try store.createVolume(name: String(repeating: "v", count: volumeNameLimit + 1)) }
+    func project(volume: String, network: String) throws -> ComposeProject {
+        let model: JSON = [
+            "name": "demo", "volumes": ["v": ["name": .string(volume)]], "networks": ["n": ["name": .string(network)]],
+            "services": [
+                "app": [
+                    "image": "alpine", "networks": ["n": [:]],
+                    "volumes": [["type": "volume", "source": "v", "target": "/v"]],
+                ]
+            ],
+        ]
+        return try ComposeProject(config: model.data())
+    }
+    #expect(try project(volume: dind, network: "net").volumes["v"] == dind)
+    #expect(throws: APIError.self) { try project(volume: dind, network: String(repeating: "n", count: 64)) }
+}

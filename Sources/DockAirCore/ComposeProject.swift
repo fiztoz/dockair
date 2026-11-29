@@ -326,7 +326,7 @@ func composeResourceNames(_ definitions: JSON, network: Bool) throws -> [String:
             resource["ipam"].object.isEmpty
         else { throw unsupported("custom Compose resource drivers or IPAM") }
         let name = resource["name"].string
-        try checkName(name)
+        try checkName(name, limit: network ? 63 : volumeNameLimit)
         if network && ["bridge", "default", "none", "host"].contains(name.lowercased()) {
             throw invalid("the Compose network name must identify a project network")
         }
