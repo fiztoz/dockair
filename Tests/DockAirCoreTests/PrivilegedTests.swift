@@ -7,6 +7,9 @@ import Testing
     #expect(nativeCapabilities(["Privileged": true, "CapAdd": ["NET_ADMIN"], "CapDrop": ["CHOWN"]]) == (["ALL"], []))
     #expect(nativeCapabilities(["CapAdd": ["NET_ADMIN"], "CapDrop": ["CHOWN"]]) == (["NET_ADMIN"], ["CHOWN"]))
     try validateCreate(["Image": "alpine:3.22", "HostConfig": ["Privileged": true]])
+    // Like Moby, privileged drops the read-only and masked /proc paths; others keep Apple's defaults.
+    #expect(nativeProcPaths(["Privileged": true]) == ([], []))
+    #expect(nativeProcPaths(["CapAdd": ["SYS_ADMIN"]]) == (nil, nil))
 }
 
 /// Testcontainers for Java starts Ryuk with `--privileged` by default.

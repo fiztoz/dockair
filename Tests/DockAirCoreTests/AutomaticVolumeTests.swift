@@ -247,3 +247,20 @@ func nativeWorkingDirectoryVolume() async throws {
     #expect(try project(volume: dind, network: "net").volumes["v"] == dind)
     #expect(throws: APIError.self) { try project(volume: dind, network: String(repeating: "n", count: 64)) }
 }
+
+/// The Dev Containers docker-in-docker Feature mounts a named volume at /var/lib/docker.
+@Test func undecidedVolumesBecomeExt4AtTheInnerDockerStorage() throws {
+    let directory = try temporaryDirectory()
+    defer { try? FileManager.default.removeItem(atPath: directory) }
+    let store = try Store(directory: directory)
+    let (mounts, created) = try store.resolveMounts([
+        "HostConfig": ["Mounts": [["Type": "volume", "Source": "dind-var-lib-docker-x", "Target": "/var/lib/docker"]]]
+    ])
+    #expect(created == ["dind-var-lib-docker-x"])
+    #expect(mounts.first?.filesystem == "ext4")
+    // Other undeclared paths keep the shared directory.
+    let (shared, _) = try store.resolveMounts([
+        "HostConfig": ["Mounts": [["Type": "volume", "Source": "cache", "Target": "/var/lib/docker-cache"]]]
+    ])
+    #expect(shared.first?.filesystem == nil)
+}

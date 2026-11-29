@@ -337,6 +337,7 @@ public struct NativeRuntime: ContainerRuntime {
             }
             native.mounts = try nativeShareMounts(native.mounts, ownershipBinds: ownershipBinds)
             native.labels = nativeLabels(record)
+            (native.readonlyPaths, native.maskedPaths) = nativeProcPaths(h)
             let hostname = attachmentHostname(record)
             let endpoints = q["NetworkingConfig"]["EndpointsConfig"]
             for (index, attachment) in native.networks.enumerated() {
@@ -782,6 +783,13 @@ func validateNativeResources(memory: Int64, nanoCPUs: Int64) throws {
         if memory > 0 { try ContainerConfiguration.Resources.validate(memoryInBytes: UInt64(memory)) }
         if nanoCPUs > 0 { try ContainerConfiguration.Resources.validate(cpus: nanoCPUs / 1_000_000_000) }
     } catch { throw runtimeError(error) }
+}
+
+/// Moby's privileged mode also drops the OCI read-only and masked paths (`oci.WithPrivileged`),
+/// so the workload can write `/proc/sys`: Docker in Docker enables IP forwarding there. Nil
+/// keeps Apple's default set, which leaves `/proc/sys` read-only even with every capability.
+func nativeProcPaths(_ host: JSON) -> (readonly: [String]?, masked: [String]?) {
+    host["Privileged"].bool ? ([], []) : (nil, nil)
 }
 
 /// Moby gives a privileged container every capability and ignores CapAdd and CapDrop

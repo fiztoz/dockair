@@ -215,6 +215,7 @@ extension Store {
                         // Valkey declare none but `chown` their working directory.
                         let data =
                             declared.contains { target == $0 || target.hasPrefix($0 + "/") }
+                            || linuxEngineStoragePaths.contains(target)
                             || (workingDirectory.hasPrefix("/") && workingDirectory != "/"
                                 && target == workingDirectory)
                         volume = try settleVolumeBacking(
@@ -314,6 +315,12 @@ func bindVolumeDisk(_ folder: String) throws -> (disk: String, new: Bool)? {
     else { throw conflict("bind volume disk is not a regular file owned by this user: \(disk)") }
     return (disk, false)
 }
+
+/// An inner container engine keeps owned files and overlay layers here, which an Apple shared
+/// directory cannot hold: Docker in Docker fails at `chmod /var/lib/docker`. Docker's own
+/// `docker:dind` image declares this path as a VOLUME; the Dev Containers docker-in-docker
+/// Feature mounts a named volume there instead, so treat it as image-declared.
+let linuxEngineStoragePaths: Set<String> = ["/var/lib/docker"]
 
 extension Store {
     /// Chooses the backing of an undecided volume at its first mount. A volume still empty and
