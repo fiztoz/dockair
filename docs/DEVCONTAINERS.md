@@ -6,6 +6,32 @@ On November 16, VS Code 1.146.0 and Dev Containers 0.473.0 passed the five-stage
 
 The earlier DockAir 0.19 checks used Apple Container 1.3.1, Dev Containers CLI 0.89.0, Node 26.2.0 and Alpine 3.22. They covered image startup, Dockerfile builds with a local v2 Feature, official registry templates, a digest-locked `common-utils` Feature and a Compose-built Python/PostgreSQL workspace. VS Code 1.140.0 tests on the patched 0.42.0 guest recorded pending saves and extension-host timeouts on some longer or repeated runs. The investigation traced a guest I/O deadlock and a separate covered-window timer delay. The stock guests in Apple Container 1.6.0 and 1.7.1 passed the duplex stream regression and native Dev Containers tests. [Historical editor runs](#vs-code-staged-editor-verification) · [Duplex stream regression](#large-duplex-exec-regression)
 
+## devcontainer.json property support
+
+Dev Containers CLI 0.89.0, which VS Code's extension also uses, turns `devcontainer.json`
+into `docker`, `docker buildx` and `docker compose` commands. DockAir decides every request
+those commands send the same way it decides one from any Docker client, and names the reason
+when it refuses a setting. Every property in the specification's schema is listed below.
+The [property verifier](../examples/devcontainers/verify-properties.mjs) sets them in one
+image config, one Dockerfile config with a Feature, one Compose config and one amd64-only
+image, then checks each effect inside the container.
+[Native result](VERIFICATION.md#dev-containers-property-matrix)
+
+| Property | On DockAir |
+| --- | --- |
+| `image` | Pulled preferring linux/arm64; an amd64-only image runs under Rosetta |
+| `build.dockerfile`, `build.context`, `build.target`, `build.args`, `build.options`, `build.cacheFrom`, legacy `dockerFile`/`context` | Built by Apple's BuildKit through Buildx, including `# syntax=` frontends |
+| `features`, `overrideFeatureInstallOrder` | Installed in the generated image build; a Feature's `containerEnv`, `capAdd`, `securityOpt`, `init`, `privileged`, `entrypoint`, `mounts` and lifecycle commands apply. On Apple Silicon, as with Docker, a Feature needs a base image with an arm64 variant |
+| `dockerComposeFile`, `service`, `runServices`, `workspaceFolder`, `overrideCommand`, `shutdownAction` | Applied through Docker Compose, including Features built through Bake. Services that share a network namespace (`network_mode: service:db`) need the [pod gateway](#cold-start-the-official-postgresql-template) |
+| `containerEnv`, `remoteEnv`, `containerUser`, `remoteUser`, `userEnvProbe`, `updateRemoteUserUID` | Applied; `${localEnv:…}`, `${containerEnv:…}`, `${localWorkspaceFolder…}`, `${containerWorkspaceFolder}` and `${devcontainerId}` substitute as specified |
+| `mounts`, `workspaceMount` | Bind (including read-only), named volume and tmpfs mounts. Volume names may be up to 255 characters, as with Moby, so `${devcontainerId}` names fit. A new named volume becomes a Linux ext4 disk at an image-declared path or at `/var/lib/docker`, and otherwise a shared host directory that keeps no Linux owners; [create it with `--opt type=ext4`](LINUX_VOLUMES.md) when a non-root user must own its files. A bind's `consistency=consistent` is refused: stock VirtioFS cannot provide it |
+| `runArgs` | Each flag is decided as `docker run` would be. See [compatibility](COMPATIBILITY.md) for `--network`, `--add-host`, `--env-file`, `--shm-size`, `--hostname`, `--memory`, `--cpus` and labels. Refused with a reason: `--device`, `--gpus`, `--network=host` or `container:…`, user namespace modes other than `host`, and 32-bit `--platform=linux/386` |
+| `appPort` | Published on the Mac. macOS's AirPlay Receiver holds ports 5000 and 7000 |
+| `init`, `privileged`, `capAdd`, `securityOpt` | `privileged` grants every capability inside the container's own VM and, as with Docker, a writable `/proc/sys`. `seccomp=unconfined` and `apparmor=unconfined` restate the stock guest, which runs no seccomp filter and has no AppArmor; custom profiles are refused |
+| `initializeCommand`, `onCreateCommand`, `updateContentCommand`, `postCreateCommand`, `postStartCommand`, `postAttachCommand`, `waitFor` | String, array and parallel object forms run as the CLI schedules them. `postStartCommand` reruns after a restart because Docker inspect reports the new start time |
+| `hostRequirements` | Without `--memory` or `--cpus`, a Dev Container's VM gets at least 4 GiB instead of Apple's 1 GiB default, and more when `memory` or `cpus` ask, never below the configured default and never above the Mac, with a create warning. Apple adds one vCPU of overhead to each VM. `storage` is not enforced. Apple VMs have no GPUs, so `gpu` is skipped as the CLI does for an engine without GPU runtimes, and `--gpu-availability all` is refused |
+| `forwardPorts`, `portsAttributes`, `otherPortsAttributes`, `customizations`, `secrets`, `name`, `$schema` | Used by the editor or CLI only; DockAir keeps them in the `devcontainer.metadata` label |
+
 ## Image-based workflow
 
 The [configuration](../examples/devcontainers/.devcontainer/devcontainer.json) uses the existing Alpine image, root, a 256 MiB memory limit, one vCPU, and no environment probe or UID update. The [native scenario](../examples/devcontainers/verify.mjs) runs against a private DockAir gateway and a temporary workspace copied from the example.

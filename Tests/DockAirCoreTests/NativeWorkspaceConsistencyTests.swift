@@ -91,6 +91,21 @@ func nativeDevContainersOutsideDocker() async throws {
         timeout: .seconds(900))
 }
 
+/// Every devcontainer.json property group in one run: an image config, lifecycle hooks, a
+/// Dockerfile config with a Feature, a Compose config and an amd64-only image.
+@Test(
+    .enabled(
+        if: ProcessInfo.processInfo.environment["DOCKAIR_TEST_RUNTIME"] != nil
+            && ProcessInfo.processInfo.environment["DOCKAIR_TEST_DEVCONTAINERS_PROPERTIES"] == "1"
+            && (try? executablePath("docker-compose")) != nil))
+func nativeDevContainersPropertyMatrix() async throws {
+    try #require(ProcessInfo.processInfo.environment["DOCKAIR_INIT_IMAGE"] == nil, "Use stock Apple guests")
+    try await verifyDevContainerWorkspace(
+        script: "verify-properties.mjs", image: "mcr.microsoft.com/devcontainers/base:alpine3.22",
+        label: "test.dockair.properties", marker: "devcontainers-property-matrix-ok", build: .dockerfile,
+        additionalImages: ["alpine:3.22"], timeout: .seconds(1800))
+}
+
 private enum DevContainerBuild: String {
     case dockerfile = ""
     case imageWithFeatures = "-features"
@@ -127,6 +142,7 @@ private func verifyDevContainerWorkspace(
         environment["DOCKAIR_TEST_BUILD_TAG"] = tag
         _ = try await ProcessRunner(binary: "/usr/bin/codesign").checked(["--verify", "--strict", cli])
         environment["DOCKAIR_TEST_BUILDX_PATH"] = try executablePath("docker-buildx")
+        environment["DOCKAIR_TEST_COMPOSE_PATH"] = try? executablePath("docker-compose")
     }
     let runner = ProcessRunner(binary: try executablePath("node"), environment: environment)
     func restoreBuild() async throws {

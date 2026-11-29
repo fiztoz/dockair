@@ -19,6 +19,55 @@ next full run passed all 15 cases. The preflight and postflight both recorded
 Apple vmnet bridge fault described in [NETWORK_BRIDGE_COLLISION.md](NETWORK_BRIDGE_COLLISION.md).
 `make check` passed 1069 Swift tests, 183 Node tests and 15 Bun tests.
 
+## Dev Containers property matrix
+
+On November 29, 2026, Dev Containers CLI 0.89.0 passed the property verifier on
+stock Apple Container 1.7.1 through a private gateway, in 66 seconds. It ran
+five scenarios:
+
+- **Image config.** Base `alpine3.22` with `containerEnv`, `remoteEnv`, `containerUser`, `remoteUser`,
+  `userEnvProbe`, a custom `workspaceMount` and `workspaceFolder`, read-only
+  bind, named volume and tmpfs mounts, and `runArgs` for a user network,
+  `NET_ADMIN`, `host-gateway`, an env file, `--shm-size`, `--hostname` and
+  `--memory`. It also set `init`, `capAdd`, `seccomp=unconfined`,
+  `apparmor=unconfined`, both `appPort` forms, every tool-only property and an
+  unknown key. Each effect was checked inside the container or in Docker
+  inspect: variables substituted, the 66-character `${devcontainerId}` volume
+  mounted, the guest reported `Seccomp: 0` and both capabilities, and the host
+  ports answered. `hostRequirements.cpus: 6` sized the VM to 6 CPUs, which the
+  guest reports as 7 because Apple adds one vCPU of overhead. The explicit
+  `--memory` won over `hostRequirements.memory`.
+- **Lifecycle.** `initializeCommand` ran on the Mac and every in-container hook
+  ran in its string, array or parallel object form. `onCreateCommand` received
+  the `--secrets-file` value. A second `up` reused the container and reran only
+  `postAttachCommand`. After `docker stop`, `up` ran `postStartCommand` again
+  because inspect reported the new start time. `run-user-commands`, `set-up`
+  and a terminal `devcontainer exec` (`/dev/pts`) succeeded.
+  `--remove-existing-container --skip-non-blocking-commands` stopped at
+  `waitFor`.
+- **Dockerfile config.** A `# syntax=docker/dockerfile:1` Dockerfile with a
+  target and build args, plus a local Feature contributing `containerEnv`,
+  `capAdd`, `securityOpt`, `init`, an entrypoint, a 68-character
+  `${devcontainerId}` volume and `postCreateCommand`.
+  `hostRequirements.memory: 5gb` without a limit gave the guest 5 GiB.
+- **Compose config.** Two Compose files with `runServices`, a local Feature built
+  through Docker Compose and Bake, sibling DNS and an 89-character
+  project-scoped volume.
+- **amd64-only image.** `amd64/alpine:3.22` ran as x86_64 under Rosetta in a 4 GiB
+  VM, the Dev Container minimum when nothing sets a size. Adding a
+  Feature failed with BuildKit's `no match for platform`, as with Docker on
+  Apple Silicon.
+
+The native containers, networks, volumes and images then matched the
+inventory taken before the run.
+
+```sh
+DOCKAIR_TEST_DEVCONTAINERS_PROPERTIES=1 DOCKAIR_TEST_BINARY=$PWD/.build/release/dockair \
+  make test-native FILTER=nativeDevContainersPropertyMatrix
+```
+
+[Native verifier](../examples/devcontainers/verify-properties.mjs) · [Property support](DEVCONTAINERS.md#devcontainerjson-property-support)
+
 ## Compose label files
 
 On November 28, 2026, DockAir Compose and Docker Compose 5.8.0 each passed
