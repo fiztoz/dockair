@@ -217,9 +217,8 @@ private func engineMember(
             #expect(result.member["seccompUnconfined"] == (security.isEmpty ? .null : true))
             #expect(result.configuration["HostConfig"]["CapAdd"].strings == cap)
             #expect(result.configuration["HostConfig"]["SecurityOpt"].strings == security)
-            if !security.isEmpty {
-                #expect(throws: APIError.self) { try validateCreate(request) }
-            }
+            // Stock containers accept the same options: the guest has no seccomp filter.
+            #expect(throws: Never.self) { try validateCreate(request) }
         }
     }
 }

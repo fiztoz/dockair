@@ -3,18 +3,23 @@ import Testing
 
 @testable import DockAirCore
 
-@Test func composeDebuggerOptionsRequireTheSelectedEnginePodProject() throws {
+/// The Go, Rust and C++ Dev Container images ask for these debugger options. The stock guest
+/// runs no seccomp filter, so stock containers and the selected Engine pod both accept them.
+@Test func composeDebuggerOptionsWorkOnStockAndInTheSelectedEnginePod() throws {
     let app: JSON = [
         "image": "alpine", "networks": ["dev": [:]], "cap_add": ["SYS_PTRACE"],
         "security_opt": ["seccomp=unconfined"], "init": true,
     ]
     let model: JSON = ["name": "debugger", "services": ["app": app], "networks": ["dev": ["name": "debugger_dev"]]]
     let data = try model.data()
-    #expect(throws: APIError.self) { try ComposeProject(config: data) }
-    let project = try ComposeProject(config: data, enginePodProject: "debugger")
-    let host = try #require(project.services.first).config["HostConfig"]
-    #expect(host["CapAdd"] == ["CAP_SYS_PTRACE"] && host["SecurityOpt"] == ["seccomp=unconfined"])
-    #expect(host["Init"] == true)
+    for project in [try ComposeProject(config: data), try ComposeProject(config: data, enginePodProject: "debugger")] {
+        let host = try #require(project.services.first).config["HostConfig"]
+        #expect(host["CapAdd"] == ["CAP_SYS_PTRACE"] && host["SecurityOpt"] == ["seccomp=unconfined"])
+        #expect(host["Init"] == true)
+    }
+    var custom = model
+    custom["services"]["app"]["security_opt"] = ["apparmor=docker-default"]
+    #expect(throws: APIError.self) { try ComposeProject(config: custom.data()) }
 }
 
 @Test(.enabled(if: (try? executablePath("docker-compose")) != nil))

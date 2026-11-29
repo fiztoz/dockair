@@ -8,13 +8,14 @@ import Testing
         (["no-new-privileges"], true), (["no-new-privileges:true"], true), (["no-new-privileges=1"], true),
         (["no-new-privileges=false"], false), (["no-new-privileges", "no-new-privileges=false"], false),
         (["label=disable"], false), (["label:disable"], false), (["no-new-privileges", "label=disable"], true),
-        ([], false),
+        (["seccomp=unconfined", "seccomp:unconfined", "apparmor=unconfined", "apparmor:unconfined"], false),
+        (["seccomp=unconfined", "no-new-privileges"], true), ([], false),
     ] as [([String], Bool)] {
         #expect(try noNewPrivileges(["SecurityOpt": .strings(options)]) == enabled, "\(options)")
     }
     for option in [
-        "seccomp=unconfined", "apparmor=unconfined", "label=user:guest", "label=disable:more",
-        "no-new-privileges=maybe",
+        "seccomp={\"defaultAction\":\"SCMP_ACT_ERRNO\"}", "seccomp=builtin", "seccomp=unconfined:more",
+        "apparmor=docker-default", "label=user:guest", "label=disable:more", "no-new-privileges=maybe",
     ] {
         #expect(throws: APIError.self, "\(option)") { try noNewPrivileges(["SecurityOpt": [.string(option)]]) }
     }
@@ -47,8 +48,17 @@ func noNewPrivilegesDockerClient() async throws {
         let id = String(decoding: unlabeled.stdout, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
         let requested = try JSON.decode(try await docker.checked(["inspect", id])).array.first
         #expect(requested?["HostConfig"]["SecurityOpt"].strings == ["label=disable"])
-        let refused = try await docker.run(["create", "--security-opt", "seccomp=unconfined", "alpine:3.22", "true"])
+        // The Go, Rust and C++ Dev Container images ask for this; the stock guest has no filter.
+        let unconfined = try await docker.run([
+            "create", "--security-opt", "seccomp=unconfined", "--security-opt", "apparmor=unconfined", "alpine:3.22",
+            "true",
+        ])
+        #expect(unconfined.code == 0 && !String(decoding: unconfined.stderr, as: UTF8.self).contains("WARNING"))
+        let refused = try await docker.run([
+            "create", "--security-opt", "apparmor=docker-default", "alpine:3.22", "true",
+        ])
         #expect(refused.code != 0)
+        #expect(String(decoding: refused.stderr, as: UTF8.self).contains("security option apparmor=docker-default"))
         await server.stop()
     } catch {
         await server.stop()

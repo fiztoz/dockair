@@ -125,7 +125,7 @@ private func expectRejection(_ project: JSON, pod: Bool = false, containing text
         (["sysctls": ["net.core.somaxconn": "1024"]], "kernel parameters"),
         (["userns_mode": "private"], "user namespace mode private"), (["uts": "host"], "host UTS namespace"),
         (["volumes_from": ["other"]], "volumes from another container"),
-        (["security_opt": ["seccomp=unconfined"]], "security option"),
+        (["security_opt": ["apparmor=docker-default"]], "security option"),
         (["logging": ["driver": "local"]], "logging driver local"),
         (["deploy": ["resources": ["limits": ["pids": 50]]]], "process count limits"),
         (["deploy": ["resources": ["reservations": ["memory": "67108864"]]]], "memory reservations"),

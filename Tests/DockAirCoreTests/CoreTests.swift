@@ -39,7 +39,7 @@ func ensureNativeImage(_ runtime: NativeRuntime, _ reference: String, platform: 
     try validateCreate(config)
     let cases: [JSON] = [
         ["MemorySwappiness": 0], ["NanoCpus": 500_000_000],
-        ["SecurityOpt": ["seccomp=unconfined"]], ["Memory": "256m"], ["NanoCPUs": 1_000_000_000],
+        ["SecurityOpt": ["seccomp={}"]], ["Memory": "256m"], ["NanoCPUs": 1_000_000_000],
         ["Mounts": [["Type": "volume", "Target": "/data", "Consistency": "cached"]]],
         ["RestartPolicy": ["Name": "invalid"]], ["PortBindings": ["80/tcp": [["HostPort": "1-10"]]]],
     ]

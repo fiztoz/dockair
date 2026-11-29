@@ -15,7 +15,10 @@ func validateEnginePodSecurity(_ host: JSON) throws {
 /// Moby's `parseSecurityOpt` (daemon/daemon_unix.go) for `no-new-privileges`: bare, or with
 /// `=` or `:` and a boolean. Returns whether it is enabled. Apple Container 1.7.1 cannot set
 /// `NoNewPrivs` (its process configuration has no such field), so an enabled option is
-/// accepted with a create warning. The stock guest does not use SELinux process labels.
+/// accepted with a create warning. Options that restate the stock guest are accepted: it uses
+/// no SELinux process labels, installs no seccomp filter (`Seccomp: 0`) and its kernel has no
+/// AppArmor. Dev Container images and Features for Go, Rust and C++ ask for exactly those.
+/// Profiles DockAir cannot apply stay refused.
 func noNewPrivileges(_ host: JSON) throws -> Bool {
     var enabled = false
     for option in host["SecurityOpt"].strings {
@@ -25,7 +28,9 @@ func noNewPrivileges(_ host: JSON) throws -> Bool {
         }
         let separator: Character = option.contains("=") ? "=" : ":"
         let parts = option.split(separator: separator, maxSplits: 1, omittingEmptySubsequences: false)
-        if parts == ["label", "disable"] { continue }
+        if [["label", "disable"], ["seccomp", "unconfined"], ["apparmor", "unconfined"]].contains(parts) {
+            continue
+        }
         guard parts.count == 2, parts[0] == "no-new-privileges" else { throw unsupported("security option \(option)") }
         // Go's `strconv.ParseBool`.
         switch parts[1] {
