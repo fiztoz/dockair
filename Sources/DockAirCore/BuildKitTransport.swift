@@ -9,6 +9,21 @@ import Synchronization
 typealias BuildKitRPC = NIOAsyncChannel<HTTP2Frame.FramePayload, HTTP2Frame.FramePayload>
 typealias BuildKitWriter = NIOAsyncChannelOutboundWriter<HTTP2Frame.FramePayload>
 
+/// HTTP/2 settings for DockAir's BuildKit links, which join local processes only: the Docker
+/// client, Apple's builder over vsock and DockAir itself. gRPC sends a bandwidth-delay PING, and
+/// SETTINGS window updates, as data arrives; on a local link that is many per millisecond while
+/// a large base image or build context streams. NIO's web default of 200 control frames per 30
+/// seconds, and the 16384 DockAir used before, end the whole connection with GOAWAY. When that
+/// connection is a build session, BuildKit cannot redial it and the build fails with
+/// `only one connection allowed`. The limiter stays as a guard against a runaway peer: it
+/// pre-allocates one timestamp per permitted frame, so it counts per millisecond.
+func buildKitLinkConfiguration() -> NIOHTTP2Handler.ConnectionConfiguration {
+    var configuration = NIOHTTP2Handler.ConnectionConfiguration()
+    configuration.controlFrameRateLimit.maximumCount = 8192
+    configuration.controlFrameRateLimit.windowLength = .milliseconds(1)
+    return configuration
+}
+
 final class BuildKitCapacity: Sendable {
     private let active = Mutex<Set<String>>([])
     func acquire(session: String? = nil) throws -> BuildKitLease {
@@ -69,13 +84,8 @@ struct BuildKitLink: Sendable {
         do {
             let channel = try await ClientBootstrap(group: loop)
                 .channelInitializer { channel in
-                    var configuration = NIOHTTP2Handler.ConnectionConfiguration()
-                    // gRPC's bandwidth-delay probes exceed the web-oriented
-                    // 200 control frames/30s default during large local layers.
-                    // Retain a bounded rate alongside connection/stream limits.
-                    configuration.controlFrameRateLimit.maximumCount = 16384
                     return channel.configureHTTP2Pipeline(
-                        mode: mode, connectionConfiguration: configuration,
+                        mode: mode, connectionConfiguration: buildKitLinkConfiguration(),
                         streamConfiguration: .init()
                     ) { stream in
                         guard streams.register(stream) else {
