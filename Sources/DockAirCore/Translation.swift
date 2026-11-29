@@ -588,6 +588,18 @@ func imageVariant(_ image: JSON, platform: String = "") -> JSON? {
     return nil
 }
 let defaultImagePlatforms = "linux/arm64 or linux/amd64"
+/// The variant a new container runs. A 32-bit x86 image is kept and inspectable, but Rosetta
+/// runs only 64-bit x86 programs (Apple registers its binfmt handler for ELFCLASS64 x86-64), so
+/// refusing with that reason stops the Docker CLI from retrying the create with a pull.
+func runnableImageVariant(_ image: JSON, platform: String) throws -> JSON {
+    if let variant = imageVariant(image, platform: platform) { return variant }
+    if platform.isEmpty, storedImageVariant(image) != nil {
+        throw unsupported(
+            "platform linux/386 (32-bit x86): Apple Container runs linux/arm64, and linux/amd64 under Rosetta,"
+                + " which runs 64-bit x86 programs only")
+    }
+    throw missing("image platform", platform.isEmpty ? defaultImagePlatforms : platform)
+}
 let storedImagePlatforms = "linux/arm64, linux/amd64 or linux/386"
 // A cross-built artifact has inspectable metadata even when this Mac cannot start it.
 func storedImageVariant(_ image: JSON, platform: String = "") -> JSON? {

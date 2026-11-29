@@ -24,3 +24,19 @@ import Testing
     // A project name a pod cannot use gets the plain refusal rather than a hint that would fail.
     #expect(!refusal(["com.docker.compose.project": "Upper"]).contains("DOCKAIR_ENGINE_POD_PROJECT"))
 }
+
+@Test func thirtyTwoBitImagesAreRefusedWithTheRosettaReason() throws {
+    func image(_ architectures: [String]) -> JSON {
+        ["variants": .array(architectures.map { ["platform": ["os": "linux", "architecture": .string($0)]] })]
+    }
+    #expect(variantPlatform(try runnableImageVariant(image(["amd64", "arm64"]), platform: "")) == "linux/arm64")
+    #expect(variantPlatform(try runnableImageVariant(image(["amd64"]), platform: "")) == "linux/amd64")
+    do {
+        _ = try runnableImageVariant(image(["386"]), platform: "")
+        Issue.record("a 386-only image was accepted")
+    } catch let error as APIError {
+        #expect(error.status == 501 && error.message.contains("platform linux/386 (32-bit x86)"))
+    }
+    // A requested platform the image lacks stays Moby's 404, which makes the CLI pull it.
+    #expect(throws: APIError.self) { try runnableImageVariant(image(["arm64"]), platform: "linux/amd64") }
+}

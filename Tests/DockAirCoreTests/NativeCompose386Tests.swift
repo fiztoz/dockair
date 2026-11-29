@@ -96,7 +96,9 @@ func nativeComposeBuildsTheUpstream386ArtifactOnARM64() async throws {
         let up = try await cli.run(args + ["up", "--no-build", "-d"])
         try #require(up.code != 0 && String(decoding: up.stderr, as: UTF8.self).contains("platform linux/386"))
         let create = try await docker.run(["create", "--pull=never", tag, "/bin/true"])
-        try #require(create.code != 0 && String(decoding: create.stderr, as: UTF8.self).contains("image platform"))
+        try #require(
+            create.code != 0
+                && String(decoding: create.stderr, as: UTF8.self).contains("platform linux/386 (32-bit x86)"))
         try #require(store.snapshot().containers.isEmpty && store.snapshot().networks.isEmpty)
     } catch {
         do { try await cleanup() } catch { Issue.record("386 fixture cleanup failed: \(error)") }

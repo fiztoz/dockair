@@ -138,9 +138,7 @@ extension Gateway {
         var platform = request.value("platform")
         _ = try nativePlatform(platform)
         let image = try await runtime.image(config["Image"].string)
-        guard let variant = imageVariant(image, platform: platform) else {
-            throw missing("image platform", platform.isEmpty ? defaultImagePlatforms : platform)
-        }
+        let variant = try runnableImageVariant(image, platform: platform)
         var warnings: [String] = []
         if try noNewPrivileges(config["HostConfig"]) { warnings.append(noNewPrivilegesWarning) }
         if platform.isEmpty && variantPlatform(variant) != "linux/arm64" {
