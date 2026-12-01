@@ -18,7 +18,7 @@ pod-bundle: build
 	/usr/bin/python3 -B runtime/pod/build_bundle.py
 
 test:
-	$(SWIFT) test -j $(JOBS) $(if $(FILTER),--filter "$(FILTER)")
+	$(SWIFT) test -j $(JOBS) $(SWIFT_TEST_FLAGS) $(if $(FILTER),--filter "$(FILTER)")
 
 # --check is parse-only in Node, but can execute scripts in compatibility runtimes.
 # Refuse those runtimes before enumerating any repository entry points.
@@ -43,7 +43,7 @@ test-phase2:
 
 check: test-scripts
 	$(SWIFT) format lint --strict --recursive Sources Tests Package.swift
-	$(SWIFT) test -j $(JOBS) $(if $(FILTER),--filter "$(FILTER)")
+	$(SWIFT) test -j $(JOBS) $(SWIFT_TEST_FLAGS) $(if $(FILTER),--filter "$(FILTER)")
 
 format:
 	$(SWIFT) format format --in-place --recursive Sources Tests Package.swift

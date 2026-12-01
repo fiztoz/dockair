@@ -21,7 +21,9 @@ def report_compiler_usage():
 
 
 if __name__ == "__main__":
-    with subprocess.Popen(["make", "check", "JOBS=2"]) as checks:
+    # SwiftPM's build job limit does not limit concurrent Swift Testing cases.
+    # Each transport test exercises its own clients and connections.
+    with subprocess.Popen(["make", "check", "JOBS=2", "SWIFT_TEST_FLAGS=--no-parallel"]) as checks:
         while checks.poll() is None:
             try:
                 checks.wait(timeout=120)
