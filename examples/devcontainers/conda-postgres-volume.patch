@@ -1,0 +1,18 @@
+--- a/src/anaconda-postgres/.devcontainer/docker-compose.yml
++++ b/src/anaconda-postgres/.devcontainer/docker-compose.yml
+@@ -25,5 +25,5 @@
+     restart: unless-stopped
+     volumes:
+-      - postgres-data:/var/lib/postgresql/data
++      - postgres-data:/var/lib/postgresql
+     env_file:
+         - .env
+--- a/src/miniconda-postgres/.devcontainer/docker-compose.yml
++++ b/src/miniconda-postgres/.devcontainer/docker-compose.yml
+@@ -25,5 +25,5 @@
+     restart: unless-stopped
+     volumes:
+-      - postgres-data:/var/lib/postgresql/data
++      - postgres-data:/var/lib/postgresql
+     env_file:
+         - .env

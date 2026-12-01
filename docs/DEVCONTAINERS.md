@@ -41,18 +41,16 @@ template's option defaults were substituted and its `test/<id>` folder was copie
 in. Then `devcontainer up --id-label` ran, and the template's own `test.sh` ran
 through `devcontainer exec`. Dev Containers CLI 0.89.0 used a private gateway on
 stock Apple Container 1.7.1. 37 templates have arm64 images, so they can run on
-Apple Silicon. **34 of them passed their own tests**, and no DockAir bugs remain
-across the other three: `anaconda` is blocked by `mcr.microsoft.com` HTTP/2
-`Cancel` drops inside Apple's image service, while `miniconda-postgres` and
-`anaconda-postgres` also hit upstream Postgres 18's rejection of mounts under
-`/var/lib/postgresql/data`.
+Apple Silicon. **35 passed with unchanged template files**. The two remaining
+templates also passed their upstream tests after correcting the PostgreSQL
+volume target in a fresh project. The Conda runs used ARM64 base images
+preloaded under their original Microsoft tags.
 
 | Result | Templates |
 | --- | --- |
-| Pass on a stock gateway | 27: `alpine`, `debian`, `ubuntu`, `markdown`, `python`, `miniconda`, `ruby`, `php`, `javascript-node`, `typescript-node`, `java`, `dotnet`, `dotnet-fsharp`, `go`, `rust`, `cpp`, `jekyll`, `docker-in-docker`, `docker-outside-of-docker`, `docker-outside-of-docker-compose`, `docker-existing-dockerfile`, `docker-existing-docker-compose`, `kubernetes-helm`, `kubernetes-helm-minikube`, `javascript-node-postgres`, `java-postgres`, `ruby-rails-postgres` |
+| Pass on a stock gateway | 28: `alpine`, `anaconda`, `debian`, `ubuntu`, `markdown`, `python`, `miniconda`, `ruby`, `php`, `javascript-node`, `typescript-node`, `java`, `dotnet`, `dotnet-fsharp`, `go`, `rust`, `cpp`, `jekyll`, `docker-in-docker`, `docker-outside-of-docker`, `docker-outside-of-docker-compose`, `docker-existing-dockerfile`, `docker-existing-docker-compose`, `kubernetes-helm`, `kubernetes-helm-minikube`, `javascript-node-postgres`, `java-postgres`, `ruby-rails-postgres` |
 | Pass on a [pod gateway](#cold-start-the-official-postgresql-template) | 7: `postgres`, `go-postgres`, `rust-postgres`, `dotnet-postgres`, `cpp-mariadb`, `php-mariadb`, `javascript-node-mongo` |
-| Externally blocked: registry transfer | `anaconda` repeatedly lost its base image download from `mcr.microsoft.com` inside Apple Container's image service with an HTTP/2 `Cancel` (`StreamClosed`). An earlier pull that completed exposed a >2 GiB `FileHandle.write` `EINVAL` during image export, fixed in `61f80bf` and verified end-to-end with a 2160 MiB single-layer build |
-| Externally blocked: upstream Postgres 18 layout & registry | `miniconda-postgres` and `anaconda-postgres` pair `image: postgres:latest` (Postgres 18, declaring `VOLUME ["/var/lib/postgresql"]`) with `postgres-data:/var/lib/postgresql/data`, which upstream Postgres 18's `docker-entrypoint.sh` rejects (`docker-library/postgres#1259`; `postgres` and `go-postgres` mount `/var/lib/postgresql`, and `dotnet-postgres` pins `postgres:14.3`), alongside intermittent `mcr.microsoft.com` HTTP/2 `Cancel` pulls. `miniconda-postgres` built and exported cleanly once VPN was off, and DockAir's nested pod mount check was fixed in `5aa22e1` |
+| Pass on a pod gateway with the project volume change | 2: `miniconda-postgres`, `anaconda-postgres`. Both queried PostgreSQL and generated a plot. [Apply the change](#run-a-generated-conda-project) · [Native results](VERIFICATION.md#conda-follow-up-on-december-2) |
 | Not runnable on Apple Silicon | `powershell` and `universal` use amd64-only images: a Feature build on top of `powershell` needs an arm64 base, as with Docker, and `universal` is an amd64-only image of more than 10 GB. `dotnet-mssql` runs SQL Server, an amd64-only image, and shares its network namespace, which needs the arm64-only pod gateway |
 
 Ten Compose templates put the editor in the database's network namespace
@@ -76,6 +74,43 @@ The sweep found these DockAir gaps, all now fixed:
 - **Nested pod mounts (`miniconda-postgres` and `anaconda-postgres`):** Engine-managed pods rejected parent/child mount destinations instead of sorting parent mounts first. Relaxing the check to exact duplicates and sorting shallowest-first (`5aa22e1`) passed live nested ext4 pod mount verification.
 
 [Template results](VERIFICATION.md#official-dev-container-templates)
+
+### Run a generated Conda project
+
+For a newly generated `anaconda-postgres` or `miniconda-postgres` project using
+the official Postgres 18 or later image, mount the parent data directory in
+`.devcontainer/docker-compose.yml` before the first start.
+
+```diff
+-      - postgres-data:/var/lib/postgresql/data
++      - postgres-data:/var/lib/postgresql
+```
+
+This change applies to a fresh volume. For an existing database, back up the
+cluster and follow the upgrade procedure for its major version. Both templates
+share the database network namespace and need the pod gateway.
+[Postgres image data layout](https://github.com/docker-library/docs/blob/master/postgres/README.md#pgdata) ·
+[Pod gateway setup](#cold-start-the-official-postgresql-template)
+
+To apply the same change to both template sources before generating projects,
+run this from the DockAir checkout, substituting the path to the upstream
+`devcontainers/templates` checkout at `21724ab`.
+
+```sh
+git -C /path/to/templates apply "$PWD/examples/devcontainers/conda-postgres-volume.patch"
+```
+
+If Apple Container cancels a Microsoft registry download, start the Apple
+Container service and run the matching command from the DockAir checkout with
+ORAS 1.4 installed. The helper downloads the public ARM64 base over HTTP/1.1,
+preserves the registry index digest and loads it under the template's original
+image name. Standalone `anaconda` uses the same Anaconda base.
+
+```sh
+python3 examples/devcontainers/seed-conda-image.py anaconda
+# or
+python3 examples/devcontainers/seed-conda-image.py miniconda
+```
 
 ## Image-based workflow
 

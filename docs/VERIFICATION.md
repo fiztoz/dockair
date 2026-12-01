@@ -39,8 +39,9 @@ templates that use `network_mode: service:db` each ran on a fresh pod gateway
 (`DOCKAIR_ENGINE_POD_PROJECT` and `COMPOSE_PROJECT_NAME` both set to `<id>-dc`), with a pod
 bundle built from the same checkout.
 
-With all fixes in place (`dbadee9`, `61f80bf`, `5aa22e1`), the 37 templates that
-have arm64 images gave these results (zero DockAir bugs remain):
+The initial sweep included the fixes in `dbadee9`, `61f80bf` and `5aa22e1`.
+It recorded the following results for the 37 ARM64 templates before the
+[Conda follow-up](#conda-follow-up-on-december-2).
 
 - **27 passed on a stock gateway** (the initial 26 plus `miniconda`, which passed `up` in 66.5 s and `test.sh` in 0.5 s with Python 3.14.7 and Conda 26.7.3).
 - **7 passed on pod gateways** (the initial 6 plus `dotnet-postgres`, which passed `up` in 60.8 s across all 20 cold layers and `test.sh` in 16.3 s).
@@ -86,6 +87,38 @@ python3 -I examples/devcontainers/run-templates.py --dockair .build/release/dock
 ```
 
 [Harness](../examples/devcontainers/run-templates.py) · [Template results](DEVCONTAINERS.md#official-templates)
+
+### Conda follow-up on December 2
+
+The follow-up used the same upstream revision, `21724ab`, and its original
+`test.sh` files on Apple Container 1.7.1. In the two PostgreSQL projects the
+only template edit was the named volume target in `.devcontainer/docker-compose.yml`,
+from `/var/lib/postgresql/data` to `/var/lib/postgresql`. Both used fresh
+volumes. The image reference stayed `postgres:latest`. In a separate pod,
+the database reported `server_version_num=190000`, used
+`/var/lib/postgresql/19/docker` and returned 42 from a SQL query.
+
+| Template | Gateway | Result |
+| --- | --- | --- |
+| `anaconda` | Stock | The unchanged template completed `up` in 185.5 s. Its `test.sh` passed in 0.9 s with Python 3.12.3 and Conda 26.1.1. All individual checks passed. |
+| `miniconda-postgres` | Pod | `devcontainer up` passed in 93.8 s and upstream `test.sh` passed in 1.8 s. Python 3.14.7 queried PostgreSQL and Matplotlib created `plot.png`. |
+| `anaconda-postgres` | Pod | `devcontainer up` passed in 101.3 s and upstream `test.sh` passed in 1.7 s. Python 3.12.3 queried PostgreSQL and Matplotlib created `plot.png`. |
+
+Both ARM64 base images were loaded under their original Microsoft tags after an
+HTTP/1.1 transfer. For Anaconda's 3,032 MiB layer the verifier used byte-range
+downloads and checked the assembled layer's SHA-256 against the ARM64 manifest.
+Apple's native image store retained the upstream index digests.
+
+| Microsoft image | Registry and native index digest |
+| --- | --- |
+| `mcr.microsoft.com/devcontainers/anaconda:1-3` | `sha256:0044470ea727e7da77fc322ba5632c4edb62fd66156e7d51aec6cc8b230612d5` |
+| `mcr.microsoft.com/devcontainers/miniconda:1-3` | `sha256:94664867d503ef3f18b317cea05090a26b6bac1a9adce64a2f9c89afcc960f97` |
+
+After project cleanup the 39 user-visible image names and digests matched the
+starting inventory. The Apple service reported 41 images including internal
+images. Both original containers were stopped, one native network remained
+and there were no native volumes.
+[Run a generated Conda project](DEVCONTAINERS.md#run-a-generated-conda-project)
 
 ## Dev Containers property matrix
 
