@@ -52,13 +52,17 @@ jobs:
       - uses: oven-sh/setup-bun@735343b667d3e6f658f44d0eca948eb6282f2b76 # v2.0.2
         with:
           bun-version: '1.4.4'
-      - name: Verify source and build both backends
+      - name: Prepare Docker CLI, Compose and Buildx
+        run: bash scripts/ci/setup-docker-cli.sh
+      - name: Check formatting and run Swift, Node and Bun tests
+        run: make check
+      - name: Run pod tests
+        run: python3 -B -m unittest discover -s runtime/pod
+      - name: Build the release CLI and opt-in pod bundle
         env:
           VERSION: ${{ steps.version.outputs.version }}
         run: |
           set -euo pipefail
-          make check
-          python3 -B -m unittest discover -s runtime/pod
           make pod-bundle
           test "$(bin/dockair --version)" = "$VERSION"
           mkdir -p dist

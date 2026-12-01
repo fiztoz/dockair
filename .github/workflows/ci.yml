@@ -26,6 +26,8 @@ jobs:
           bun-version: '1.4.4'
       - name: Swift toolchain
         run: xcrun swift --version
+      - name: Prepare Docker CLI, Compose and Buildx
+        run: bash scripts/ci/setup-docker-cli.sh
       - name: Formatting, Swift and offline Node.js/Bun tests
         run: make check
       - name: Build macOS Apple Silicon binary

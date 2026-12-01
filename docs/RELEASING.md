@@ -86,8 +86,10 @@ draft-release job has write access to repository contents.
 
 ## Build and check the unsigned downloads locally
 
-From the checkout on an Apple Silicon Mac with Xcode, Node 26, Bun and Go
-installed, use a new output directory.
+From the checkout on an Apple Silicon Mac with Xcode, Node 26, Bun, Go and
+the Docker CLI installed, use a new output directory. Check that
+`docker compose version` and `docker buildx version` both work so the
+offline tests can exercise those clients. [Docker CLI plugin setup](INSTALLATION.md)
 
 ```sh
 make check
