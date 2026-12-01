@@ -6,6 +6,9 @@ import zlib
 let maxBuildBytes = 512 << 20
 /// Image archives are spooled to disk and memory-mapped, so they may exceed request buffers.
 let maxImageArchiveBytes = 32 << 30
+/// macOS `write(2)` fails with `EINVAL` above `INT_MAX` (2 GiB − 1), so extracted archive files
+/// are written in bounded slices from the mapped archive.
+let extractWriteChunkBytes = 16 << 20
 
 extension Gateway {
     func build(_ request: Request) async throws -> Response {
@@ -163,6 +166,24 @@ func archivePath(_ name: String) throws -> String {
     return parts.joined(separator: "/")
 }
 
+/// Writes `bytes` in slices of at most `chunkSize` bytes so large entries (such as >2 GiB OCI
+/// image layers) stay below macOS `write(2)`'s `INT_MAX` single-call limit without copying a
+/// memory-mapped archive slice.
+func writeChunked(_ bytes: Data, chunkSize: Int = extractWriteChunkBytes, write: (Data) throws -> Void) throws {
+    precondition(chunkSize > 0 && chunkSize <= Int(Int32.max))
+    var cursor = bytes.startIndex
+    while cursor < bytes.endIndex {
+        try Task.checkCancellation()
+        let end = min(cursor + chunkSize, bytes.endIndex)
+        try write(bytes[cursor..<end])
+        cursor = end
+    }
+}
+
+func writeChunked(_ bytes: Data, to handle: FileHandle, chunkSize: Int = extractWriteChunkBytes) throws {
+    try writeChunked(bytes, chunkSize: chunkSize) { try handle.write(contentsOf: $0) }
+}
+
 /// A bounded tar reader. It never materializes links or special files.
 ///
 /// With `collectOwnership` it also returns the numeric owner each entry declared,
@@ -176,7 +197,7 @@ func archivePath(_ name: String) throws -> String {
 @discardableResult
 func extractBuild(
     _ input: Data, to directory: String, limit: Int = maxBuildBytes, preserveMetadata: Bool = false,
-    collectOwnership: Bool = false, recordSymlinks: Bool = false
+    collectOwnership: Bool = false, recordSymlinks: Bool = false, writeChunkSize: Int = extractWriteChunkBytes
 ) throws -> ArchiveExtraction {
     guard input.count <= limit else { throw invalid("build context exceeds byte limit") }
     let data = input.starts(with: [0x1f, 0x8b]) ? try gunzip(input, limit: limit) : input
@@ -318,7 +339,7 @@ func extractBuild(
             let fd = open(target, O_CREAT | O_EXCL | O_WRONLY | O_NOFOLLOW, mode_t(mode))
             guard fd >= 0 else { throw invalid("duplicate or invalid archive entry: \(path)") }
             let handle = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
-            try handle.write(contentsOf: data[content])
+            try writeChunked(data[content], to: handle, chunkSize: writeChunkSize)
             try handle.close()
             if preserveMetadata {
                 try FileManager.default.setAttributes(

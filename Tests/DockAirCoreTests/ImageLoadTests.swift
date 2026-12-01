@@ -150,3 +150,69 @@ func imageLoadRetainsStagingUntilNativeImportFinishes(disconnectFirst: Bool) asy
         throw error
     }
 }
+
+@Test func writeChunkedSplitsSlicesBelowInt32MaxWithoutCopying() throws {
+    #expect(extractWriteChunkBytes > 0 && extractWriteChunkBytes <= Int(Int32.max))
+
+    let backing = Data((0..<20).map(UInt8.init))
+    // Non-zero startIndex mirrors `data[content]` slices from a memory-mapped archive.
+    let nonAligned = backing[3..<13]
+    var sizes: [Int] = []
+    var assembled = Data()
+    try writeChunked(nonAligned, chunkSize: 4) { chunk in
+        sizes.append(chunk.count)
+        assembled.append(chunk)
+    }
+    #expect(sizes == [4, 4, 2])
+    #expect(assembled == Data(nonAligned))
+
+    let aligned = backing[4..<12]
+    sizes = []
+    assembled = Data()
+    try writeChunked(aligned, chunkSize: 4) { chunk in
+        sizes.append(chunk.count)
+        assembled.append(chunk)
+    }
+    #expect(sizes == [4, 4])
+    #expect(assembled == Data(aligned))
+
+    sizes = []
+    try writeChunked(Data(), chunkSize: 4) { sizes.append($0.count) }
+    try writeChunked(backing[5..<5], chunkSize: 4) { sizes.append($0.count) }
+    #expect(sizes.isEmpty)
+
+    let directory = try temporaryDirectory()
+    defer { try? FileManager.default.removeItem(atPath: directory) }
+    for (name, slice, chunkSize) in [
+        ("non-aligned", nonAligned, 4),
+        ("aligned", aligned, 4),
+        ("empty", backing[5..<5], 4),
+    ] {
+        let path = directory + "/" + name
+        FileManager.default.createFile(atPath: path, contents: nil)
+        let handle = try FileHandle(forWritingTo: URL(fileURLWithPath: path))
+        try writeChunked(slice, to: handle, chunkSize: chunkSize)
+        try handle.close()
+        #expect(try Data(contentsOf: URL(fileURLWithPath: path)) == Data(slice))
+    }
+}
+
+@Test func extractBuildWritesMultiChunkEntriesFromMappedArchive() throws {
+    let directory = try temporaryDirectory()
+    defer { try? FileManager.default.removeItem(atPath: directory) }
+    let nonAligned = String(repeating: "abcde", count: 10) + "xyz"  // 53 bytes
+    let aligned = String(repeating: "0123456", count: 4)  // 28 bytes (4 * 7)
+    let archiveBytes =
+        tarEntry(name: "blobs/non-aligned", content: nonAligned, end: false)
+        + tarEntry(name: "blobs/aligned", content: aligned, end: false)
+        + tarEntry(name: "blobs/empty", content: "")
+    let archivePath = directory + "/export.tar"
+    try archiveBytes.write(to: URL(fileURLWithPath: archivePath))
+    let mapped = try Data(contentsOf: URL(fileURLWithPath: archivePath), options: .alwaysMapped)
+    let output = directory + "/contents"
+    try privateDirectory(output)
+    try extractBuild(mapped, to: output, writeChunkSize: 7)
+    #expect(try String(contentsOfFile: output + "/blobs/non-aligned", encoding: .utf8) == nonAligned)
+    #expect(try String(contentsOfFile: output + "/blobs/aligned", encoding: .utf8) == aligned)
+    #expect(try Data(contentsOf: URL(fileURLWithPath: output + "/blobs/empty")).isEmpty)
+}
