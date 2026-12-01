@@ -431,8 +431,8 @@ test("terminateWatch reaps a graceful watch child", async t => {
 
 test("terminateWatch escalates when the watch child ignores SIGTERM", async t => {
   const { directory, env } = await fakeDocker(`
-    require('node:fs').writeFileSync(process.env.FAKE_PID_FILE, String(process.pid));
     process.on('SIGTERM', () => {});
+    require('node:fs').writeFileSync(process.env.FAKE_PID_FILE, String(process.pid));
     setInterval(() => {}, 1000);
   `);
   const pidFile = join(directory, "pid");
