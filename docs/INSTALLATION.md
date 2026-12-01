@@ -1,8 +1,35 @@
 # Install DockAir for everyday use
 
-## What is ready
+## Install a release on macOS
 
-`install.sh` is a local, per-user CLI installer for macOS 26+ on Apple Silicon. It installs a `dockair` command usable from any directory, supports upgrades and uninstall, and does not require `sudo`. It is **not** a signed/notarized `.pkg` or an all-users system installation. Guided setup can open Apple's official runtime download page and, with separate approval, install the Docker CLI through an existing Homebrew installation. It does not bootstrap Homebrew or perform privileged runtime installation.
+DockAir requires Apple Silicon, macOS 26 or later and Apple Container 1.7.x.
+Install the Docker CLI for Docker commands and the Compose and Buildx plugins
+for their respective workflows. Prebuilt downloads run without Xcode.
+[DockAir releases](https://github.com/fiztoz/dockair/releases)
+
+Download the installer or per-user archive and `SHA256SUMS` from the same
+release. With both assets present, run `shasum -a 256 -c SHA256SUMS` in the
+download directory. With one asset, compare its `shasum -a 256` output to
+that file's entry.
+
+- **Mac installer.** Open the Developer ID signed `.pkg` in Installer. It
+  installs the CLI at `/usr/local/bin/dockair` for all users and license
+  notices at `/usr/local/share/doc/dockair/licenses`. Rerun Installer to
+  upgrade. The file ending in `-unsigned.pkg` is a development preview.
+- **Per-user archive.** Extract the `.tar.gz`, open its top-level directory,
+  and run `./install.sh`. It installs the bundled CLI at
+  `~/.local/bin/dockair`. Use `./install.sh --check` for a prerequisite
+  check or `./install.sh --with-pod` for the optional pod backend. Keep the
+  extracted installer for `./install.sh --uninstall`. Stock Apple Container
+  is the default.
+
+After installation, run `dockair --version` and `dockair doctor`. Once the
+Apple service is running, `dockair start` starts your per-user gateway.
+Evaluate `dockair env` in the shell that should use the gateway.
+
+## Install from a checkout
+
+`install.sh` installs per user, supports upgrades and uninstall, and runs without `sudo`. Guided setup can open Apple's official runtime download page and, with separate approval, install the Docker CLI through an existing Homebrew installation.
 
 Runtime requirements:
 
@@ -273,6 +300,6 @@ Uninstall removes only the installer-owned command link, current pointer, receip
 
 Remove an added PATH line or saved Docker context yourself if no longer wanted. No native services are stopped by uninstall.
 
-## Distribution readiness
+For a system package, `pkgutil --files io.github.fiztoz.dockair` lists the installed files. To remove it, stop your gateway, remove the package-owned CLI and license directory, and forget its receipt with `sudo pkgutil --forget io.github.fiztoz.dockair`. Check the receipt and the CLI path first if another installation has replaced the command.
 
-This installer is suitable for a trusted local checkout or trusted prebuilt binary. A public one-download experience still needs an arm64 release artifact, authenticated checksums/signing and notarization, and clean-machine install/upgrade/uninstall verification. Optional login startup should be a separate, consented setting rather than a hidden side effect. Full Docker/Compose compatibility remains governed by [COMPATIBILITY.md](COMPATIBILITY.md), not by successful installation.
+Maintainers can build preview installers and create draft GitHub releases using the [release workflow](RELEASING.md).
