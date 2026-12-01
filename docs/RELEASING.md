@@ -26,6 +26,8 @@ checksums, and runs both copies of the CLI before a draft can be created.
 On that Mac the workflow also validates the installer requirements, installs
 the archive under a temporary home and prefix, runs the installed command,
 repeats the install, opts into the bundled pod, and uninstalls it.
+The disposable runner then installs the verified `.pkg` with macOS Installer
+and checks the installed CLI and package receipt against the release version.
 Native application and template runs are recorded
 separately. [Verification record](VERIFICATION.md)
 

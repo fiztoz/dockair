@@ -420,6 +420,9 @@ The stock runtime passed all 15 cases in the [single-gateway profile](PHASE2.md)
 ---
 
 ### Phase 4: Next-Gen AI Agent & Sandboxing Engine (Milestone 4)
+
+**Release decision:** Phase 4 AI work is deferred until after the first public release.
+
 * **Goal**: Provide the ultimate secure, hardware-accelerated runtime for AI agents and LLM code interpreters.
 * **Deliverables**:
   1. **Sub-200ms Ephemeral Sandbox API**: Specialized Swift and REST API for AI agents to spawn an untrusted code sandbox, execute Python/Bash scripts, capture output, and terminate in under 300ms total.

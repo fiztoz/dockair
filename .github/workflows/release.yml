@@ -125,6 +125,19 @@ jobs:
           test "$(uname -m)" = arm64
           [[ "$(sw_vers -productVersion)" == 26.* ]]
           scripts/release/verify-downloaded.sh "$VERSION" dist
+      - name: Install the package and verify its receipt on macOS 26
+        env:
+          VERSION: ${{ needs.package.outputs.version }}
+        run: |
+          set -euo pipefail
+          sw_vers -productVersion
+          packages=(dist/*.pkg)
+          [[ ${#packages[@]} == 1 && -f "${packages[0]}" ]]
+          sudo -n /usr/sbin/installer -pkg "${packages[0]}" -target /
+          receipt_version=$(pkgutil --pkg-info-plist io.github.fiztoz.dockair | plutil -extract pkg-version raw -)
+          installed_version=$(/usr/local/bin/dockair --version)
+          [[ "$receipt_version" == "$VERSION" && "$installed_version" == "$VERSION" ]]
+          echo "Installed CLI and package receipt both report $VERSION"
 
   draft:
     if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
