@@ -24,6 +24,19 @@ func buildKitLinkConfiguration() -> NIOHTTP2Handler.ConnectionConfiguration {
     return configuration
 }
 
+/// HTTP/2 stream settings for DockAir's local BuildKit links. While exporting an image backed by
+/// local `oci-layout://` layers, BuildKit fetches layers in parallel over `Content/Read` streams
+/// and cancels reads with `RST_STREAM(CANCEL)` as buffers fill. That routinely exceeds NIO's web
+/// default of 200 reset frames per 30 seconds, ending the session with GOAWAY (`the connection is
+/// draining` or `only one connection allowed`). Like `buildKitLinkConfiguration()`, the limiter
+/// stays as a runaway-peer guard and counts per millisecond to bound its timestamp pre-allocation.
+func buildKitStreamConfiguration() -> NIOHTTP2Handler.StreamConfiguration {
+    var configuration = NIOHTTP2Handler.StreamConfiguration()
+    configuration.streamResetFrameRateLimit.maximumCount = 8192
+    configuration.streamResetFrameRateLimit.windowLength = .milliseconds(1)
+    return configuration
+}
+
 final class BuildKitCapacity: Sendable {
     private let active = Mutex<Set<String>>([])
     func acquire(session: String? = nil) throws -> BuildKitLease {
@@ -86,7 +99,7 @@ struct BuildKitLink: Sendable {
                 .channelInitializer { channel in
                     return channel.configureHTTP2Pipeline(
                         mode: mode, connectionConfiguration: buildKitLinkConfiguration(),
-                        streamConfiguration: .init()
+                        streamConfiguration: buildKitStreamConfiguration()
                     ) { stream in
                         guard streams.register(stream) else {
                             return stream.eventLoop.makeFailedFuture(APIError(503, "too many BuildKit streams"))
