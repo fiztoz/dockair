@@ -14,9 +14,13 @@ concurrency:
 
 jobs:
   package:
-    runs-on: macos-26
+    runs-on: xcode-27
     timeout-minutes: 180
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
+      MACOSX_DEPLOYMENT_TARGET: '26.0'
     outputs:
+      version: ${{ steps.version.outputs.version }}
       commit: ${{ steps.version.outputs.commit }}
       signing: ${{ steps.version.outputs.signing }}
       artifact: ${{ steps.version.outputs.artifact }}
@@ -32,6 +36,8 @@ jobs:
         run: |
           set -euo pipefail
           test "$(uname -m)" = arm64
+          xcodebuild -version
+          xcrun swift --version
           version=$(sed -nE 's/^public let dockAirVersion = "([0-9]+\.[0-9]+\.[0-9]+)"$/\1/p' Sources/DockAirCore/Version.swift)
           [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
           signing=unsigned
@@ -98,9 +104,31 @@ jobs:
           if-no-files-found: error
           compression-level: 0
 
+  verify_macos_26:
+    name: Test release downloads on macOS 26
+    needs: package
+    runs-on: macos-26
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: ${{ needs.package.outputs.artifact }}
+          path: dist
+      - name: Run the downloaded package and archive on the minimum supported OS
+        env:
+          VERSION: ${{ needs.package.outputs.version }}
+        run: |
+          set -euo pipefail
+          test "$(uname -m)" = arm64
+          [[ "$(sw_vers -productVersion)" == 26.* ]]
+          scripts/release/verify-downloaded.sh "$VERSION" dist
+
   draft:
     if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
-    needs: package
+    needs: [package, verify_macos_26]
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:

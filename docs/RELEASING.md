@@ -20,10 +20,13 @@ are configured. Its files are available to people with Actions access to the
 repository. Manual previews create neither a release nor a Git tag.
 
 The workflow runs `make check`, the Python pod tests, and `make pod-bundle`.
-It validates the package payload and its OS and architecture requirements,
-then installs the archive under a temporary home and prefix. It checks the
-installed command, repeats the install, opts into the bundled pod, uninstalls
-and verifies the checksums. Native application and template runs are recorded
+The standard `xcode-27` runner builds with Xcode 27.2 and targets macOS 26.
+A separate `macos-26` runner downloads the artifacts, verifies their recorded
+checksums, and runs both copies of the CLI before a draft can be created.
+On that Mac the workflow also validates the installer requirements, installs
+the archive under a temporary home and prefix, runs the installed command,
+repeats the install, opts into the bundled pod, and uninstalls it.
+Native application and template runs are recorded
 separately. [Verification record](VERIFICATION.md)
 
 ## Create a release

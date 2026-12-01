@@ -16,23 +16,8 @@ for candidate in "${packages[@]}"; do
   fi
 done
 [[ -n "$package" && -f "$archive" ]] || { echo 'Missing installer or archive' >&2; exit 1; }
-temp=$(mktemp -d "${TMPDIR:-/tmp}/dockair-package-test.XXXXXXXX")
-trap 'rm -rf "$temp"' EXIT
-pkgutil --expand-full "$package" "$temp/expanded"
-payload="$temp/expanded/component.pkg/Payload/usr/local"
-cmp "$payload/bin/dockair" "$root/bin/dockair"
-test "$("$payload/bin/dockair" --version)" = "$version"
-test -s "$payload/share/doc/dockair/licenses/LICENSE"
-test -s "$payload/share/doc/dockair/licenses/NOTICE"
-python3 - "$temp/expanded/Distribution" <<'PY'
-import sys
-import xml.etree.ElementTree as ET
-
-distribution = ET.parse(sys.argv[1])
-if distribution.find("options").get("hostArchitectures") != "arm64":
-    sys.exit("Missing Apple Silicon installer requirement")
-if distribution.find(".//os-version").get("min") != "26.0":
-    sys.exit("Missing macOS 26 installer requirement")
-PY
-"$root/scripts/release/smoke.sh" "$archive"
-(cd "$directory" && shasum -a 256 "$(basename "$package")" "$name.tar.gz" > SHA256SUMS && shasum -a 256 -c SHA256SUMS)
+# Tie the archive to this source build. The download verifier also compares
+# its executable with the installer payload and exercises both distributions.
+tar -xzOf "$archive" "$name/dockair" | cmp "$root/bin/dockair" -
+(cd "$directory" && shasum -a 256 "$(basename "$package")" "$name.tar.gz" > SHA256SUMS)
+"$root/scripts/release/verify-downloaded.sh" "$version" "$directory"
