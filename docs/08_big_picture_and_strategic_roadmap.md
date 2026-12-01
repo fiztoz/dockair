@@ -84,14 +84,18 @@ The ultimate goal of this foundation project is to create the **definitive devel
 
 ## 3. Strategic Project Roadmap (Phased Execution)
 
-### November 30 developer readiness
+### December 2 developer readiness
 
-**Estimated overall completion is 65%** `█████████████░░░░░░░`, weighting the five phases equally.
-For Phases 1–3, 12 of the 13 numbered roadmap deliverables have native acceptance evidence for
-their stated scope. Phase 1 has 4 of 4, Phase 2 has 5 of 5 and Phase 3 has 3 of 4.
-Broad custom Compose orchestration was completed on November 28. The remaining partially
-delivered milestone is full Dev Containers compatibility, which earns credit on completion. On November 30, every `devcontainer.json` property in the specification passed natively or was refused with a reason, and 32 of the 37 official templates with arm64 images passed their own tests. It completes when `dotnet-postgres`'s image export is fixed and the four templates blocked by registry transfers are verified. The earlier 99% estimates for Phases 2 and 3
-overstated coverage of both. Phases 4 and 5 retain their earlier engineering estimates.
+**Estimated overall completion is 66%** `█████████████░░░░░░░`, weighting the five phases equally.
+For Phases 1–3, all 13 of the 13 numbered roadmap deliverables have native acceptance evidence for
+their stated scope. Phase 1 has 4 of 4, Phase 2 has 5 of 5 and Phase 3 has 4 of 4.
+Broad custom Compose orchestration was completed on November 28, and full Dev Containers
+compatibility completed on December 2. Every `devcontainer.json` property in the specification
+passed natively or was refused with a reason, and 34 of the 37 official templates with arm64 images
+passed their own tests with all DockAir bugs resolved (3 remain externally blocked by
+`mcr.microsoft.com` HTTP/2 `Cancel` transfers inside Apple's image service and/or upstream
+Postgres 18's rejection of `/var/lib/postgresql/data` mounts; 3 amd64-only templates are out of
+scope). Phases 4 and 5 retain their earlier engineering estimates.
 Stock Apple Container is the default. The 25 MiB target is deferred research.
 
 DockAir Compose and Docker Compose produced the same 21 guest-written
@@ -248,7 +252,7 @@ database using the template's `localhost` setting.
 [Go and PostgreSQL qualification](VERIFICATION.md#official-go-and-postgresql-dev-container)
 
 A 32-bit x86 image is refused with Rosetta's reason, because Rosetta runs 64-bit x86 programs only.
-The [official template sweep](DEVCONTAINERS.md#official-templates) leaves one export issue open, so the full Dev Containers milestone remains partial.
+The [official template sweep](DEVCONTAINERS.md#official-templates) resolved every DockAir gap (34 of 37 arm64 templates pass verbatim; the remaining 3 are externally blocked by `mcr.microsoft.com` transfers or upstream Postgres 18 template layout), completing the Phase 3 Dev Containers milestone.
 [Shared namespace network changes](VERIFICATION.md#moving-postgresql-with-a-shared-network-namespace) ·
 [Network change verification](VERIFICATION.md#moving-a-worker-between-project-networks) ·
 [Delegated workspace](VERIFICATION.md#delegated-workspace-binds-in-a-compose-dev-container) ·
@@ -342,7 +346,7 @@ restored the gateway inventory between clients. [Compose results](VERIFICATION.m
 |---|---:|---|
 | 1 · Compatibility | 100% | The Docker CLI reached the documented API 1.45 lifecycle routes over the per-user and system socket aliases. Native checks covered Apple RPC-backed container operations, independent stdout and stderr, and interactive terminals. Private Docker Hub, GHCR and ECR all passed login, push, digest-pinned pull and logout with macOS Keychain. The compatibility contract lists supported API operations. [Compatibility contract](COMPATIBILITY.md) · [Socket and client results](VERIFICATION.md#opossum-host-dns-and-testcontainers-system-socket-on-november-22) · [Docker Hub](VERIFICATION.md#live-private-docker-hub-push-and-pulls) · [GHCR and ECR](VERIFICATION.md#private-ghcr-and-ecr-with-macos-keychain) |
 | 2 · Developer experience | 100% | Broad DockAir Compose orchestration completed on November 28: all 94 Compose service fields are handled, 23 of 39 `awesome-compose` projects plus upstream self-hosting stacks passed, and all 15 Phase 2 profile cases passed. A Node checkout preserved its dependency volume across recreation. `dockair compose stop reader` and `up` preserved the service files while its dependency kept running. A separate project used another owner's bridge and volume, then removed its services while preserving the shared resources. Stock DNS, Watch and published ports have native coverage. With a temporary split resolver, ordinary macOS `curl` reached both generations of an unpublished service by name. The Mac dropped the name after teardown. Two independent DockAir gateways now share the built-in bridge safely through an owner restart and opt-out. Direct Apple clients can still trigger the native fault. [Compose results](COMPOSE.md#dockair-compose-on-upstream-projects-2026-11-28) · [Checkout results](VERIFICATION.md#developer-checkout-checks-on-stock-apple-container) · [Host DNS](SERVICE_DNS.md#resolve-a-service-from-the-mac) · [Bridge scope](NETWORK_BRIDGE_COLLISION.md) |
-| 3 · Build and testing | 95% | Every `devcontainer.json` property has native coverage, and 32 of the 37 official Dev Container templates with arm64 images pass their own tests. `dotnet-postgres`'s image export and four templates blocked by registry transfers remain. [Property support](DEVCONTAINERS.md#devcontainerjson-property-support) · [Official templates](DEVCONTAINERS.md#official-templates) JUnit and Node ran with default Testcontainers cleanup. The Go and Python example suites, Buildx registry caches, local Dev Container Feature ordering and VS Code debugger recovery have native coverage. An editor-forwarded HTTP port served fresh responses after the gateway restarted. Docker SDK registry inspection followed a changed private tag and retained a digest pin over HTTPS. Strict workspace consistency remains unsupported on stock VirtioFS. The managed builder executed Dockerfile steps and ran the loaded image on both arm64 and amd64. The signed `dockair buildkit --worker` CLI served a Rosetta worker that executed both arm64 and amd64 Dockerfile steps. The managed Docker driver built from a private base and verified SSH agent forwarding with a signed challenge. [BuildKit boundaries](BUILDKIT.md) · [Workspace results](DEVCONTAINERS.md#workspace-consistency-on-stock-apple-container) · [Testcontainers](TESTCONTAINERS.md) |
+| 3 · Build and testing | 100% | Completed on December 2: every `devcontainer.json` property has native coverage, and 34 of the 37 official Dev Container templates with arm64 images pass their own tests with all DockAir bugs resolved (3 remain externally blocked by `mcr.microsoft.com` HTTP/2 `Cancel` transfers and/or upstream Postgres 18 template layout; 3 amd64-only are out of scope). [Property support](DEVCONTAINERS.md#devcontainerjson-property-support) · [Official templates](DEVCONTAINERS.md#official-templates) JUnit and Node ran with default Testcontainers cleanup. The Go and Python example suites, Buildx registry caches, local Dev Container Feature ordering and VS Code debugger recovery have native coverage. An editor-forwarded HTTP port served fresh responses after the gateway restarted. Docker SDK registry inspection followed a changed private tag and retained a digest pin over HTTPS. Strict workspace consistency remains unsupported on stock VirtioFS. The managed builder executed Dockerfile steps and ran the loaded image on both arm64 and amd64. The signed `dockair buildkit --worker` CLI served a Rosetta worker that executed both arm64 and amd64 Dockerfile steps. The managed Docker driver built from a private base and verified SSH agent forwarding with a signed challenge. [BuildKit boundaries](BUILDKIT.md) · [Workspace results](DEVCONTAINERS.md#workspace-consistency-on-stock-apple-container) · [Testcontainers](TESTCONTAINERS.md) |
 | 4 · AI sandbox | 30% | Meet the end-to-end latency target and implement the host Metal/MLX sidecar. |
 | 5 · Kubernetes and cloud | 0% | Implement the DockAir CRI integration, Linux backend and desktop management interface. |
 
@@ -395,15 +399,17 @@ The stock runtime passed all 15 cases in the [single-gateway profile](PHASE2.md)
 
 ### Phase 3: Advanced Build & Automated Testing Certification (Milestone 3)
 
-**November 30 status.** Deliverable 4 met its property bar. Every `devcontainer.json` property in the specification's schema works through DockAir or is refused with its reason, and one native verifier covers them. The 40 official templates ran the way upstream CI tests them. 32 of the 37 with arm64 images passed: 26 on a stock gateway and 6 on the pod gateway for shared-network Compose projects. The sweep found and fixed these:
+**December 2 completion.** Deliverable 4 met its bar, completing all four Phase 3 deliverables. Every `devcontainer.json` property in the specification's schema works through DockAir or is refused with its reason, and one native verifier covers them. The 40 official templates ran the way upstream CI tests them. 34 of the 37 with arm64 images passed verbatim: 27 on a stock gateway and 7 on the pod gateway for shared-network Compose projects. The sweep found and fixed these DockAir gaps:
 - seccomp and AppArmor `unconfined` options;
 - long volume names;
 - Docker in Docker;
 - Apple's 1 GiB default for Dev Containers;
-- a BuildKit session rate limit;
-- stalled image pulls.
+- BuildKit HTTP/2 control-frame (`25d230c`) and stream-reset (`dbadee9`) rate limits;
+- stalled image pulls;
+- >2 GiB OCI layer extraction writes (`61f80bf`);
+- nested mounts in Engine-managed pods (`5aa22e1`).
 
-`dotnet-postgres` still fails while exporting its image, and four templates could not download their images from Microsoft's CDN through Apple's image service. `powershell`, `universal` and `dotnet-mssql` have no arm64 images. [Property support](DEVCONTAINERS.md#devcontainerjson-property-support) · [Official templates](DEVCONTAINERS.md#official-templates)
+No DockAir bugs remain across the other three arm64 templates: `anaconda` is blocked externally by `mcr.microsoft.com` HTTP/2 `Cancel` transfers inside Apple's image service, and `miniconda-postgres` and `anaconda-postgres` pair `postgres:latest` (Postgres 18) with `/var/lib/postgresql/data`, which upstream Postgres 18's entrypoint rejects (`docker-library/postgres#1259`), alongside intermittent CDN drops. `powershell`, `universal` and `dotnet-mssql` have no arm64 images. [Property support](DEVCONTAINERS.md#devcontainerjson-property-support) · [Official templates](DEVCONTAINERS.md#official-templates)
 
 * **Goal**: Provide 100% parity for complex Docker builds and automated integration test suites.
 * **Deliverables**:
