@@ -51,6 +51,10 @@ def guest_path(value):
     return value
 
 
+def mount_order_key(destination):
+    return (destination.count("/"), destination)
+
+
 def identify(path):
     info = path.lstat()
     return [info.st_dev, info.st_ino]
@@ -408,13 +412,13 @@ def resolve(spec, store, pin_base=None):
         if "configHash" in source:
             require(re.fullmatch(r"[0-9a-f]{64}", source["configHash"]), "Invalid Compose service hash")
             image_metadata[key]["configHash"] = source["configHash"]
+        seen_targets = set()
         for mount in source.get("mounts", []):
             require(isinstance(mount, dict) and set(mount) <= {"type", "source", "destination", "readOnly", "noCopy", "externalDirectory"},
                     "Unknown mount fields")
             dest = guest_path(mount["destination"])
-            require(dest != "/" and all(dest != prev["destination"] and not dest.startswith(prev["destination"] + "/")
-                    and not prev["destination"].startswith(dest + "/") for prev in member["mounts"]),
-                    "Overlapping pod mount targets")
+            require(dest != "/" and dest not in seen_targets, "Duplicate pod mount target")
+            seen_targets.add(dest)
             ro = mount.get("readOnly", False)
             require(type(ro) is bool and type(mount.get("noCopy", False)) is bool, "Invalid mount options")
             if "externalDirectory" in mount:
@@ -437,6 +441,7 @@ def resolve(spec, store, pin_base=None):
                 volumes.add(volume)
                 item = {"source": volume, "kind": "ext4", "noCopy": mount.get("noCopy", False)}
             member["mounts"].append(dict(item, destination=dest, readOnly=ro))
+        member["mounts"].sort(key=lambda mount: mount_order_key(mount["destination"]))
         members.append(member)
     config = {"id": project, "cpus": cpus, "memoryMiB": mem, "kernel": str(kernel), "members": members}
     if networks is not None:

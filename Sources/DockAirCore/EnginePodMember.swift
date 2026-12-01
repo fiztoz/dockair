@@ -115,6 +115,12 @@ struct EnginePodMember: Sendable {
         value.utf8.count == 64 && value.utf8.allSatisfy { (48...57).contains($0) || (97...102).contains($0) }
     }
 
+    /// Sort parent mounts before child mounts (matching Moby's `sortMounts`) with deterministic
+    /// tie-breaking by normalized destination path.
+    private static func mountOrderKey(_ destination: String) -> (Int, String) {
+        (destination.split(separator: "/").count, destination)
+    }
+
     static func validatePodOptions(_ config: JSON) throws {
         // validateCreate validated the Docker field types and recognized options. Reject active
         // stock-only features instead of pretending empty Go wire defaults were explicit requests.
@@ -246,16 +252,14 @@ struct EnginePodMember: Sendable {
         for path in config["Volumes"].object.keys.sorted() where try !explicit.contains(destination(path)) {
             requests.append(["Type": "volume", "Target": .string(path)])
         }
-        var targets: [String] = []
+        var targets = Set<String>()
         var attachedVolumes = Set<String>()
         var anonymous: [String: String] = [:]
-        let rows: [JSON] = try requests.map { mount in
+        var rows: [JSON] = try requests.map { mount in
             let target = try destination(mount["Target"].string)
-            guard !targets.contains(where: { $0 == target || $0.hasPrefix(target + "/") || target.hasPrefix($0 + "/") })
-            else {
-                throw invalid("overlapping mount destinations in an Engine-managed pod")
+            guard targets.insert(target).inserted else {
+                throw invalid("duplicate mount destination in an Engine-managed pod: \(target)")
             }
-            targets.append(target)
             var source = mount["Source"].string
             let type = mount["Type"].string
             var row: JSON = [
@@ -308,6 +312,7 @@ struct EnginePodMember: Sendable {
             row["source"] = .string(source)
             return row
         }
+        rows.sort { Self.mountOrderKey($0["destination"].string) < Self.mountOrderKey($1["destination"].string) }
         return (rows, anonymous)
     }
 }

@@ -324,6 +324,49 @@ class PodImageTests(unittest.TestCase):
             self.select()
         self.run_cli.assert_called_once()
 
+    def test_resolve_orders_nested_mounts_shallowest_first_and_rejects_duplicates(self):
+        self.publish()
+        kernels = self.store / "kernels"
+        kernels.mkdir(parents=True)
+        (kernels / "default.kernel-arm64").write_bytes(b"kernel")
+
+        def resolve_mounts(mounts):
+            spec = {"id": "project", "members": [
+                {"name": "db", "image": "app:local", "mounts": mounts},
+                {"name": "app", "image": "app:local", "mounts": []},
+            ]}
+            with patch.object(host, "selected_image", return_value=(self.disk, self.manifest["digest"], {"Cmd": ["sleep"]})), \
+                    patch.object(host.subprocess, "check_output", return_value=str(16 << 30)):
+                config, *_ = host.resolve(spec, self.store)
+            return [m["destination"] for m in config["members"][0]["mounts"]]
+
+        # Explicit child + parent in reverse order (Postgres 18 VOLUME + Compose child mount).
+        self.assertEqual(resolve_mounts([
+            {"type": "volume", "source": "pg_data", "destination": "/var/lib/postgresql/data"},
+            {"type": "volume", "source": "pg_anon", "destination": "/var/lib/postgresql"},
+        ]), ["/var/lib/postgresql", "/var/lib/postgresql/data"])
+
+        # Explicit multi-level reverse order + shallower unrelated destination.
+        self.assertEqual(resolve_mounts([
+            {"type": "volume", "source": "v_child", "destination": "/a/b/c"},
+            {"type": "volume", "source": "v_parent", "destination": "/a/b"},
+            {"type": "volume", "source": "v_root", "destination": "/z"},
+        ]), ["/z", "/a/b", "/a/b/c"])
+
+        # Sibling prefix lookalikes sort by depth then normalized destination.
+        self.assertEqual(resolve_mounts([
+            {"type": "volume", "source": "v_extra", "destination": "/var/lib/postgresql-extra"},
+            {"type": "volume", "source": "v_child", "destination": "/var/lib/postgresql/data"},
+            {"type": "volume", "source": "v_base", "destination": "/var/lib/postgresql"},
+        ]), ["/var/lib/postgresql", "/var/lib/postgresql-extra", "/var/lib/postgresql/data"])
+
+        # Exact duplicate destination remains rejected.
+        with self.assertRaisesRegex(ValueError, "[Dd]uplicate"):
+            resolve_mounts([
+                {"type": "volume", "source": "v_one", "destination": "/var/lib/postgresql"},
+                {"type": "volume", "source": "v_two", "destination": "/var/lib/postgresql"},
+            ])
+
 
 if __name__ == "__main__":
     unittest.main()
