@@ -55,7 +55,8 @@ jobs:
       - name: Prepare Docker CLI, Compose and Buildx
         run: bash scripts/ci/setup-docker-cli.sh
       - name: Check formatting and run Swift, Node and Bun tests
-        run: make check
+        timeout-minutes: 30
+        run: python3 scripts/ci/check.py
       - name: Run pod tests
         run: python3 -B -m unittest discover -s runtime/pod
       - name: Build the release CLI and opt-in pod bundle
@@ -63,7 +64,7 @@ jobs:
           VERSION: ${{ steps.version.outputs.version }}
         run: |
           set -euo pipefail
-          make pod-bundle
+          make pod-bundle JOBS=2
           test "$(bin/dockair --version)" = "$VERSION"
           mkdir -p dist
       - name: Sign and notarize tagged build

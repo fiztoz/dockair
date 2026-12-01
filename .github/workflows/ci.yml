@@ -29,6 +29,7 @@ jobs:
       - name: Prepare Docker CLI, Compose and Buildx
         run: bash scripts/ci/setup-docker-cli.sh
       - name: Formatting, Swift and offline Node.js/Bun tests
-        run: make check
+        timeout-minutes: 30
+        run: python3 scripts/ci/check.py
       - name: Build macOS Apple Silicon binary
-        run: make build
+        run: make build JOBS=2
