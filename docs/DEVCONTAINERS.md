@@ -34,21 +34,25 @@ image, then checks each effect inside the container.
 
 ## Official templates
 
-On November 29, 2026, the 40 templates in
+Between November 29 and December 2, 2026, the 40 templates in
 [devcontainers/templates](https://github.com/devcontainers/templates) at
 21724ab ran through DockAir the way that repository's own CI tests them. Each
 template's option defaults were substituted and its `test/<id>` folder was copied
 in. Then `devcontainer up --id-label` ran, and the template's own `test.sh` ran
 through `devcontainer exec`. Dev Containers CLI 0.89.0 used a private gateway on
 stock Apple Container 1.7.1. 37 templates have arm64 images, so they can run on
-Apple Silicon. 32 of them passed their own tests. Four others could not download their base images from `mcr.microsoft.com`, and `dotnet-postgres` fails while exporting its image, which is an open DockAir issue.
+Apple Silicon. **34 of them passed their own tests**, and no DockAir bugs remain
+across the other three: `anaconda` is blocked by `mcr.microsoft.com` HTTP/2
+`Cancel` drops inside Apple's image service, while `miniconda-postgres` and
+`anaconda-postgres` also hit upstream Postgres 18's rejection of mounts under
+`/var/lib/postgresql/data`.
 
 | Result | Templates |
 | --- | --- |
-| Pass on a stock gateway | 26: `alpine`, `debian`, `ubuntu`, `markdown`, `python`, `ruby`, `php`, `javascript-node`, `typescript-node`, `java`, `dotnet`, `dotnet-fsharp`, `go`, `rust`, `cpp`, `jekyll`, `docker-in-docker`, `docker-outside-of-docker`, `docker-outside-of-docker-compose`, `docker-existing-dockerfile`, `docker-existing-docker-compose`, `kubernetes-helm`, `kubernetes-helm-minikube`, `javascript-node-postgres`, `java-postgres`, `ruby-rails-postgres` |
-| Pass on a [pod gateway](#cold-start-the-official-postgresql-template) | 6: `postgres`, `go-postgres`, `rust-postgres`, `cpp-mariadb`, `php-mariadb`, `javascript-node-mongo` |
-| Not verified: registry transfer | `anaconda`, `anaconda-postgres`, `miniconda` and `miniconda-postgres` could not download their arm64 base images. Apple Container's image service, and its own `container image pull`, lost the transfer from Microsoft's CDN with an HTTP/2 `Cancel` after one to three minutes. The `miniconda` Dockerfile was verified on a local base instead |
-| Open issue | `dotnet-postgres` builds its image, then BuildKit reports `failed to copy: the connection is draining` while it sends the image back to DockAir |
+| Pass on a stock gateway | 27: `alpine`, `debian`, `ubuntu`, `markdown`, `python`, `miniconda`, `ruby`, `php`, `javascript-node`, `typescript-node`, `java`, `dotnet`, `dotnet-fsharp`, `go`, `rust`, `cpp`, `jekyll`, `docker-in-docker`, `docker-outside-of-docker`, `docker-outside-of-docker-compose`, `docker-existing-dockerfile`, `docker-existing-docker-compose`, `kubernetes-helm`, `kubernetes-helm-minikube`, `javascript-node-postgres`, `java-postgres`, `ruby-rails-postgres` |
+| Pass on a [pod gateway](#cold-start-the-official-postgresql-template) | 7: `postgres`, `go-postgres`, `rust-postgres`, `dotnet-postgres`, `cpp-mariadb`, `php-mariadb`, `javascript-node-mongo` |
+| Externally blocked: registry transfer | `anaconda` repeatedly lost its base image download from `mcr.microsoft.com` inside Apple Container's image service with an HTTP/2 `Cancel` (`StreamClosed`). An earlier pull that completed exposed a >2 GiB `FileHandle.write` `EINVAL` during image export, fixed in `61f80bf` and verified end-to-end with a 2160 MiB single-layer build |
+| Externally blocked: upstream Postgres 18 layout & registry | `miniconda-postgres` and `anaconda-postgres` pair `image: postgres:latest` (Postgres 18, declaring `VOLUME ["/var/lib/postgresql"]`) with `postgres-data:/var/lib/postgresql/data`, which upstream Postgres 18's `docker-entrypoint.sh` rejects (`docker-library/postgres#1259`; `postgres` and `go-postgres` mount `/var/lib/postgresql`, and `dotnet-postgres` pins `postgres:14.3`), alongside intermittent `mcr.microsoft.com` HTTP/2 `Cancel` pulls. `miniconda-postgres` built and exported cleanly once VPN was off, and DockAir's nested pod mount check was fixed in `5aa22e1` |
 | Not runnable on Apple Silicon | `powershell` and `universal` use amd64-only images: a Feature build on top of `powershell` needs an arm64 base, as with Docker, and `universal` is an amd64-only image of more than 10 GB. `dotnet-mssql` runs SQL Server, an amd64-only image, and shares its network namespace, which needs the arm64-only pod gateway |
 
 Ten Compose templates put the editor in the database's network namespace
@@ -59,14 +63,17 @@ refuses them, and its error names that setting. `docker-existing-dockerfile` and
 file, so upstream CI skips them. Here each got a minimal project based on
 `mcr.microsoft.com/devcontainers/base:bookworm`.
 
-The sweep found these DockAir gaps, now fixed:
+The sweep found these DockAir gaps, all now fixed:
 
 - **Go, Rust and C++ images and Features:** they request `seccomp=unconfined`.
 - **docker-in-docker and kubernetes-helm-minikube:**
   - their Feature volume names are longer than 63 characters;
   - the inner Docker needs ext4 storage at `/var/lib/docker` and a writable `/proc/sys`.
 - **kubernetes-helm-minikube and typescript-node:** minikube and `yarn` needed more than Apple's default 1 GiB. Dev Containers now get at least 4 GiB.
-- **BuildKit session drops (`only one connection allowed`), first seen in miniconda, miniconda-postgres and dotnet-postgres:** an HTTP/2 rate limit closed the build session. The fix was verified with the miniconda Dockerfile on a local base, since those templates could not download their images.
+- **BuildKit session control-frame rate limit (`only one connection allowed`):** NIOHTTP2's `controlFrameRateLimit` closed busy local BuildKit links; raised to 8192/ms in `25d230c`.
+- **BuildKit stream reset rate limit (`dotnet-postgres` `failed to copy: the connection is draining`):** parallel `Content/Read` streams over a local 20-layer `oci-layout://` base exceeded NIOHTTP2's default 200 `RST_STREAM` frames per 30 s (`ExcessiveRSTFrames`). Raising `streamResetFrameRateLimit` to 8192/ms (`dbadee9`) passed `dotnet-postgres` end-to-end (`up` + `test.sh`).
+- **Large (>2 GiB) OCI layer export (`anaconda` `EINVAL`):** `extractBuild` passed full mapped slices to a single `FileHandle.write`, hitting macOS `write(2)`'s `INT_MAX` cap. Writing in 16 MiB chunks (`61f80bf`) passed a live 2160 MiB single-layer build, load and container run.
+- **Nested pod mounts (`miniconda-postgres` and `anaconda-postgres`):** Engine-managed pods rejected parent/child mount destinations instead of sorting parent mounts first. Relaxing the check to exact duplicates and sorting shallowest-first (`5aa22e1`) passed live nested ext4 pod mount verification.
 
 [Template results](VERIFICATION.md#official-dev-container-templates)
 

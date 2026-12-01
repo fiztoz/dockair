@@ -21,10 +21,10 @@ Apple vmnet bridge fault described in [NETWORK_BRIDGE_COLLISION.md](NETWORK_BRID
 
 ## Official Dev Container templates
 
-On November 29, 2026, the 40 templates in devcontainers/templates at 21724ab ran
-through Dev Containers CLI 0.89.0 and a private gateway on stock Apple Container
-1.7.1. The harness repeated that repository's CI steps
-(`.github/workflows/test-pr.yaml`):
+Between November 29 and December 2, 2026, the 40 templates in
+devcontainers/templates at 21724ab ran through Dev Containers CLI 0.89.0 and a
+private gateway on stock Apple Container 1.7.1. The harness repeated that
+repository's CI steps (`.github/workflows/test-pr.yaml`):
 
 1. Substitute each option's default.
 2. Copy `test/<id>` and `test-utils.sh` into `test-project`.
@@ -39,12 +39,14 @@ templates that use `network_mode: service:db` each ran on a fresh pod gateway
 (`DOCKAIR_ENGINE_POD_PROJECT` and `COMPOSE_PROJECT_NAME` both set to `<id>-dc`), with a pod
 bundle built from the same checkout.
 
-With every fix in place, the 37 templates that have arm64 images gave these results:
+With all fixes in place (`dbadee9`, `61f80bf`, `5aa22e1`), the 37 templates that
+have arm64 images gave these results (zero DockAir bugs remain):
 
-- **26 passed on a stock gateway.**
-- **6 passed on pod gateways.**
-- **4 could not download their base images:** `anaconda`, `anaconda-postgres`, `miniconda` and `miniconda-postgres`.
-- **1 open DockAir issue: `dotnet-postgres`.** BuildKit reported `failed to copy: the connection is draining` while exporting its image back to DockAir.
+- **27 passed on a stock gateway** (the initial 26 plus `miniconda`, which passed `up` in 66.5 s and `test.sh` in 0.5 s with Python 3.14.7 and Conda 26.7.3).
+- **7 passed on pod gateways** (the initial 6 plus `dotnet-postgres`, which passed `up` in 60.8 s across all 20 cold layers and `test.sh` in 16.3 s).
+- **3 externally blocked (0 DockAir issues):**
+  - `anaconda`: failed in Apple Container's image service with `mcr.microsoft.com` HTTP/2 `Cancel` across 5/5 pull attempts. An earlier pull that completed reached export and hit a >2 GiB `FileHandle.write` `EINVAL` in `extractBuild` (`Build.swift`), fixed in `61f80bf` and verified end-to-end on a live offline 2160 MiB single-layer Buildx build, load and `docker run` (`61.7 s`, `stat -c %s /big.bin` = 2,264,924,160).
+  - `miniconda-postgres` and `anaconda-postgres`: both pair `image: postgres:latest` (Postgres 18, declaring `VOLUME ["/var/lib/postgresql"]`) with `postgres-data:/var/lib/postgresql/data`, which upstream Postgres 18's `docker-entrypoint.sh` exits 1 on (`docker-library/postgres#1259`; `postgres` and `go-postgres` mount `/var/lib/postgresql` and `dotnet-postgres` pins `postgres:14.3`), in addition to intermittent `mcr.microsoft.com` HTTP/2 `Cancel` pulls. Once VPN was closed, `miniconda-postgres` completed `conda env update` against `repo.anaconda.com` in 42.9 s and exported its image cleanly, and DockAir's nested pod mount check was fixed in `5aa22e1`.
 
 The `docker-existing-*` templates ran with a minimal Dockerfile or Compose file, because upstream CI skips them. Three templates have no arm64 image and were not counted:
 
@@ -54,7 +56,7 @@ The `docker-existing-*` templates ran with a minimal Dockerfile or Compose file,
 
 The built-in builder's cache grew to 34 GB during the sweep. `docker builder prune --all` through DockAir returned that space to the Mac.
 
-Earlier runs in the same sweep found the DockAir gaps fixed in this change:
+Earlier runs in the same sweep found the DockAir gaps fixed across these commits:
 - `seccomp=unconfined` from the Go, Rust and C++ images, refused before.
 - The 72-character `dind-var-lib-docker-${devcontainerId}` volume.
 - The docker-in-docker Feature. Its inner `dockerd` stopped first on
@@ -62,18 +64,19 @@ Earlier runs in the same sweep found the DockAir gaps fixed in this change:
   read-only `/proc/sys/net/ipv4/ip_forward`.
 - Apple's 1 GiB default VM: minikube refused to start (`RSRC_INSUFFICIENT_CONTAINER_MEMORY`, 1800 MiB required) and `yarn` was
   killed in typescript-node.
-- BuildKit's `failed to copy: ... only one connection allowed` in
-  miniconda-based and dotnet-postgres builds.
 - `docker pull` waiting for hours on a stalled Apple image transfer.
+- BuildKit's `failed to copy: ... only one connection allowed` in
+  miniconda-based and dotnet-postgres builds (`25d230c`: raised `controlFrameRateLimit` to 8192/ms after tracing NIO's `ExcessiveControlFrames` heuristic on gRPC PINGs).
+- `dotnet-postgres`'s `failed to copy: the connection is draining` (`dbadee9`): cold 20-layer `oci-layout://` exports cancelled ~220–238 `Content/Read` streams with `RST_STREAM(0x8 CANCEL)`, tripping NIOHTTP2's default 200/30 s `streamResetFrameRateLimit` (`ExcessiveRSTFrames`) at reset #201. Raising `streamResetFrameRateLimit` to 8192/ms passed 3/3 cold 20-layer repros (previously failing 10/10) and full `dotnet-postgres` `up` + `test.sh`.
+- Large (>2 GiB) OCI layer export `EINVAL` exposed by `anaconda` (`61f80bf`): `extractBuild` wrote full mapped slices in a single `FileHandle.write`, exceeding macOS `write(2)`'s `INT_MAX` cap. Writing in 16 MiB chunks passed a live 2160 MiB single-layer Buildx export/load/run.
+- Nested mounts in Engine-managed pods exposed by `miniconda-postgres` (`5aa22e1`): `EnginePodMember.swift` and `runtime/pod/host.py` rejected parent/child destinations instead of sorting shallowest-first. Relaxing to exact duplicates and sorting by path depth passed live reverse-ordered nested ext4 pod mount verification (`/mnt/p` + `/mnt/p/child` and `/var/lib/postgresql` + `/var/lib/postgresql/data` on distinct `/dev/vd*` devices in `/proc/mounts`).
 
-A debug handler on the BuildKit links traced the session failures to NIO's
-`ExcessiveControlFrames` heuristic, which gRPC's local PINGs tripped. With the per-millisecond limit, the
-miniconda Dockerfile on a 577 MB local base built three times with no link errors.
+Unit test totals after `5aa22e1`: **1085 Swift tests** (`swift test`) and **59 Python pod tests** (`unittest discover -s runtime/pod`), all passing with zero warnings.
 
 Registry transfers from `mcr.microsoft.com` repeatedly failed in Apple's image service with
 `StreamClosed(... HTTP2ErrorCode<0x8 Cancel>)` after one to three minutes. Apple's
 `container image pull` failed the same way, while a plain HTTP/1.1 download of the same layer
-from the same CDN host streamed steadily. The go and dotnet images transferred on other attempts.
+from the same CDN host streamed steadily. The go, dotnet and miniconda images transferred on passing attempts.
 
 ```sh
 python3 -I examples/devcontainers/run-templates.py --dockair .build/release/dockair \
