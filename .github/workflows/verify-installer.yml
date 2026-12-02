@@ -1,0 +1,89 @@
+name: Verify release installer
+
+on:
+  workflow_call:
+    inputs:
+      artifact:
+        required: true
+        type: string
+      version:
+        required: true
+        type: string
+  workflow_dispatch:
+    inputs:
+      run_id:
+        description: Release workflow run ID to recheck
+        required: true
+        type: string
+
+permissions:
+  actions: read
+  contents: read
+
+jobs:
+  verify:
+    name: Test release downloads on macOS 26
+    runs-on: macos-26
+    timeout-minutes: 10
+    steps:
+      - name: Resolve and validate source artifact
+        id: source
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REQUESTED_RUN: ${{ inputs.run_id }}
+          CALL_ARTIFACT: ${{ inputs.artifact }}
+          CALL_VERSION: ${{ inputs.version }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: |
+          set -euo pipefail
+          if [[ -n "$REQUESTED_RUN" ]]; then
+            run_id=$REQUESTED_RUN
+            [[ "$run_id" =~ ^[0-9]+$ ]] || { echo "::error::run_id must be numeric"; exit 1; }
+            gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run_id" > "$RUNNER_TEMP/source-run.json"
+            jq -e --arg repo "$GITHUB_REPOSITORY" --arg branch "$DEFAULT_BRANCH" \
+              '.head_repository.full_name == $repo and .path == ".github/workflows/release.yml" and (.event == "push" or .event == "workflow_dispatch") and .head_branch == $branch' \
+              "$RUNNER_TEMP/source-run.json" >/dev/null || { echo "::error::Run must be a release workflow push or manual preview on the default branch"; exit 1; }
+            jq -r '"Checking original build commit " + .head_sha' "$RUNNER_TEMP/source-run.json"
+            gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/actions/runs/$run_id/artifacts?per_page=100" > "$RUNNER_TEMP/artifacts.json"
+            artifact=$(jq -er --arg run "$run_id" '[.[].artifacts[] | select(.expired == false) | select(.name | test("^DockAir-[0-9]+\\.[0-9]+\\.[0-9]+-macos-arm64-" + $run + "-[0-9]+$"))] | max_by(.id).name // error("No release artifact available")' "$RUNNER_TEMP/artifacts.json")
+            version=${artifact#DockAir-}
+            version=${version%%-macos-arm64-*}
+          else
+            run_id=$GITHUB_RUN_ID
+            artifact=$CALL_ARTIFACT
+            version=$CALL_VERSION
+          fi
+          attempt=${artifact##*-}
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ && "$attempt" =~ ^[0-9]+$ && "$artifact" == "DockAir-$version-macos-arm64-$run_id-$attempt" ]] || { echo "::error::Invalid source artifact metadata"; exit 1; }
+          printf 'run_id=%s\nartifact=%s\nversion=%s\n' "$run_id" "$artifact" "$version" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: ${{ steps.source.outputs.artifact }}
+          path: dist
+          run-id: ${{ steps.source.outputs.run_id }}
+          github-token: ${{ github.token }}
+      - name: Run the downloaded package and archive on the minimum supported OS
+        env:
+          VERSION: ${{ steps.source.outputs.version }}
+        run: |
+          set -euo pipefail
+          test "$(uname -m)" = arm64
+          [[ "$(sw_vers -productVersion)" == 26.* ]]
+          scripts/release/verify-downloaded.sh "$VERSION" dist
+      - name: Install the package and verify its receipt on macOS 26
+        env:
+          VERSION: ${{ steps.source.outputs.version }}
+        run: |
+          set -euo pipefail
+          sw_vers -productVersion
+          packages=(dist/*.pkg)
+          [[ ${#packages[@]} == 1 && -f "${packages[0]}" ]]
+          sudo -n /usr/sbin/installer -pkg "${packages[0]}" -target /
+          receipt_version=$(pkgutil --pkg-info-plist io.github.fiztoz.dockair | plutil -extract pkg-version raw -)
+          installed_version=$(/usr/local/bin/dockair --version)
+          [[ "$receipt_version" == "$VERSION" && "$installed_version" == "$VERSION" ]]
+          echo "Installed CLI and package receipt both report $VERSION"

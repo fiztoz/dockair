@@ -43,7 +43,7 @@ mkdir "$temp/archive"
 tar -xzf "$archive" -C "$temp/archive"
 cli="$temp/archive/$name/dockair"
 [ -x "$cli" ] || { echo 'Missing archive executable' >&2; exit 1; }
-/usr/bin/lipo -verify_arch arm64 "$cli"
+/usr/bin/lipo "$cli" -verify_arch arm64
 /usr/bin/xcrun vtool -show-build "$cli" > "$temp/build-version"
 python3 - "$temp/build-version" <<'PY'
 import re, sys

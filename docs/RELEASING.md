@@ -31,6 +31,20 @@ and checks the installed CLI and package receipt against the release version.
 Native application and template runs are recorded
 separately. [Verification record](VERIFICATION.md)
 
+## Recheck an existing preview
+
+To repeat the macOS 26 download and installer checks without rebuilding, run
+**Actions → Verify release installer → Run workflow** and enter the release
+workflow's numeric run ID. The source must be a non-expired artifact from a
+release workflow run on the default branch. For example:
+
+```sh
+gh workflow run verify-installer.yml --ref main -f run_id=46780487298
+```
+
+This runs the verifier from the selected branch against the original uploaded
+files. The job logs identify the commit used to build those files.
+
 ## Create a release
 
 1. Set `dockAirVersion` in `Sources/DockAirCore/Version.swift` and update the

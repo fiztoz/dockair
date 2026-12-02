@@ -39,7 +39,7 @@ done
 [ -n "$binary" ] && [ -n "$version" ] && [ -n "$output" ] || die 'expected --binary, --version, and --output (see --help)'
 case "$version" in *[!0-9.]*|.*|*.|*..*|'') die 'version must contain numeric components separated by dots' ;; esac
 [ -f "$binary" ] && [ -s "$binary" ] && [ -x "$binary" ] || die 'binary must be a nonempty executable file'
-/usr/bin/lipo -verify_arch arm64 "$binary" >/dev/null 2>&1 || die 'binary must be a Mach-O executable containing arm64'
+/usr/bin/lipo "$binary" -verify_arch arm64 >/dev/null 2>&1 || die 'binary must be a Mach-O executable containing arm64'
 /usr/bin/file -b "$binary" | /usr/bin/grep -q 'executable' || die 'binary must be an executable Mach-O file'
 case "$output" in -*) die 'output path must not begin with a dash' ;; esac
 [ ! -d "$output" ] || die 'output is a directory'

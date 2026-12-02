@@ -14,7 +14,7 @@ pod=${4:-}
 case "$version" in ''|*[!A-Za-z0-9._+-]*|.*) echo 'Invalid version' >&2; exit 2 ;; esac
 [ -f "$binary" ] && [ -s "$binary" ] && [ -x "$binary" ] || { echo 'Binary must be a nonempty executable file' >&2; exit 1; }
 command -v lipo >/dev/null 2>&1 || { echo 'lipo is required to verify the binary architecture' >&2; exit 1; }
-lipo -verify_arch arm64 "$binary" || { echo 'Binary must contain macOS arm64 code' >&2; exit 1; }
+lipo "$binary" -verify_arch arm64 || { echo 'Binary must contain macOS arm64 code' >&2; exit 1; }
 root=$(cd "$(dirname "$0")/../.." && pwd -P)
 mkdir -p "$output"
 output=$(cd "$output" && pwd -P)
