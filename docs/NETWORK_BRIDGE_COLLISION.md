@@ -147,6 +147,14 @@ the built-in network by default:
   `dockair status` explains a deferred removal. The opted-out owner retries
   while running. macOS releases a gateway's shared lock when its process exits.
   Embedded gateways opt in with `anchorDefaultNetwork: true`.
+- A helper whose creating store no longer exists has no owner left to start or
+  retire it, and no gateway can lock its missing configuration directory. An
+  enabled gateway deletes such a helper and creates its own. A stopped helper
+  is deleted without force; a running one only when no other network has running
+  guests (status explains the deferral). If the creating store still exists,
+  only its owner may restart it, even when its anchor directory is gone.
+  Private verifier gateways started through `runtime/pod/verification_gateway.py`
+  default to `DOCKAIR_DEFAULT_NETWORK_ANCHOR=0`, so they no longer leave one behind.
 
 The helper is **not started** while other networks have running guests and the
 built-in network has none, because starting the built-in network's first guest

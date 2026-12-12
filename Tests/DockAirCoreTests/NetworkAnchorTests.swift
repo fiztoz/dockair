@@ -226,6 +226,57 @@ func defaultAnchorOptOutWaitsForAnotherGatewayAndSafeTopology(mixedBridgeFirst: 
     }
 }
 
+@Test func defaultAnchorReplacesStoppedHelperLeftByRemovedStore() async throws {
+    try await withNetworkAnchorFixture { f in
+        // A verifier's gateway created the helper in a temporary store that has since been deleted.
+        try await f.runtime.create(
+            defaultAnchorRecord(directory: f.directory + "/removed-verifier/state/anchor"), network: "default")
+        await f.gateway.reconcile()
+        let anchor = try #require(await f.runtime.records[defaultAnchorName])
+        #expect(anchor["status"]["state"].string == "running")
+        #expect(await f.gateway.ownsLocalDefaultAnchor(anchor))
+        #expect(await f.runtime.deleteAttempts == [defaultAnchorName])
+        #expect(await f.runtime.forcedDeletes.isEmpty)
+        #expect(await f.runtime.createCount == 2)
+        #expect(try await f.status() == "running")
+    }
+}
+
+@Test func defaultAnchorReplacesRunningHelperLeftByRemovedStoreOnlyWhenSafe() async throws {
+    try await withNetworkAnchorFixture { f in
+        try await f.runtime.create(
+            defaultAnchorRecord(directory: f.directory + "/removed-verifier/state/anchor"), network: "default")
+        _ = try await f.runtime.start(defaultAnchorName)
+        await f.foreignGuest("peer", network: "app")
+        await f.gateway.reconcile()
+        let kept = try #require(await f.runtime.records[defaultAnchorName])
+        #expect(kept["status"]["state"].string == "running")
+        #expect(await f.gateway.ownsLocalDefaultAnchor(kept) == false)
+        #expect(await f.runtime.deleteAttempts.isEmpty)
+        #expect(try await f.status().contains("orphaned default network anchor"))
+        try await f.runtime.delete("peer", force: true)
+        try await f.gateway.prepareMixedDefaultBridge()
+        let anchor = try #require(await f.runtime.records[defaultAnchorName])
+        #expect(anchor["status"]["state"].string == "running")
+        #expect(await f.gateway.ownsLocalDefaultAnchor(anchor))
+        #expect(await f.runtime.forcedDeletes == ["peer", defaultAnchorName])
+        await f.gateway.closeStreams()
+    }
+}
+
+@Test func defaultAnchorKeepsStoppedHelperWhoseStoreStillExists() async throws {
+    try await withNetworkAnchorFixture { f in
+        // The owner's store is present but its anchor directory is not; only that owner may recreate it.
+        try FileManager.default.createDirectory(atPath: f.directory + "/peer", withIntermediateDirectories: false)
+        try await f.runtime.create(defaultAnchorRecord(directory: f.directory + "/peer/anchor"), network: "default")
+        await f.gateway.reconcile()
+        #expect(await f.anchorState == "stopped")
+        #expect(await f.runtime.deleteAttempts.isEmpty)
+        #expect(await f.runtime.startCount == 0)
+        #expect(try await f.status().contains("belongs to a different DockAir store"))
+    }
+}
+
 @Test func defaultAnchorDeferredBlocksWorkloadStartUntilPeerLeaves() async throws {
     try await withNetworkAnchorFixture { f in
         await f.foreignGuest("peer", network: "app")

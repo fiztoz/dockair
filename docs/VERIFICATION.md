@@ -197,6 +197,30 @@ python3 examples/compose-rebuild/verify-label-files.py --client docker --dockair
 
 [Native verifier](../examples/compose-rebuild/verify-label-files.py) · [Label usage](COMPOSE.md#find-resources-by-label)
 
+### Orphaned default-network anchor (2026-12-12)
+
+The label file verifier's private gateway was the only verifier gateway started
+without `DOCKAIR_DEFAULT_NETWORK_ANCHOR=0`. With no anchor running, it created
+`dockair-anchor-default` with its configuration in
+`/tmp/da-labels-…/state/anchor` (created 2026-11-27 18:58 UTC), and the
+verifier then deleted that directory. Once the helper had stopped, the everyday
+gateway refused to replace it: `dockair status` reported `stopped default
+network anchor belongs to a different DockAir store`, so the built-in bridge ran
+unanchored. Deleting the stopped helper by hand let the 0.21.0 gateway create
+its own from `~/.dockair/anchor` within one reconciliation pass.
+
+The gateway now replaces a helper whose creating store is gone, and the shared
+verifier helper defaults private gateways to anchor-off. Fixture tests cover a
+stopped orphan (deleted without force and replaced), a running orphan (kept
+while another network has a running guest, then force-deleted and replaced),
+and a foreign helper whose store still exists (left alone). Both orphan tests
+fail without the change. Native replacement by the gateway itself was not
+exercised.
+
+```sh
+make test FILTER=defaultAnchor
+```
+
 ## Compose service field support
 
 On November 28, 2026, DockAir Compose and Docker Compose 5.8.0 each passed

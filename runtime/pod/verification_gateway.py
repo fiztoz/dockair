@@ -20,6 +20,9 @@ def run(command, env, payload=None, timeout=120, status=0):
 
 @contextlib.contextmanager
 def serve(work, env, binary):
+    # A default-network anchor created by this private gateway would outlive its temporary
+    # store. Verifiers that need one pass DOCKAIR_DEFAULT_NETWORK_ANCHOR=1 explicitly.
+    env = {**env, "DOCKAIR_DEFAULT_NETWORK_ANCHOR": env.get("DOCKAIR_DEFAULT_NETWORK_ANCHOR", "0")}
     with (work / "gateway.log").open("ab") as log:
         child = subprocess.Popen([binary, "serve", "--data-dir", work / "state", "--socket", work / "docker.sock"],
                                  env=env, stdin=subprocess.DEVNULL, stdout=log, stderr=log,

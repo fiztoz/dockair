@@ -135,7 +135,14 @@ extension Gateway {
         }
     }
 
-    private func ensureDefaultAnchor(_ anchor: JSON?) async throws {
+    private func ensureDefaultAnchor(_ observed: JSON?) async throws {
+        var anchor = observed
+        if let observed, let source = defaultAnchorDirectory(observed), source != localAnchorDirectory,
+            defaultAnchorStoreIsGone(source)
+        {
+            try await removeOrphanedDefaultAnchor(source)
+            anchor = nil
+        }
         let directory: String
         if let anchor {
             guard let source = defaultAnchorDirectory(anchor) else {
@@ -190,6 +197,40 @@ extension Gateway {
         _ = try await runtime.start(defaultAnchorName)
         anchorLease = lease
     }
+
+    /// A helper whose creating store was deleted, typically a verifier's temporary directory,
+    /// has no owner left to start or retire it, and no gateway can lease its missing
+    /// configuration directory. Replace it rather than run without a built-in bridge anchor.
+    private func removeOrphanedDefaultAnchor(_ directory: String) async throws {
+        let containers = try await runtime.containers()
+        guard let current = containers.first(where: { $0["id"].string == defaultAnchorName }) else { return }
+        guard defaultAnchorDirectory(current) == directory else {
+            throw conflict("default network anchor ownership changed while replacing an orphaned helper")
+        }
+        let running = containerState(current) == "running"
+        if running {
+            let others = containers.filter { $0["id"].string != defaultAnchorName }
+            guard canReattachNetwork("default", containers: others) else {
+                throw conflict(
+                    "keeping an orphaned default network anchor from a removed store while other networks have running guests"
+                )
+            }
+        }
+        // Without force, a stopped helper that something started meanwhile is left alone.
+        do { try await runtime.delete(defaultAnchorName, force: running) } catch {
+            if runtimeError(error).status != 404 { throw error }
+        }
+        FileHandle.standardError.write(
+            Data("DockAir: default network anchor: replaced a helper left by a removed store (\(directory))\n".utf8))
+    }
+}
+
+/// The configuration directory sits directly in its creator's store. Only a store that no longer
+/// exists marks the helper as orphaned; a live owner that lost its directory recreates it.
+private func defaultAnchorStoreIsGone(_ directory: String) -> Bool {
+    var info = stat()
+    let store = URL(fileURLWithPath: directory).deletingLastPathComponent().path
+    return lstat(store, &info) != 0 && errno == ENOENT
 }
 
 /// A returning default network can reclaim an occupied bridge. Check the live inventory
