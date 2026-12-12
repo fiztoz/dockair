@@ -12,16 +12,23 @@ release. With both assets present, run `shasum -a 256 -c SHA256SUMS` in the
 download directory. With one asset, compare its `shasum -a 256` output to
 that file's entry.
 
-- **Mac installer.** Open the Developer ID signed `.pkg` in Installer. It
-  installs the CLI at `/usr/local/bin/dockair` for all users and license
-  notices at `/usr/local/share/doc/dockair/licenses`. Rerun Installer to
-  upgrade. The file ending in `-unsigned.pkg` is a development preview.
+- **Mac installer.** Open the `.pkg` in Installer. It installs the CLI at
+  `/usr/local/bin/dockair` for all users and license notices at
+  `/usr/local/share/doc/dockair/licenses`. Rerun Installer to upgrade.
+  A release built with Apple signing configured ships a Developer ID signed,
+  notarized `.pkg`. A file ending in `-unsigned.pkg` is a development preview
+  that Gatekeeper rejects. After checking it against `SHA256SUMS`, allow it
+  under **System Settings → Privacy & Security → Open Anyway**.
 - **Per-user archive.** Extract the `.tar.gz`, open its top-level directory,
   and run `./install.sh`. It installs the bundled CLI at
   `~/.local/bin/dockair`. Use `./install.sh --check` for a prerequisite
   check or `./install.sh --with-pod` for the optional pod backend. Keep the
   extracted installer for `./install.sh --uninstall`. Stock Apple Container
-  is the default.
+  is the default. A browser download carries a quarantine attribute, and the
+  preview CLI is not notarized, so macOS can refuse to run the installed
+  command. Download with `gh release download` or `curl -LO` instead, or
+  remove the attribute from the verified archive before extracting it:
+  `xattr -d com.apple.quarantine DockAir-<version>-macos-arm64.tar.gz`.
 
 After installation, run `dockair --version` and `dockair doctor`. Once the
 Apple service is running, `dockair start` starts your per-user gateway.
