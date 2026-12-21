@@ -1,5 +1,13 @@
 # Swift verification record
 
+## December 21, 2026 — macOS 27.3 bridge reuse
+
+On Apple Silicon, macOS 27.3 (26C62), stock Apple Container 1.7.1 and vminit 0.54.0, the [two-network CLI probe](NETWORK_BRIDGE_COLLISION.md#upstream-state) passed both teardown orders twice. With the installed gateway's default anchor retired, `nativeConcurrentNetworkStartupIsolation` passed serial once and overlap twice. After adding an explicit start/stop of the app to prime `default`, overlap passed twice more (16.392 s and 10.357 s). DNS answered before and after resolver restart, published HTTP survived peer teardown, and both final native inventories matched their baselines.
+
+A separate Docker Compose 5.8.1 smoke test used a private development gateway **without** an anchor override. `/dockair/status` reported `disabled`. A managed Alpine peer started before a `network_mode: bridge` Python HTTP server. Peer DNS resolved and loopback HTTP passed before and after removing the peer project and its network. The installed gateway and anchor were restored; the two pulled base images stayed cached. No Container upgrade or service restart was needed.
+
+`make check`: 924 Swift tests passed, 166 skipped, 183 Node and 15 Bun tests passed. Earlier-host policy and override behavior were tested with injected versions, not a second Mac.
+
 On November 28, the stock Phase 2 profile passed all 15 named cases, including
 service DNS, published ports across another network's lifecycle and Compose
 Watch. The preflight and postflight matched the original 41 image references

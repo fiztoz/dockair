@@ -1,6 +1,20 @@
 import Darwin
 import Foundation
 
+/// apple/container#2051: macOS 27.3 fixes vmnet bridge reuse independently of the Container version.
+/// An older host without an anchor still needs the managed and mixed-network start guards.
+package enum NetworkBridgePolicy: Sendable {
+    case anchored, unanchored, native
+
+    package static func cli(
+        override: String?, version: OperatingSystemVersion = ProcessInfo.processInfo.operatingSystemVersion
+    ) -> Self {
+        if override == "1" { return .anchored }
+        if (version.majorVersion, version.minorVersion) >= (27, 3) { return .native }
+        return override == "0" ? .unanchored : .anchored
+    }
+}
+
 let defaultAnchorName = "dockair-anchor-default"
 /// Docker's ID for the built-in network, which has no stored record.
 private let defaultAnchorID = "dockair-default"
@@ -109,7 +123,9 @@ extension Gateway {
             throw conflict("default network anchor configuration changed while acquiring its lease")
         }
         let others = containers.filter { $0["id"].string != defaultAnchorName }
-        if containerState(anchor) == "running", !canReattachNetwork("default", containers: others) {
+        if bridgePolicy != .native, containerState(anchor) == "running",
+            !canReattachNetwork("default", containers: others)
+        {
             throw conflict("retaining the last default attachment while other networks have running guests")
         }
         do { try await runtime.delete(defaultAnchorName, force: true) } catch {
@@ -119,6 +135,7 @@ extension Gateway {
 
     /// Acquire the built-in bridge before a new managed DNS helper can claim its previous bridge.
     func prepareMixedDefaultBridge() async throws {
+        guard bridgePolicy != .native else { return }
         if anchorDefaultNetwork {
             let anchor = try await runtime.containers().first { $0["id"].string == defaultAnchorName }
             try await ensureDefaultAnchor(anchor)

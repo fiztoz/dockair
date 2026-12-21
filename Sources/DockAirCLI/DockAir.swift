@@ -87,7 +87,7 @@ struct Serve: AsyncParsableCommand {
         if let enginePodProject { try ComposePodPlan.validateProjectName(enginePodProject) }
         let gateway = Gateway(
             store: store, runtime: runtime, containerBinary: options.binary,
-            anchorDefaultNetwork: ProcessInfo.processInfo.environment["DOCKAIR_DEFAULT_NETWORK_ANCHOR"] != "0",
+            bridgePolicy: .cli(override: ProcessInfo.processInfo.environment["DOCKAIR_DEFAULT_NETWORK_ANCHOR"]),
             logCollector: try URL(fileURLWithPath: executablePath(CommandLine.arguments[0])).resolvingSymlinksInPath()
                 .path, enginePodProject: enginePodProject)
         let server = try await GatewayServer.start(

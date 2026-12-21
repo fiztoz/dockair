@@ -186,6 +186,12 @@ import Testing
     #expect(await gateway.handle(start).status == 409)
     #expect(try await containerState(runtime.container(helper)) == "exited")
     await gateway.closeStreams()
+
+    // The same store can recover the helper without stopping the peer after upgrading macOS.
+    let upgraded = Gateway(store: store, runtime: runtime, bridgePolicy: .native)
+    #expect(await upgraded.handle(start).status == 204)
+    #expect(try await containerState(runtime.container(helper)) == "running")
+    await upgraded.closeStreams()
 }
 
 @Test func serviceDNSReportsWhenTheHostCannotReachItsHelper() async throws {

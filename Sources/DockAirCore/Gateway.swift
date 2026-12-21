@@ -25,7 +25,8 @@ public actor Gateway {
     var podHealthIDs = Set<String>()
     var dnsRetryAfter: [String: Date] = [:]
     var dnsErrors: [String: String] = [:]
-    let anchorDefaultNetwork: Bool
+    let bridgePolicy: NetworkBridgePolicy
+    var anchorDefaultNetwork: Bool { bridgePolicy == .anchored }
     let logCollector: String?
     let podHostPath: String?
     let enginePodProject: String?
@@ -49,10 +50,21 @@ public actor Gateway {
         anchorDefaultNetwork: Bool = false, logCollector: String? = nil, podHostPath: String? = nil,
         enginePodProject: String? = nil
     ) {
+        self.init(
+            store: store, runtime: runtime, containerBinary: containerBinary,
+            bridgePolicy: anchorDefaultNetwork ? .anchored : .unanchored,
+            logCollector: logCollector, podHostPath: podHostPath, enginePodProject: enginePodProject)
+    }
+
+    package init(
+        store: Store, runtime: any ContainerRuntime, containerBinary: String = "container",
+        bridgePolicy: NetworkBridgePolicy, logCollector: String? = nil, podHostPath: String? = nil,
+        enginePodProject: String? = nil
+    ) {
         self.store = store
         self.runtime = runtime
         self.buildRunner = ProcessRunner(binary: containerBinary)
-        self.anchorDefaultNetwork = anchorDefaultNetwork
+        self.bridgePolicy = bridgePolicy
         self.logCollector = logCollector
         self.podHostPath = podHostPath
         self.enginePodProject = enginePodProject

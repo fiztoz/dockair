@@ -12,7 +12,7 @@ This repository started as [research](docs/README.md). Version **0.21.0** target
 
 DockAir defaults to stock Apple Container. The Compose command builds and runs supported projects, and `dockair compose watch` applies the project's `develop.watch` rules as you edit. The example app runs as an ordinary Linux user and receives file changes through inotify. A separate opt-in guest offers a low-latency file mirror for Vite, Next.js and Nodemon. [Compose Watch example](examples/compose-watch/README.md) · [Opt-in guest](guest/README.md) · [Phase 2 evidence](docs/PHASE2.md)
 
-**Native networking:** Apple Container 1.7.1 can reuse an occupied host bridge when a previously used network gets its first guest again. The DockAir CLI now keeps an idle 200 MiB helper on the built-in bridge by default. Managed networks keep their DNS helpers on primary and secondary attachments. DockAir defers unsafe starts if a previously used bridge is empty while other networks have running guests. Native clients can still trigger the underlying issue. See [bridge reuse, recovery and opt-out](docs/NETWORK_BRIDGE_COLLISION.md).
+**Native networking:** On macOS 27.3 and later, the CLI relies on the macOS bridge fix and skips the idle 200 MiB default-network VM. Earlier systems keep the anchor and conservative start checks. Set `DOCKAIR_DEFAULT_NETWORK_ANCHOR=1` to force the workaround or `0` to disable the anchor. Managed networks still use their DNS helpers. See [bridge reuse and recovery](docs/NETWORK_BRIDGE_COLLISION.md).
 
 ## Install for everyday use
 

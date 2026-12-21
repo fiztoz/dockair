@@ -1,8 +1,8 @@
 # Phase 2: single-gateway daily-development baseline
 
-> The CLI gateway anchors the built-in bridge by default, and managed networks
-> keep their service DNS helpers across workload stops, including secondary-only
-> attachments. Apple Container 1.7.1 can still reuse a host bridge if an
+> Before macOS 27.3 the CLI gateway anchors the built-in bridge by default.
+> Managed networks keep their service DNS helpers across workload stops on all hosts,
+> including secondary-only attachments. On affected hosts a bridge can be reused if an
 > independent native client reattaches to an empty network. The Phase 2 profile
 > covers a single gateway. A separate native test verifies two DockAir gateways
 > sharing the built-in bridge across an owner restart and opt-out.

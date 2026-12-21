@@ -97,7 +97,7 @@ extension Gateway {
             else { throw conflict("service DNS helper name belongs to another resource: \(helperName)") }
         }
         let starting = native == nil || containerState(native) != "running"
-        if starting && !network["BridgeUnused"].bool {
+        if bridgePolicy != .native && starting && !network["BridgeUnused"].bool {
             // The empty network may remember a bridge now used by another network.
             // The missing key in older stores also means its history is unknown.
             guard canReattachNetwork(name, containers: nativeContainers) else {

@@ -26,7 +26,7 @@ container system start
 sudo container system dns create opossum
 ```
 
-On stock Apple Container 1.7.1, start DockAir with its default network anchor before creating the Opossum project. Check that `dockair status` reports `Default network anchor: running`, then let Opossum start the services.
+Before macOS 27.3, start DockAir with its default network anchor before creating the Opossum project. To repeat the anchored comparison on newer systems, start a stopped gateway with `DOCKAIR_DEFAULT_NETWORK_ANCHOR=1 dockair start`. Check that `dockair status` reports `Default network anchor: running`, then let Opossum start the services.
 
 ```sh
 dockair start

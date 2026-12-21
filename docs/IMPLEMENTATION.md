@@ -175,6 +175,8 @@ Ryuk runs as an ordinary unprivileged container with a published TCP control por
 
 ## Service discovery
 
+`NetworkBridgePolicy.cli` selects the bridge workaround by **host macOS version**, not the Container version. Before 27.3, `.anchored` pins `default`; opting out (`.unanchored`) still guards mixed starts and managed network reactivation. On 27.3+ `.native` skips these checks unless the workaround is forced. DNS helpers and persisted `BridgeUnused` history remain in all modes so switching back is safe. The public embedded `Gateway` initializer retains its explicit anchor choice. See [bridge reuse](NETWORK_BRIDGE_COLLISION.md).
+
 Each attached managed network gets a CoreDNS 1.14.7 microVM on first use. The native adapter passes the primary interface first and the remaining names in lexical order. A workload can combine the built-in bridge with managed interfaces. DockAir checks each managed network's ownership and publishes its endpoint aliases through its resolver.
 
 A pre-start Docker network connect stages a stopped Apple container with the complete interface list. It reuses the original image descriptor, mounts and port assignments. If a prior archive upload materialized the writable disk, the candidate receives an APFS clone. A durable cleanup record tracks the unused native name on either side of the atomic store update. A failed stage leaves the original container addressable through its Docker ID. Reconciliation retires a matching never-started resource after an interrupted operation. Running and previously started workloads keep their original interfaces.

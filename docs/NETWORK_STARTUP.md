@@ -1,6 +1,6 @@
 # Networking blocker: native bridge reuse (earlier startup-ordering record)
 
-Status: **superseded on the cause; not fixed upstream**. The mechanism has since
+Status: **superseded on the cause; fixed on macOS 27.3 in local verification**. The mechanism has since
 been observed on this host and is recorded in
 [NETWORK_BRIDGE_COLLISION.md](NETWORK_BRIDGE_COLLISION.md): a network that loses
 its last guest and later gets one again takes over the host bridge another
@@ -181,9 +181,11 @@ DOCKAIR_INIT_IMAGE=ghcr.io/apple/containerization/vminit:0.54.0 \
 make test-native FILTER=nativeConcurrentNetworkStartupIsolation
 ```
 
-Repeat with `DOCKAIR_TEST_NETWORK_REPRO_MODE=overlap`. The latter is an
-**expected reproducer of the open failure**, not a green acceptance case; it is
-not included in `make test-phase2`. It uses private gateway/configuration/state,
+Repeat with `DOCKAIR_TEST_NETWORK_REPRO_MODE=overlap` on an idle runtime with
+no anchor or other live guests. The test starts and stops the app first so the
+built-in network has bridge history, then starts the resolver before the app
+returns. Expect a pass on macOS 27.3; older hosts may reproduce the failure.
+It is not included in `make test-phase2`. It uses private gateway/configuration/state,
 records peer ownership, awaits active tasks before teardown, refuses deletion
 when ownership or attachment checks fail, and compares the native inventory on
 both success and failure. Uncertain cleanup retains its private ownership ledger

@@ -290,6 +290,11 @@ func nativeConcurrentNetworkStartupIsolation() async throws {
     // lifecycle never shares an adapter with the gateway control.
     let peerRuntime = try await NativeRuntime()
     let baseline = try await reproBaseline(runtime)
+    if mode == "overlap" {
+        try #require(
+            baseline.containers.values.allSatisfy { $0 == "stopped" || $0 == "exited" },
+            "Run on an idle runtime without a default anchor: a live attachment can mask bridge reuse.")
+    }
     let baselinePath = directory + "/native-baseline.json"
     try JSONEncoder().encode(baseline).write(to: URL(fileURLWithPath: baselinePath), options: .withoutOverwriting)
     try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: baselinePath)
@@ -580,6 +585,13 @@ func nativeConcurrentNetworkStartupIsolation() async throws {
         #expect(binding["HostIp"].string == "127.0.0.1", "the published port must stay on loopback")
         let port = try #require(UInt16(binding["HostPort"].string))
         reproStage(mode, "app-created", "host port \(port)")
+        if mode == "overlap" {
+            // apple/container#2051 requires bridge history. Prime default, then let the peer
+            // take its old bridge name before the app returns, even on a fresh runtime.
+            _ = try await reproCall(docker, ["start", app])
+            _ = try await reproAwaitReady(curl, port: port, mode: mode, stage: "prime-default")
+            _ = try await reproCall(docker, ["stop", "-t", "2", app])
+        }
 
         try await withThrowingTaskGroup(of: Void.self) { group in
             try Task.checkCancellation()

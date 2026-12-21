@@ -1,6 +1,6 @@
 # Native networking: bridge reuse across networks (mechanism observed)
 
-Status: **mechanism observed on this host; protection for DockAir-managed starts; upstream fix pending**. This supersedes the "overlapping startup" framing in
+Status: **reproduced on macOS 27.0.1; fix verified on macOS 27.3 with the same Apple Container 1.7.1**. This supersedes the "overlapping startup" framing in
 [NETWORK_STARTUP.md](NETWORK_STARTUP.md): concurrency is not required. The fault
 is in the native Apple Container / vmnet stack, not in DockAir.
 
@@ -85,11 +85,17 @@ source or from these probes.
 
 ## Upstream state
 
-On November 22, Apple still listed 1.7.1 as its latest release and the
-network-lifetime fix was still open. Independent native clients on that
-release continue to need an upstream fix. The DockAir protections below
-apply to gateways that participate in its bridge coordination.
-[Apple release](https://github.com/apple/container/releases/tag/1.7.1) · [Upstream change](https://github.com/apple/container/pull/2357)
+Contributors reported a macOS fix in the [27.3 beta](https://github.com/apple/container/issues/2051#issuecomment-6927002929)
+and [release candidate](https://github.com/apple/container/issues/2051#issuecomment-7660806540).
+On December 21, 2026, issue #2051 and [PR #2357](https://github.com/apple/container/pull/2357)
+were still open. No patched helper or Container upgrade was needed here.
+
+On [macOS 27.3 (26C62)](https://developer.apple.com/news/releases/release-20261214e/)
+with stock Container 1.7.1, A released `bridge101`, B took it, and A returned
+on **`bridge102`**. Both teardown orders passed twice, including outbound TCP.
+The existing default anchor occupied only `bridge100`. With that anchor retired,
+the [resolver-first regression](NETWORK_STARTUP.md#repeat-the-opt-in-regression)
+also passed, including host HTTP after deleting the peer network.
 
 ### November 13 investigation
 
@@ -104,7 +110,7 @@ apply to gateways that participate in its bridge coordination.
 - 1.7.1 is the latest release. `main` has no networking change since the tag.
 - Closed issue #953 describes a similar symptom and was attributed to vmnet.
 
-## Consequences for DockAir
+## Consequences for DockAir on affected hosts
 
 - Starting workloads sequentially is **not** a sufficient control. The
   [Phase 2 profile](PHASE2.md)'s ordering has not been re-examined against this
@@ -117,16 +123,22 @@ apply to gateways that participate in its bridge coordination.
 
 ## Mitigation in DockAir
 
-DockAir keeps a service DNS helper on each managed network selected by a workload,
+The CLI selects the policy at gateway startup. On macOS 27.3 or newer it skips
+the built-in anchor and the bridge-history and mixed-start checks. The owner
+can retire its old anchor even with guests on other networks, still subject
+to the ownership and lease checks below. Set `DOCKAIR_DEFAULT_NETWORK_ANCHOR=1`
+to force the earlier policy. Embedded gateways retain their existing opt-in API.
+
+On all versions, DockAir keeps a service DNS helper on each managed network selected by a workload,
 including secondary attachments. The resolver file still points to the primary
 network. A new network records its first helper start before the native RPC.
 Older records with unknown bridge history get the same conservative handling as
-previously used networks. If such a network is empty while another network has
+previously used networks. Under the earlier policy, if such a network is empty while another network has
 running guests, DockAir defers the helper start. Recreating the empty network
 gives it a fresh native identity.
 
 The CLI gateway keeps an idle helper VM, `dockair-anchor-default`, attached to
-the built-in network by default:
+the built-in network by default **before macOS 27.3**:
 
 - It is ensured on every reconciliation pass, before supervision or service DNS
   can start a guest elsewhere, so it is up before the gateway accepts requests.
@@ -187,7 +199,7 @@ On November 22, two fresh Opossum 1.1.0 projects used the same checked-in applic
 
 In each run Apple's host DNS server on `127.0.0.1:2053` returned the project-qualified IPs. The guest used its vmnet gateway as its nameserver. The Mac had no registered Opossum domain. With the anchor running, `bridge100` held the default gateway `192.168.64.1` and one guest. `bridge101` held `192.168.65.1` and all three Opossum guests. Host routes for both database IPs used `bridge101`. The unanchored peer timeouts were recorded while the backends were ready. The unanchored host route snapshot was collected after rollback, so it cannot identify the interface in use at the time of those timeouts.
 
-For this startup sequence, run `dockair start` first and confirm `Default network anchor: running` with `dockair status`. Name-based ingress through Nginx also needs a macOS resolver that sends the selected domain to Apple’s container DNS server. Opossum’s default domain can be registered once with `sudo container system dns create opossum`. [Opossum 1.1.0 DNS setup](https://github.com/suruseas/opossum/tree/v1.1.0#setup-once)
+On affected hosts, run `dockair start` first and confirm `Default network anchor: running` with `dockair status`. Name-based ingress through Nginx also needs a macOS resolver that sends the selected domain to Apple’s container DNS server. Opossum’s default domain can be registered once with `sudo container system dns create opossum`. [Opossum 1.1.0 DNS setup](https://github.com/suruseas/opossum/tree/v1.1.0#setup-once)
 
 Both runs removed their project resources. The anchored comparison also retired its private anchor and restored the original CLI inventory, including one stopped builder, the built-in network, zero volumes and 38 CLI-visible image references. The two local receipts are `.build/temp/developer-opossum-hQ4ZlW1i/upstream-x2gt0zpj/` and `.build/temp/developer-opossum-hQ4ZlW1i/anchored-teqvrux3/`.
 

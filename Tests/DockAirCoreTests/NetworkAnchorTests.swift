@@ -3,6 +3,16 @@ import Testing
 
 @testable import DockAirCore
 
+@Test func defaultAnchorPolicyFollowsMacOSBridgeFixAndExplicitOverrides() {
+    for (major, minor) in [(26, 7), (27, 2), (27, 3), (28, 0)] {
+        let version = OperatingSystemVersion(majorVersion: major, minorVersion: minor, patchVersion: 1)
+        let fixed = major == 28 || (major == 27 && minor == 3)
+        #expect(NetworkBridgePolicy.cli(override: nil, version: version) == (fixed ? .native : .anchored))
+        #expect(NetworkBridgePolicy.cli(override: "0", version: version) == (fixed ? .native : .unanchored))
+        #expect(NetworkBridgePolicy.cli(override: "1", version: version) == .anchored)
+    }
+}
+
 private struct NetworkAnchorFixture: Sendable {
     let directory: String
     let runtime: FixtureRuntime
@@ -122,6 +132,21 @@ private func withNetworkAnchorFixture(enabled: Bool = true, _ body: (NetworkAnch
         await f.gateway.reconcile()
         #expect(await f.runtime.records[defaultAnchorName] != nil)
         #expect(await f.runtime.deleteAttempts.isEmpty)
+    }
+}
+
+@Test func nativeBridgePolicyRetiresOwnedAnchorAndAllowsMixedStartWithOtherGuests() async throws {
+    try await withNetworkAnchorFixture { f in
+        await f.gateway.reconcile()
+        try #require(await f.anchorState == "running")
+        await f.gateway.closeStreams()
+        await f.foreignGuest("peer", network: "custom")
+        let gateway = Gateway(store: await f.gateway.store, runtime: f.runtime, bridgePolicy: .native)
+        await gateway.reconcile()
+        try await gateway.prepareMixedDefaultBridge()
+        #expect(await f.anchorState == nil)
+        #expect(await f.runtime.deleteAttempts == [defaultAnchorName])
+        await gateway.closeStreams()
     }
 }
 
