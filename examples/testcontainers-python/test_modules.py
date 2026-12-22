@@ -1,3 +1,4 @@
+import pytest
 import sqlalchemy
 from kafka import KafkaConsumer, KafkaProducer
 from testcontainers.community.kafka import KafkaContainer
@@ -45,7 +46,10 @@ def test_redis() -> None:
             client.close()
 
 
-def test_kafka() -> None:
+def test_kafka(monkeypatch: pytest.MonkeyPatch) -> None:
+    # "localhost" can resolve to ::1 first, and published ports are IPv4 only. kafka-python 3.0.13 never
+    # tries the second address on macOS: connect_ex reports EISCONN after a refused attempt.
+    monkeypatch.setattr(KafkaContainer, "get_container_host_ip", lambda self: "127.0.0.1")
     with KafkaContainer("confluentinc/cp-kafka:7.9.2").with_kraft() as kafka:
         server = kafka.get_bootstrap_server()
         # From the host, through the advertised listener on the mapped port.

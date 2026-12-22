@@ -171,7 +171,7 @@ The [Python example](../examples/testcontainers-python) runs Testcontainers for 
 | `test_mysql` | `mysql:8.4` | Log readiness; a SQLAlchemy query through PyMySQL |
 | `test_mongodb` | `mongo:7` | Log readiness; PyMongo `ping` |
 | `test_redis` | `redis:7.4-alpine` | Ping readiness; `SET`/`GET` on the mapped port |
-| `test_kafka` | `confluentinc/cp-kafka:7.9.2` | KRaft mode; the start script copied into the started container; kafka-python produces and consumes from the host |
+| `test_kafka` | `confluentinc/cp-kafka:7.9.2` | KRaft mode; the start script copied into the started container; kafka-python produces and consumes from the host through `127.0.0.1` |
 | `test_missing_image_raises_image_not_found` | none | `images.get` and `containers.create` raise `ImageNotFound` |
 | `test_foreground_run_returns_only_the_output` | `alpine:3.22` | `containers.run(…, remove=True)` returns the output alone; a failing run raises `ContainerError` |
 | `test_decoded_pull_progress` | `alpine:3.22` | `api.pull(stream=True, decode=True)` ends with Moby's status line |
@@ -191,6 +191,10 @@ Seven gateway fixes came out of this client:
 - Streamed responses are chunked, which docker-py needs to read them piece by piece.
 
 See [VERIFICATION.md](VERIFICATION.md).
+
+**Saved registry logins and builds:** docker-py sends every login in your Docker config with a classic build, and DockAir answers `501` to a build that carries credentials. If `DockerImage` or `images.build` fails with `per-request registry authentication for classic builds`, point `DOCKER_CONFIG` at a directory whose `config.json` is `{}`, or build with `docker buildx build`. An empty directory is not enough: docker-py then reads `~/.docker/config.json`.
+
+**`localhost` and IPv6:** published ports listen on IPv4 only. A client that resolves `localhost` to `::1` and does not try the next address is refused. kafka-python 3.0.13 does this on macOS; set `TESTCONTAINERS_HOST_OVERRIDE=127.0.0.1` for it.
 
 **Process tables:** `top()` uses the image's own `ps`, requires `/bin/sh` and `ps`, and reports guest-namespace PIDs/columns rather than Docker's host PIDs. The inspection process is excluded. Custom `ps_args` is whitespace-separated argv, not shell syntax, and must retain one unmodified `PID` header; header remapping/equals-form options are unsupported. `diff()` compares read-only cloned snapshots against the native container's original image descriptor, not its mutable tag or a tar export. It uses Moby-style metadata changes, not payload hashes, and excludes mount contents. See [the exact limits](COMPATIBILITY.md#deliberate-limits).
 
