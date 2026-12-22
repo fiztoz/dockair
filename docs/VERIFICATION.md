@@ -6,6 +6,20 @@ December 22, 2026, Apple Silicon macOS 27.3 (26C62). Verified Apple's signed, no
 
 - `make build` and `make check` passed (1,091 Swift, 183 Node, 33 Bun). The separate pod supervisor built and passed its signing checks against Containerization 0.60.1. This was not a LinuxPod runtime test.
 - Eight filtered native tests passed: `nativeDockerCLI`, `nativeInteractiveDockerCLI`, `nativeStopSignalAndTimeout`, `nativeStoppedContainerArchives`, `nativeDockerImportRoundTrip`, `nativeDockerLoadClassicImagesSharingAStoredLayer`, `nativeDockAirComposeDNSLifecycle` and `nativeDockAirComposeNamedVolumeLifecycle`. The two Compose cases ran with `DOCKAIR_TEST_COMPOSE_ENGINE=1`. The full native matrix, private registry checks and guest research images were not rerun.
+- The [Kubernetes verifier](KUBERNETES.md) passed standalone (77.738 s to Ready, 1,553,612,800 bytes node memory sample) and with the installed DockAir build (58.317 s, 1,625,632,768 bytes). On both runs, Service DNS, ClusterIP and API proxy returned the marker. The ARM64 OCI import ran with `imagePullPolicy: Never`, without sharing the host image store. No cluster remained. After the build run, host image and container IDs, builder state and default kubeconfig metadata matched the baseline.
+
+## December 22, 2026 — Phase 5.1 local Kubernetes
+
+[Standalone verifier](KUBERNETES.md) on Apple Silicon, macOS 27.3 (26C62), Apple Container CLI/server 1.7.1, default `kindest/node:v1.35.5`, kubectl v1.38.0, DockAir 0.21.0 and Buildx 0.39.1. These specific commands passed despite the client/server minor-version gap; this is not a general skew guarantee. This baseline predates the separate 1.8.0 migration above.
+
+| Single node (2 CPUs, 3 GiB) | Create to Ready | Node memory sample |
+| --- | ---: | ---: |
+| Standalone, node image initially absent | 79.978 s | 1,660,960,768 bytes |
+| With DockAir build, node image cached, final run | 56.234 s | 1,753,456,640 bytes |
+
+Both runs returned the expected per-run marker through Service DNS/ClusterIP from a second pod and the pod API proxy from the Mac. For the build check, a 4,136,960-byte OCI archive reached the node intact by byte count and tar index, but the default `ctr` transfer path twice failed to initialize the unpacker. With the same input, `--local --snapshotter native` succeeded. Two complete build runs then passed the marker check with `imagePullPolicy: Never` and host image sharing off.
+
+The final check left zero clusters, no test node, matching host image and container IDs and unchanged default kubeconfig metadata. The initially stopped builder was returned to stopped separately. The pulled node image stayed cached.
 
 ## December 21, 2026 — macOS 27.3 bridge reuse
 

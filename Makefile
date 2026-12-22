@@ -1,4 +1,4 @@
-.PHONY: build pod-bundle test check-syntax test-scripts test-native test-phase2 check format clean
+.PHONY: build pod-bundle test check-syntax test-scripts test-native test-phase2 test-k8s check format clean
 
 # Full Xcode includes Swift Testing; do not change the user's global xcode-select.
 DEVELOPER_DIR ?= $(shell if test -d /Applications/Xcode.app/Contents/Developer; then echo /Applications/Xcode.app/Contents/Developer; else xcode-select -p; fi)
@@ -40,6 +40,10 @@ test-native:
 # and cached images. The script owns its private profile root and cleans only that.
 test-phase2:
 	./scripts/verify-phase2.sh
+
+# Opt in explicitly: pulls images and creates one temporary Apple cluster VM.
+test-k8s:
+	"$(BUN)" scripts/verify-kubernetes.ts
 
 check: test-scripts
 	$(SWIFT) format lint --strict --recursive Sources Tests Package.swift

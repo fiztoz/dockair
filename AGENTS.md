@@ -25,7 +25,7 @@ Native tests need the Apple service running (`container system start --disable-k
 DOCKAIR_TEST_RUNTIME="$(command -v container)" make test-native FILTER=nativeSomething
 ```
 
-Opt-in flags: `DOCKAIR_TEST_BUILD=1` (needs `container builder start`), `DOCKAIR_TEST_DEVCONTAINERS=1`, `DOCKAIR_TEST_TESTCONTAINERS=1`, `DOCKAIR_TEST_STRESS=1`. Run `DOCKAIR_TEST_IMAGE_RETAG=1` alone: its burst of creates starves other tests. `make test-phase2` runs the Phase 2 day-to-day profile.
+Opt-in flags: `DOCKAIR_TEST_BUILD=1` (needs `container builder start`), `DOCKAIR_TEST_DEVCONTAINERS=1`, `DOCKAIR_TEST_TESTCONTAINERS=1`, `DOCKAIR_TEST_STRESS=1`. Run `DOCKAIR_TEST_IMAGE_RETAG=1` alone: its burst of creates starves other tests. `make test-phase2` runs the Phase 2 day-to-day profile. `DOCKAIR_TEST_K8S=1 make test-k8s` runs the Bun Kubernetes verifier (one temporary Apple Kubernetes node; set `DOCKAIR_TEST_KUBECTL` to a real `kubectl`).
 
 Native-test cautions:
 - Prefer `FILTER=`. The unfiltered native suite pulls images and garbage-collects Apple's shared image store, which the user's own images live in.
