@@ -235,13 +235,13 @@ function statusTable(rows) {
 
 const REAL_STATUS_RUNNING = statusTable([
   ["status", "running"],
-  ["client.version", "1.7.1"],
+  ["client.version", "1.8.0"],
   ["client.build", "release"],
-  ["client.commit", "a15b460"],
+  ["client.commit", "762220b"],
   ["host.os", "Version 26.2 (Build 25C5350e)"],
   ["host.architecture", "arm64"],
   ["host.cpus", "10"],
-  ["server.version", "1.7.1"],
+  ["server.version", "1.8.0"],
   ["server.build", "release"],
   ["server.commit", "deadbeef"],
   ["server.appName", "container-apiserver"],
@@ -363,7 +363,7 @@ async function fixture(t, options = {}) {
     MOCK_LAUNCHCTL_EXIT: "0",
     MOCK_BREW_EXIT: "0",
     MOCK_OPEN_EXIT: "0",
-    MOCK_CONTAINER_VERSION_OUTPUT: "container CLI version 1.7.1 (build: release, commit: a15b460)",
+    MOCK_CONTAINER_VERSION_OUTPUT: "container CLI version 1.8.0 (build: release, commit: 762220b)",
     MOCK_CONTAINER_VERSION_EXIT: "0",
     MOCK_CONTAINER_STATUS_OUTPUT: REAL_STATUS_RUNNING,
     MOCK_CONTAINER_STATUS_EXIT: "0",
@@ -497,10 +497,10 @@ test("setup_detect reports Missing, Incompatible, Stopped and Ready prerequisite
   // Incompatible runtime version: no readiness probe may run.
   log = await f.run({
     TEST_ACTION: "detect",
-    MOCK_CONTAINER_VERSION_OUTPUT: "container CLI version 1.6.2 (build: release)",
+    MOCK_CONTAINER_VERSION_OUTPUT: "container CLI version 1.7.1 (build: release)",
   });
   assert.match(log, /runtime=0\/Incompatible/);
-  assert.match(log, /container_version=1\.6\.2/);
+  assert.match(log, /container_version=1\.7\.1/);
   assert.ok(!log.includes("container|system|status"), "status probe only after a compatible version");
   assert.ok(!log.includes("container|system|start"), "incompatible runtime must never be started");
 
@@ -522,16 +522,16 @@ test("setup_detect reports Missing, Incompatible, Stopped and Ready prerequisite
   assert.match(log, /docker=0\/Incompatible/);
 });
 
-test("setup_detect accepts only Apple Container 1.7.x", async t => {
+test("setup_detect accepts only Apple Container 1.8.x", async t => {
   const f = await fixture(t);
-  for (const version of ["1.6.9", "1.8.0", "2.0.0", "1.7.1.2", "not a version"]) {
+  for (const version of ["1.7.1", "1.9.0", "2.0.0", "1.8.0.2", "not a version"]) {
     const log = await f.run({
       TEST_ACTION: "detect",
       MOCK_CONTAINER_VERSION_OUTPUT: `container CLI version ${version} (build: release)`,
     });
     assert.match(log, /runtime=0\/Incompatible/, `version ${version} must be Incompatible`);
   }
-  for (const version of ["1.7.0", "1.7.1", "1.7.10"]) {
+  for (const version of ["1.8.0", "1.8.1", "1.8.10"]) {
     const log = await f.run({
       TEST_ACTION: "detect",
       MOCK_CONTAINER_VERSION_OUTPUT: `container CLI version ${version} (build: release)`,
@@ -590,9 +590,9 @@ test("runtime readiness validates the service's server.version, not just the CLI
   const runningWithServer = serverVersion =>
     statusTable([
       ["status", "running"],
-      ["client.version", "1.7.1"],
+      ["client.version", "1.8.0"],
       ["client.build", "release"],
-      ["client.commit", "a15b460"],
+      ["client.commit", "762220b"],
       ["host.os", "Version 26.2 (Build 25C5350e)"],
       ["host.architecture", "arm64"],
       ["host.cpus", "10"],
@@ -609,12 +609,12 @@ test("runtime readiness validates the service's server.version, not just the CLI
     ]);
 
   // Real running output with a supported server version is Ready.
-  let log = await f.run({ TEST_ACTION: "detect", MOCK_CONTAINER_STATUS_OUTPUT: runningWithServer("1.7.1") });
+  let log = await f.run({ TEST_ACTION: "detect", MOCK_CONTAINER_STATUS_OUTPUT: runningWithServer("1.8.0") });
   assert.match(log, /runtime=1\/Ready/);
 
   // A mismatched server version is Incompatible, never Stopped.
-  log = await f.run({ TEST_ACTION: "detect", MOCK_CONTAINER_STATUS_OUTPUT: runningWithServer("1.6.2") });
-  assert.match(log, /runtime=0\/Incompatible/, "a 1.6.x service must be Incompatible");
+  log = await f.run({ TEST_ACTION: "detect", MOCK_CONTAINER_STATUS_OUTPUT: runningWithServer("1.7.1") });
+  assert.match(log, /runtime=0\/Incompatible/, "a 1.7.x service must be Incompatible");
   assert.ok(!log.includes("runtime=0\/Stopped"), "a version mismatch must never look like Stopped");
 
   // Running without any reported server version cannot be validated.
@@ -622,9 +622,9 @@ test("runtime readiness validates the service's server.version, not just the CLI
     TEST_ACTION: "detect",
     MOCK_CONTAINER_STATUS_OUTPUT: statusTable([
       ["status", "running"],
-      ["client.version", "1.7.1"],
+      ["client.version", "1.8.0"],
       ["client.build", "release"],
-      ["client.commit", "a15b460"],
+      ["client.commit", "762220b"],
     ]),
   });
   assert.match(log, /runtime=0\/Incompatible/);
@@ -641,7 +641,7 @@ test("runtime readiness validates the service's server.version, not just the CLI
     TEST_ACTION: "prepare",
     TEST_FROM_SOURCE: "0",
     MOCK_OSASCRIPT_ANSWER: "Yes",
-    MOCK_CONTAINER_STATUS_OUTPUT: runningWithServer("1.6.2"),
+    MOCK_CONTAINER_STATUS_OUTPUT: runningWithServer("1.7.1"),
   });
   assert.ok(!log.includes("container|system|start"), "a mismatched service must never be started");
   assert.ok(!log.includes("Start the Apple Container service"), "no start offer for a mismatched service");
@@ -724,7 +724,7 @@ test("setup_report prints actionable statuses and no environment values", async 
   assert.match(missingLog, /Apple Container:\s+Missing/);
   assert.match(missingLog, /Docker CLI:\s+Missing/);
   assert.ok(
-    missingLog.includes("https://github.com/apple/container/releases/tag/1.7.1"),
+    missingLog.includes("https://github.com/apple/container/releases/tag/1.8.0"),
     "Missing is actionable",
   );
 });
@@ -768,8 +768,8 @@ test("setup_prepare with a missing runtime offers the releases page and nothing 
   const log = await f.run({ TEST_ACTION: "prepare", TEST_FROM_SOURCE: "0", MOCK_OSASCRIPT_ANSWER: "Yes" });
   ordered(
     log,
-    "osascript|-|Apple Container 1.7.x required|",
-    "open|https://github.com/apple/container/releases/tag/1.7.1",
+    "osascript|-|Apple Container 1.8.x required|",
+    "open|https://github.com/apple/container/releases/tag/1.8.0",
     "prepare_rc=0",
   );
   assertNoCall(log, "brew");
@@ -838,7 +838,7 @@ test("a missing or failing open never claims the page was opened", async t => {
   assert.ok(!log.includes("opened"), "an unsuccessful open must not claim opened");
   assert.ok(log.includes("could not open"), `expected a failure report in:\n${log}`);
   assert.ok(
-    log.includes("https://github.com/apple/container/releases/tag/1.7.1"),
+    log.includes("https://github.com/apple/container/releases/tag/1.8.0"),
     "the URL must still be given for manual visits",
   );
 

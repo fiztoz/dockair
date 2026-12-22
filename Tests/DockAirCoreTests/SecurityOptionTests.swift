@@ -40,7 +40,7 @@ func noNewPrivilegesDockerClient() async throws {
         ])
         let stderr = String(decoding: created.stderr, as: UTF8.self)
         #expect(created.code == 0, "\(stderr)")
-        #expect(stderr.contains("WARNING: Apple Container 1.7.1 does not enforce no-new-privileges"), "\(stderr)")
+        #expect(stderr.contains("WARNING: Apple Container 1.8.0 does not enforce no-new-privileges"), "\(stderr)")
         let quiet = try await docker.run(["create", "--security-opt", "no-new-privileges=false", "alpine:3.22", "true"])
         #expect(quiet.code == 0 && !String(decoding: quiet.stderr, as: UTF8.self).contains("WARNING"))
         let unlabeled = try await docker.run(["create", "--security-opt", "label=disable", "alpine:3.22", "true"])

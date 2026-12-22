@@ -1,10 +1,10 @@
 # DockAir
 
-A working Docker Engine API gateway for **Apple Container 1.7.x** on Apple Silicon. DockAir exposes a private Unix socket, translates supported Docker operations through Apple’s public Swift/XPC clients, and brokers named volumes as shared host directories.
+A working Docker Engine API gateway for **Apple Container 1.8.x** on Apple Silicon. DockAir exposes a private Unix socket, translates supported Docker operations through Apple’s public Swift/XPC clients, and brokers named volumes as shared host directories.
 
 DockAir is an independent project. It is not affiliated with Apple or Docker, and it is not a complete Docker Engine. The [compatibility contract](docs/COMPATIBILITY.md) is the support boundary. See [Contributing](CONTRIBUTING.md), [Security](SECURITY.md) and the [Apache License 2.0](LICENSE).
 
-This repository started as [research](docs/README.md). Version **0.21.0** targets Apple Container **1.7.x** only (Swift packages pinned to apple/container 1.7.1 and apple/containerization 0.54.0) and rejects 1.6.x; since 0.20.0 it adds `docker system df`, `docker image save` and `history`, container sizes, and every Docker Engine 26.1 `docker ps` filter with recency and limits. DockAir 0.20.0 remains the Apple Container 1.6.x release, and 0.19.0 the 1.3.x release. Compose container recreation and Docker-driver builds from local native images, including the Dev Containers CLI UID-derived image workflow, remain available. Native Dev Containers checks cover 35 unchanged ARM64 templates and two Conda/PostgreSQL projects with a corrected data-volume mount. Journaled Linux ext4 volumes let PostgreSQL/Redis Testcontainers modules use their default data paths. Buildx's Docker driver, Ryuk cleanup, automatic ports, multiple networks with scoped DNS, supervision and terminal recovery remain available. The roadmap still has open goals for full Docker/Compose/Buildx compatibility and the GPU proxy. The [compatibility contract](docs/COMPATIBILITY.md) is the source of truth for shipped behavior.
+This repository started as [research](docs/README.md). This checkout requires **Apple Container 1.8.x** (Swift packages pinned to apple/container 1.8.0 and apple/containerization 0.60.1). For **1.7.x**, use the published [DockAir 0.21.0 release](https://github.com/fiztoz/dockair/releases/tag/v0.21.0). Since 0.20.0 DockAir adds `docker system df`, `docker image save` and `history`, container sizes, and every Docker Engine 26.1 `docker ps` filter with recency and limits. DockAir 0.20.0 remains the Apple Container 1.6.x release, and 0.19.0 the 1.3.x release. Compose container recreation and Docker-driver builds from local native images, including the Dev Containers CLI UID-derived image workflow, remain available. Native Dev Containers checks cover 35 unchanged ARM64 templates and two Conda/PostgreSQL projects with a corrected data-volume mount. Journaled Linux ext4 volumes let PostgreSQL/Redis Testcontainers modules use their default data paths. Buildx's Docker driver, Ryuk cleanup, automatic ports, multiple networks with scoped DNS, supervision and terminal recovery remain available. The roadmap still has open goals for full Docker/Compose/Buildx compatibility and the GPU proxy. The [compatibility contract](docs/COMPATIBILITY.md) is the source of truth for shipped behavior.
 
 ## Phase 2: single-gateway developer baseline
 
@@ -34,7 +34,7 @@ Release builds produce an Apple Silicon macOS installer and a per-user archive w
 
 ## Quick start (without installing)
 
-Requirements: macOS 26+, Apple Silicon, Xcode with Swift 6.2 or newer, Docker CLI, and the signed [Apple Container 1.7.x release](https://github.com/apple/container/releases/tag/1.7.1). Docker Desktop is optional. For Compose projects, verify `docker compose version`. Projects that build images also need `docker buildx version` to work. [Plugin setup](docs/INSTALLATION.md#guided-installation-and-prerequisite-check)
+Requirements: macOS 26+, Apple Silicon, Xcode with Swift 6.2 or newer, Docker CLI, and the signed [Apple Container 1.8.x release](https://github.com/apple/container/releases/tag/1.8.0). Docker Desktop is optional. For Compose projects, verify `docker compose version`. Projects that build images also need `docker buildx version` to work. [Plugin setup](docs/INSTALLATION.md#guided-installation-and-prerequisite-check)
 
 ```sh
 make build
@@ -56,7 +56,7 @@ docker rm -f dockair-web
 unset DOCKER_HOST
 ```
 
-The stock Apple Container 1.7.1 guest includes the upstream exec I/O fix, so no patched guest image is needed for sustained exec traffic; see [Large duplex exec regression](docs/DEVCONTAINERS.md#large-duplex-exec-regression).
+The stock Apple Container 1.8.0 guest includes the upstream exec I/O fix, so no patched guest image is needed for sustained exec traffic; see [Large duplex exec regression](docs/DEVCONTAINERS.md#large-duplex-exec-regression).
 
 If `DOCKER_CONTEXT` is set, unset it before using `DOCKER_HOST`, or pass `docker --host unix:///your/socket/path ...` explicitly. DockAir does not replace Docker's global socket or change your current Docker context.
 

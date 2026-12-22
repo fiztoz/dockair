@@ -53,8 +53,8 @@ def build_supervisor():
         sdk = scratch / "checkouts/containerization"
         pin = next(p["state"] for p in json.loads((PACKAGE / "Package.resolved").read_bytes())["pins"]
                    if p["identity"] == "containerization")
-        if pin["version"] != "0.54.0" or output(["git", "-C", sdk, "rev-parse", "HEAD"]) != pin["revision"]:
-            raise RuntimeError("The pod restart extension requires the pinned Containerization 0.54.0 checkout")
+        if pin["version"] != "0.60.1" or output(["git", "-C", sdk, "rev-parse", "HEAD"]) != pin["revision"]:
+            raise RuntimeError("The pod restart extension requires the pinned Containerization 0.60.1 checkout")
         patches = {}
         for component, extension in extensions.items():
             relative = "Sources/Containerization/" + component + ".swift"

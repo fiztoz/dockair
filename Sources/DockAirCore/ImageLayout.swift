@@ -84,8 +84,8 @@ func packImageLayout(
 /// descriptor of an index into a single ingest directory and copies a blob that
 /// is already in the content store into it, so a second descriptor that names
 /// the same stored blob fails with "item with the same name already exists"
-/// (containerization 0.54.0, `ImageStore+OCILayout.swift` lines 80-89 and
-/// `ImageStore+Import.swift` lines 185-196). Each image therefore gets its own
+/// (containerization 0.60.1, `ImageStore+OCILayout.swift` lines 98-123 and
+/// `ImageStore+Import.swift` line 201). Each image therefore gets its own
 /// layout with exactly one descriptor. Additional names use its imported root.
 struct NativeImageLoad: Sendable {
     /// A layout directory whose blobs are hard links to the shared ones.

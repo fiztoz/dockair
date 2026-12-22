@@ -42,7 +42,7 @@ die() {
 # The operator may deliberately select two inputs. Everything else that looks
 # like a test knob belongs to the caller's environment, not to this profile.
 selected_runtime="${DOCKAIR_TEST_RUNTIME:-}"
-selected_init="${DOCKAIR_INIT_IMAGE:-ghcr.io/apple/containerization/vminit:0.54.0}"
+selected_init="${DOCKAIR_INIT_IMAGE:-ghcr.io/apple/containerization/vminit:0.60.1}"
 
 # Snapshot the exported names before unsetting any of them. The per-case report
 # base is among the names cleared here: it is always chosen by this script, never

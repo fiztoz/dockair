@@ -47,7 +47,7 @@ func nativeBuildxPublishesWithWorkerScopedRegistryTLS() async throws {
     let apple = ProcessRunner(binary: try executablePath("container"))
     let runtime = try await NativeRuntime()
     let shim = "ghcr.io/apple/container-builder-shim/builder:0.13.3"
-    let initImage = env["DOCKAIR_INIT_IMAGE"] ?? "ghcr.io/apple/containerization/vminit:0.54.0"
+    let initImage = env["DOCKAIR_INIT_IMAGE"] ?? pinnedVminitImage
     for ref in [shim, initImage] { _ = try await runtime.image(ref) }
     let baseline = try await capturePhase2Profile(runtime)
     try #require(baseline.containers[worker] == nil)

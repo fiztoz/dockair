@@ -1272,7 +1272,7 @@ The [compose-multinet example](../examples/compose-multinet/README.md) has a fro
 | Network changes | `connect` and `disconnect` fail explicitly without changing attachments; removing an attached network fails as in use |
 | Attachment boundary | A separate workload starts with four distinct native interfaces; five endpoints fail before creating workload or helper resources |
 
-All attachments must be selected at container creation. Apple Container 1.7.1 has no public attachment-update operation, so a changed network list requires recreation. DNS visibility follows verified memberships; it does not enforce network traffic isolation.
+All attachments must be selected at container creation. Apple Container 1.8.0 has no public attachment-update operation, so a changed network list requires recreation. DNS visibility follows verified memberships; it does not enforce network traffic isolation.
 
 ## Application development matrix
 

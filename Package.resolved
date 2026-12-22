@@ -1,5 +1,5 @@
 {
-  "originHash" : "0ce5492be5d668ca000f47e7fdf96fb14640ca5000c1eee80bfb6322aa3fac3b",
+  "originHash" : "43f66e6cb412b110b5a4e1faddc1d50bf4bf28fd555499bd6843dd15b28b72f2",
   "pins" : [
     {
       "identity" : "async-http-client",
@@ -15,8 +15,8 @@
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/apple/container.git",
       "state" : {
-        "revision" : "a15b46097aa4c2325da13c1fb5192b9274aab083",
-        "version" : "1.7.1"
+        "revision" : "762220b3d13518565d5388996175ecc41b05d2f7",
+        "version" : "1.8.0"
       }
     },
     {
@@ -24,8 +24,8 @@
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/apple/containerization.git",
       "state" : {
-        "revision" : "baf212e5a8e432e539beee325050aa26443a154d",
-        "version" : "0.54.0"
+        "revision" : "a483ade31353f8c61f7ce68582cc51a0f1b06c5b",
+        "version" : "0.60.1"
       }
     },
     {

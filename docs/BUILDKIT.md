@@ -1,6 +1,6 @@
 # Buildx through Apple's native BuildKit
 
-DockAir 0.21 supports Buildx's **Docker driver** through its ordinary Docker HTTP socket, and the **remote driver** through a separate private socket. Apple's builder owns the BuildKit daemon and cache in both cases. The 1.7.1 Swift package defaults to `ghcr.io/apple/container-builder-shim/builder:0.13.3`; DockAir replaces only the unversioned `builder:0.0.0` default with that pin and keeps any other configured image.
+DockAir 0.21 supports Buildx's **Docker driver** through its ordinary Docker HTTP socket, and the **remote driver** through a separate private socket. Apple's builder owns the BuildKit daemon and cache in both cases. The 1.8.0 Swift package defaults to `ghcr.io/apple/container-builder-shim/builder:0.13.3`; DockAir replaces only the unversioned `builder:0.0.0` default with that pin and keeps any other configured image.
 
 ## Docker driver: build and load through one socket
 
@@ -320,7 +320,7 @@ This example uses Rosetta, the cached Apple builder image and a networkless work
 ```sh
 container run --detach --name dockair-cross --platform linux/arm64 --rosetta \
   --network none --cpus 2 --memory 2g --cap-add ALL --tmpfs /run \
-  --init-image ghcr.io/apple/containerization/vminit:0.54.0 --entrypoint /bin/sh \
+  --init-image ghcr.io/apple/containerization/vminit:0.60.1 --entrypoint /bin/sh \
   ghcr.io/apple/container-builder-shim/builder:0.13.3 -ec \
   'exec buildkitd --addr unix:///run/buildkit/buildkitd.sock --root /var/lib/dockair-buildkit --oci-worker=true --containerd-worker=false --oci-worker-snapshotter=native --oci-worker-net=host'
 container exec dockair-cross buildctl debug info
@@ -349,7 +349,7 @@ Ctrl-C stops the foreground proxy. `container stop dockair-cross` shuts down the
 DOCKAIR_TEST_RUNTIME=1 DOCKAIR_TEST_BUILDX_PLATFORM_RUN=1 make test FILTER=nativeRemoteBuildxCacheReuseAndCrossPlatformRun
 ```
 
-This case uses Go, the Docker CLI with Buildx, Rosetta on Apple Silicon, the same cached builder image and the cached `ghcr.io/apple/containerization/vminit:0.54.0` init image. Set `DOCKAIR_INIT_IMAGE` to select another cached init image. Run it while the native runtime is idle. It creates a network-isolated arm64 worker with Rosetta enabled and registers a remote driver in a private Docker configuration. The cache-mount and platform builds change the input to the `RUN` instruction, forcing it to execute on each target.
+This case uses Go, the Docker CLI with Buildx, Rosetta on Apple Silicon, the same cached builder image and the cached `ghcr.io/apple/containerization/vminit:0.60.1` init image. Set `DOCKAIR_INIT_IMAGE` to select another cached init image. Run it while the native runtime is idle. It creates a network-isolated arm64 worker with Rosetta enabled and registers a remote driver in a private Docker configuration. The cache-mount and platform builds change the input to the `RUN` instruction, forcing it to execute on each target.
 
 On 2026-11-21 the native test passed once in 5.673 seconds. An arm64 `RUN --mount=type=cache` wrote a marker into a fresh cache. A second arm64 build read it. A third build targeting `linux/arm64,linux/amd64` exported separate proof files, each reporting the executing program's compiled architecture and the original marker. The worker was deleted and native inventories matched the baseline. The log is `.build/temp/remote-buildx-platform-run.log` and Swift Testing recorded the unskipped pass in `.build/temp/remote-buildx-platform-run-swift-testing.xml`.
 

@@ -13,7 +13,7 @@ func validateEnginePodSecurity(_ host: JSON) throws {
 }
 
 /// Moby's `parseSecurityOpt` (daemon/daemon_unix.go) for `no-new-privileges`: bare, or with
-/// `=` or `:` and a boolean. Returns whether it is enabled. Apple Container 1.7.1 cannot set
+/// `=` or `:` and a boolean. Returns whether it is enabled. Apple Container 1.8.0 cannot set
 /// `NoNewPrivs` (its process configuration has no such field), so an enabled option is
 /// accepted with a create warning. Options that restate the stock guest are accepted: it uses
 /// no SELinux process labels, installs no seccomp filter (`Seccomp: 0`) and its kernel has no
@@ -43,4 +43,4 @@ func noNewPrivileges(_ host: JSON) throws -> Bool {
 }
 
 let noNewPrivilegesWarning =
-    "Apple Container 1.7.1 does not enforce no-new-privileges; setuid programs can still gain privileges inside this container's VM"
+    "Apple Container 1.8.0 does not enforce no-new-privileges; setuid programs can still gain privileges inside this container's VM"

@@ -1031,8 +1031,8 @@ async function setupMocks(f, { ready = true, answer = "No" } = {}) {
   const action = 'printf "%s\\n" "$*" >> "$SETUP_ACTIONS"; exit 97';
   const commands = {
     container: ready ? `case "$*" in
-      --version) echo 'container CLI version 1.7.1' ;;
-      'system status') printf 'status running\\nserver.version 1.7.1\\n' ;;
+      --version) echo 'container CLI version 1.8.0' ;;
+      'system status') printf 'status running\\nserver.version 1.8.0\\n' ;;
       *) ${action} ;;
     esac` : null,
     docker: ready ? `if [ "$1" = --config ]; then shift 2; fi

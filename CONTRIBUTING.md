@@ -10,7 +10,7 @@ Thanks for your interest. DockAir is a Docker Engine API gateway for Apple Conta
 
 ## Development setup
 
-Requirements: macOS 26+, Apple Silicon, Xcode with Swift 6.2 or newer, the Docker CLI, Node.js 26 (`.nvmrc`), Bun 1.4.4 and [Apple Container 1.7.x](https://github.com/apple/container/releases/tag/1.7.1).
+Requirements: macOS 26+, Apple Silicon, Xcode with Swift 6.2 or newer, the Docker CLI, Node.js 26 (`.nvmrc`), Bun 1.4.4 and [Apple Container 1.8.x](https://github.com/apple/container/releases/tag/1.8.0).
 
 ```sh
 make build   # bin/dockair

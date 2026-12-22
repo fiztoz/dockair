@@ -1,15 +1,21 @@
 # Upstream tracking
 
-Snapshot taken 2026-10-21 from `gh api` against the upstream repositories and Docker's published API history; updated 2026-10-22 after the 1.6.0 bump and 2026-11-08 after the 1.7.1 bump. DockAir 0.21.0 pins **apple/container 1.7.1** and **apple/containerization 0.54.0** (builder shim 0.13.3) and targets Apple Container 1.7.x only; the development host runs Apple Container 1.7.1 with its recommended kata 4.3.1 kernel (`vmlinux-6.18.56-208`). DockAir 0.20.0 is the 1.6.x release and 0.19.0 the 1.3.1 / 0.42.0 release. Items marked *unverified* were inferred from diffs or commit logs, not executed.
+This checkout pins **apple/container 1.8.0** and **apple/containerization 0.60.1** (builder shim 0.13.3) and targets Apple Container 1.8.x only. The Apple pins were checked on 2026-12-22. The published DockAir 0.21.0 release uses 1.7.1 / 0.54.0; earlier checks below are historical. Items marked *unverified* are based on source or commit history, not execution.
 
 ## Release status
 
-| Project | Pinned | Latest | Notes |
+| Project | Pinned | Upstream at last check | Notes |
 | --- | --- | --- | --- |
-| apple/container | **1.7.1** (2026-11-06) | **1.7.1** (2026-11-06) | Up to date. 1.6.1 (2026-10-23) fixed forwarded signal encoding; no 1.7.0 release was published. |
-| apple/containerization | **0.54.0** | **0.54.0** | Tags only, no release notes. container 1.7.1 pins 0.54.0, which DockAir matches. |
+| apple/container | **1.8.0** (2026-12-15) | **1.8.0** | Signed CLI and service tested on Apple Silicon. |
+| apple/containerization | **0.60.1** | **0.60.1** (in container 1.8.0) | The gateway and isolated pod supervisor match Apple's SDK pin. |
 | apple/container-builder-shim | **0.13.3** (default pinned by DockAir) | 0.13.3 (tag) | Versions are tags; the GitHub release list stops at 0.8.0. |
 | Docker Engine / CLI | API 1.41–1.45 served | Engine 29.9.3 (29.10.0-rc.1 pre-release), API 1.56 | CLI 29.9.3 negotiates down to 1.45 against DockAir; the 1.45 cap remains compatible. |
+
+## Apple Container 1.8.0 (adopted in source)
+
+The [1.8.0 release](https://github.com/apple/container/releases/tag/1.8.0) fixes a world-readable cluster-admin kubeconfig (GHSA-wjrx-pwwp-2xw3), handles empty configs and adds a legacy iptables fallback for node setup. It also contains security fixes outside Kubernetes. In the [1.7.1 to 1.8.0 source comparison](https://github.com/apple/container/compare/1.7.1...1.8.0), the cluster commands, default node image and image-sharing switch are unchanged. The relevant changes are in `Sources/ContainerCluster/Support/ClusterHelper+Kubeconfig.swift` and `Provisioners/LinuxNodeProvisioner.swift`.
+
+The Swift/XPC adapter and setup checks now require 1.8.x. `runtimeImagePinsMatchSDKDefaults` checks that the SDK's defaults match the fallback images (`vminit:0.60.1`, `builder:0.13.3`). The bridge and terminal workarounds remain: the XPC descriptor serializer is unchanged and the bundle change copies a resolved kernel file rather than a symlink, not a new disk layout. Containerization's new single-reference load overload does not replace the existing multi-root load path, which still shares an ingest directory. [Native migration checks](VERIFICATION.md#apple-container-180-migration) cover this path.
 
 ## Changes since 1.6.0 that matter to DockAir (1.7.1, adopted)
 
@@ -46,7 +52,7 @@ The compare `1.3.1...1.6.0` is 59 commits. Public client changes are additive wi
 4. Done: guest-init patch and `scripts/build-guest-init.mjs` retired after the stock 1.6.0 guest passed the duplex stress.
 5. Partly done: the fully enabled native matrix (build, Dev Containers, Testcontainers and Compose groups; 31 tests) passed concurrently in 110.6 s on 1.6.0 with the stock guest on 2026-10-22. Not re-run: the 15-minute IDE API soak and the Testcontainers/Compose example scenarios beyond the native suite.
 
-## Still missing upstream (as of 1.7.1)
+## Still missing upstream (as of 1.8.0)
 
 No public client API for post-create network connect/disconnect, pause/unpause, CPU/memory updates ([container#1867](https://github.com/apple/container/issues/1867)), an events stream ([#484](https://github.com/apple/container/issues/484)), OOM or last-exit status ([#1501](https://github.com/apple/container/issues/1501)); all three issues were still open on 2026-11-08. DockAir's emulations remain the only option for these. Apple has no build-cache API either; DockAir reports and prunes the builder VM's cache through the `buildctl` that Apple's builder image ships. Native DNS aliases (1.6.0) are globally unique and resolved across all networks, so they cannot model Docker's per-network aliases; see [SERVICE_DNS.md](SERVICE_DNS.md). Apple's own `container image prune` still has an open bug where it can remove active infrastructure image aliases ([#2030](https://github.com/apple/container/issues/2030)); DockAir's image prune protects the configured and stock init/builder repositories independently.
 
@@ -54,7 +60,7 @@ No public client API for post-create network connect/disconnect, pause/unpause, 
 
 `Parser.labels` splits each `key=value` with `split(separator: "=", maxSplits: 2)`, so a value containing `=` yields three parts and fails with `invalid label format`, and an empty value is dropped (related: [#2013](https://github.com/apple/container/issues/2013)). Docker image labels often contain `=` (Portainer's `com.docker.desktop.extension.api.version=>= 0.2.2`), and Moby merges image labels into each container's. DockAir passes no labels through the parser and sets `ContainerConfiguration.labels` directly.
 
-## Already available on the pinned 1.7.1 client
+## Already available on the pinned 1.8.0 client
 
 `ContainerClient` exposes `stats(id:)` (memory usage/limit, CPU microseconds, network and block I/O bytes, process count), `export(id:archive:)`, `copyIn`/`copyOut` and `diskUsage(id:)`. `docker system df` uses `diskUsage(id:)` for container sizes and `ClientImage.calculateDiskUsage` for the image store. `docker stats` and `docker export` now use `stats(id:)` and `export(id:archive:)`; `docker commit` combines `export(id:archive:)` with a DockAir-built OCI layout loaded through the native image loader, modeled on Apple 1.6.0's own `container commit`, on the pinned client.
 

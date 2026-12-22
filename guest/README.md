@@ -1,5 +1,7 @@
 # Optional guest sync image
 
+> This image is built on the stock **0.54.0** init and was verified on Apple Container **1.7.1**. It has not been rebuilt on 0.60.1 or verified on 1.8.0, which this checkout requires.
+
 The Apple Container 1.7.1 guest kernel boots `/sbin/vminitd`. This image adds a small PID 1 launcher at that path. The launcher starts the receiver, bind-mounts Apple's original binary back onto `/sbin/vminitd`, then execs it with its original arguments. Apple's agent still runs as PID 1, including its usual port 1024 service and its `/.cz-init` mounts. The receiver also exposes a read-only, host-CID memory sampler on port 4041 for the optional runtime's balloon controller.
 
 Build the linux/arm64 OCI archive from the cached stock vminit 0.54.0. The build checks every input blob against the pinned stock OCI index, cross-compiles the receiver with Go 1.27.4 and writes a content-tagged custom image. It requires Python 3.9+, the Go toolchain and the dependency in `go.sum`. No VM is required to build it.

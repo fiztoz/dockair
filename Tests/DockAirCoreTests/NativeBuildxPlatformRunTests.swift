@@ -89,7 +89,7 @@ func nativeRemoteBuildxCacheReuseAndCrossPlatformRun() async throws {
     let shim = "ghcr.io/apple/container-builder-shim/builder:0.13.3"
     let selectedInit =
         ProcessInfo.processInfo.environment["DOCKAIR_INIT_IMAGE"]
-        ?? "ghcr.io/apple/containerization/vminit:0.54.0"
+        ?? pinnedVminitImage
     for image in [shim, selectedInit] { _ = try await runtime.image(image) }
     let baseline = try await capturePhase2Profile(runtime)
     try #require(baseline.containers[worker] == nil && baseline.containers[freshWorker] == nil)

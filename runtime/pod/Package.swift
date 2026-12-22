@@ -5,7 +5,7 @@ let package = Package(
     name: "DockAirPodProbe",
     platforms: [.macOS("26")],
     dependencies: [
-        .package(url: "https://github.com/apple/containerization.git", exact: "0.54.0")
+        .package(url: "https://github.com/apple/containerization.git", exact: "0.60.1")
     ],
     targets: [
         .target(name: "PodStdio"),

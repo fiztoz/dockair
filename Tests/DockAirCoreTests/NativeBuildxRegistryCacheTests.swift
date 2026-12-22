@@ -39,7 +39,7 @@ func nativeBuildxImportsRegistryCacheOnFreshWorker() async throws {
     let apple = ProcessRunner(binary: try executablePath("container"))
     let runtime = try await NativeRuntime()
     let base = "ghcr.io/apple/container-builder-shim/builder:0.13.3"
-    let initImage = env["DOCKAIR_INIT_IMAGE"] ?? "ghcr.io/apple/containerization/vminit:0.54.0"
+    let initImage = env["DOCKAIR_INIT_IMAGE"] ?? pinnedVminitImage
     for ref in [base, initImage] { _ = try await runtime.image(ref) }
     let baseline = try await capturePhase2Profile(runtime)
     try #require(!baseline.networks.contains(network))
@@ -296,7 +296,7 @@ func nativeDockerDriverImportsAndExportsRegistryCache() async throws {
     let runtime = try await NativeRuntime()
     let image = "ghcr.io/apple/container-builder-shim/builder:0.13.3"
     let initImage =
-        ProcessInfo.processInfo.environment["DOCKAIR_INIT_IMAGE"] ?? "ghcr.io/apple/containerization/vminit:0.54.0"
+        ProcessInfo.processInfo.environment["DOCKAIR_INIT_IMAGE"] ?? pinnedVminitImage
     for ref in [image, initImage] { _ = try await runtime.image(ref) }
     let baseline = try await capturePhase2Profile(runtime)
     let original = try #require(baseline.containers["buildkit"])

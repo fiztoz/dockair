@@ -14,7 +14,7 @@ import { test } from "./test-harness.mjs";
 
 const projectRoot = fileURLToPath(new URL("../../", import.meta.url));
 const script = join(projectRoot, "scripts/verify-phase2.sh");
-const defaultInit = "ghcr.io/apple/containerization/vminit:0.54.0";
+const defaultInit = "ghcr.io/apple/containerization/vminit:0.60.1";
 
 const expectedFilters = [
   "nativePhase2ProfilePreflight",

@@ -2,7 +2,7 @@
 
 ## Install a release on macOS
 
-DockAir requires Apple Silicon, macOS 26 or later and Apple Container 1.7.x.
+DockAir requires Apple Silicon and macOS 26 or later. Match the runtime to your DockAir build: the published **0.21.0** release requires Apple Container **1.7.x**; for **1.8.x**, build from this checkout. Do not upgrade only one component.
 Install the Docker CLI for Docker commands and the Compose and Buildx plugins
 for their respective workflows. Prebuilt downloads run without Xcode.
 [DockAir releases](https://github.com/fiztoz/dockair/releases)
@@ -40,7 +40,7 @@ Evaluate `dockair env` in the shell that should use the gateway.
 
 Runtime requirements:
 
-- The signed **Apple Container 1.7.x** distribution, with its `container` command on `PATH`. DockAir 0.21.0 uses the 1.7.x API; other runtime versions are not interchangeable.
+- The signed [Apple Container 1.8.0 distribution](https://github.com/apple/container/releases/tag/1.8.0), with its `container` command on `PATH`. This checkout requires the 1.8.x CLI and service.
 - Docker CLI on `PATH` for Docker commands. Docker Desktop is not required.
 - The Docker Compose plugin for `dockair compose` and `docker compose`, and the Buildx plugin for
   projects that build images through either Compose or `docker buildx`.
@@ -58,7 +58,7 @@ Building from this checkout additionally needs Xcode with Swift 6.2+ and `make`.
 ./install.sh --non-interactive  # Install without optional setup changes
 ```
 
-The checks report **Ready / Missing / Incompatible / Stopped** for the toolchain, Apple Container and Docker CLI, after checking macOS/architecture. Source builds require actual Swift 6.2+ (not just an `xcrun` executable); the Swift compiler version is distinguished from `swift-driver`'s version. Prebuilt installs skip the toolchain check. Both the Apple CLI and the running API server must be compatible with 1.7.x. `--check` exits 0 when these prerequisites are ready and 1 otherwise; it does not check or create a running DockAir gateway. With `--binary PATH`, it also rejects a missing/empty payload.
+The checks report **Ready / Missing / Incompatible / Stopped** for the toolchain, Apple Container and Docker CLI, after checking macOS/architecture. Source builds require actual Swift 6.2+ (not just an `xcrun` executable); the Swift compiler version is distinguished from `swift-driver`'s version. Prebuilt installs skip the toolchain check. Both the Apple CLI and the running API server must be compatible with 1.8.x. `--check` exits 0 when these prerequisites are ready and 1 otherwise; it does not check or create a running DockAir gateway. With `--binary PATH`, it also rejects a missing/empty payload.
 
 Setup reports Compose and Buildx separately by running their Docker CLI version commands. These
 optional checks leave the basic gateway readiness result intact. To use either plugin with Homebrew,
@@ -82,6 +82,21 @@ Before optional changes, setup displays the report, then asks separately to:
 Each action needs its own **Yes**. Native dialogs default to **No**; Cancel, closing, timeout (120 s), or a dialog error is a refusal, not approval and not a reason to re-prompt through another UI. Terminal prompts accept only `y` or `yes`; Enter means No. Native dialogs are preferred when a GUI session is available. Otherwise a controlling terminal is used; without either, setup performs no optional actions. Default mode avoids dialogs in CI and headless runs, and uses terminal prompts rather than desktop dialogs over SSH. `--interactive` explicitly allows native dialogs without a terminal. `--non-interactive` disables all optional setup actions regardless of environment.
 
 Declining runtime/Docker prerequisites still permits installing the binary for later use, with an explicit incomplete-setup message. An unusable source-build toolchain blocks compilation before the install prefix is written; a trusted prebuilt binary is the alternative. Uninstall never invokes guided setup. Keep `scripts/install-setup.sh` beside the root installer at that relative path.
+
+## Upgrading from Apple Container 1.7.x
+
+Build the new binary first with `make build`. Keep the old DockAir binary and signed 1.7.1 installer available for rollback. Schedule downtime: stopping Apple's service stops running workloads. After checking for active containers, clusters and builds, stop DockAir and then Apple Container. Install the signed 1.8.0 package using macOS Installer and authenticate there. Do not reset the runtime or replace the kernel.
+
+```sh
+# After installation
+container system start --disable-kernel-install --timeout 30
+container system status     # both client.version and server.version must be 1.8.x
+./install.sh --binary bin/dockair --non-interactive
+dockair start
+dockair doctor
+```
+
+To roll back, stop the gateway and service again before reinstalling the matching 1.7.1 package and previous DockAir binary. A package downgrade does not revert data changes.
 
 ## Install from this checkout
 

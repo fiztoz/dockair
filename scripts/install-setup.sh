@@ -39,7 +39,7 @@
 #   setup_docker_ready / setup_docker_status / setup_docker_detail
 #   setup_compose_status / setup_buildx_status   optional client plugins
 #   setup_container_bin        absolute path of the compatible container CLI
-#   setup_container_version    its version (e.g. 1.7.1)
+#   setup_container_version    its version (e.g. 1.8.0)
 #
 # Statuses are exactly Ready, Missing, Incompatible and Stopped. Reports only
 # carry statuses, versions, paths and commands; environment values (which may
@@ -118,7 +118,7 @@ _setup_swift_version() {
   return 0
 }
 
-# True when $1 is exactly 1.7.N: three numeric components, minor 7.
+# True when $1 is exactly 1.8.N: three numeric components, minor 8.
 _setup_container_version_ok() {
   local v=$1 major mid minor patch
   case $v in
@@ -127,7 +127,7 @@ _setup_container_version_ok() {
       mid=${v#*.}
       minor=${mid%%.*}
       patch=${v#*.*.}
-      if [ "$major" = "1" ] && [ "$minor" = "7" ]; then
+      if [ "$major" = "1" ] && [ "$minor" = "8" ]; then
         case $patch in ''|*[!0-9]*) ;; *) return 0 ;; esac
       fi
       ;;
@@ -198,7 +198,7 @@ _setup_detect_runtime() {
   setup_container_version=""
   if ! _setup_have container; then
     setup_runtime_status="Missing"
-    setup_runtime_detail="container CLI not found; install Apple Container 1.7.x from https://github.com/apple/container/releases/tag/1.7.1"
+    setup_runtime_detail="container CLI not found; install Apple Container 1.8.x from https://github.com/apple/container/releases/tag/1.8.0"
     return 0
   fi
   setup_container_bin=$(command -v container) || setup_container_bin=""
@@ -206,14 +206,14 @@ _setup_detect_runtime() {
   v=$(_setup_first_version "$ver_out") || v=""
   if [ -z "$v" ]; then
     setup_runtime_status="Incompatible"
-    setup_runtime_detail="container --version reported no usable version; DockAir requires Apple Container 1.7.x (https://github.com/apple/container/releases/tag/1.7.1)"
+    setup_runtime_detail="container --version reported no usable version; DockAir requires Apple Container 1.8.x (https://github.com/apple/container/releases/tag/1.8.0)"
     return 0
   fi
   setup_container_version=$v
-  # Only 1.7.N is supported: exactly two dots, minor 7, all-digit patch.
+  # Only 1.8.N is supported: exactly two dots, minor 8, all-digit patch.
   if ! _setup_container_version_ok "$v"; then
     setup_runtime_status="Incompatible"
-    setup_runtime_detail="container $v found; DockAir requires Apple Container 1.7.x (https://github.com/apple/container/releases/tag/1.7.1)"
+    setup_runtime_detail="container $v found; DockAir requires Apple Container 1.8.x (https://github.com/apple/container/releases/tag/1.8.0)"
     return 0
   fi
   # Readiness is only probed after the CLI version is known compatible. The
@@ -232,13 +232,13 @@ _setup_detect_runtime() {
   done
   if [ -n "$server_v" ] && ! _setup_container_version_ok "$server_v"; then
     setup_runtime_status="Incompatible"
-    setup_runtime_detail="container $v CLI found but its service reports server version $server_v; DockAir requires Apple Container 1.7.x (https://github.com/apple/container/releases/tag/1.7.1)"
+    setup_runtime_detail="container $v CLI found but its service reports server version $server_v; DockAir requires Apple Container 1.8.x (https://github.com/apple/container/releases/tag/1.8.0)"
     return 0
   fi
   if [ "$rc" = "0" ] && [ "$state" = "running" ]; then
     if [ -z "$server_v" ]; then
       setup_runtime_status="Incompatible"
-      setup_runtime_detail="container $v CLI found but its service did not report a server version; DockAir requires Apple Container 1.7.x (https://github.com/apple/container/releases/tag/1.7.1)"
+      setup_runtime_detail="container $v CLI found but its service did not report a server version; DockAir requires Apple Container 1.8.x (https://github.com/apple/container/releases/tag/1.8.0)"
       return 0
     fi
     setup_runtime_ready=1
@@ -383,12 +383,12 @@ setup_prepare() {
   # Every fix is offered on its own; a declined fix simply does not happen.
   case $setup_runtime_status in
     Missing|Incompatible)
-      if setup_confirm "Apple Container 1.7.x required" \
-        "DockAir needs the signed Apple Container 1.7.x CLI. Open https://github.com/apple/container/releases/tag/1.7.1 in your browser? Nothing is downloaded or installed automatically; rerun setup after installing."; then
-        if _setup_have open && open "https://github.com/apple/container/releases/tag/1.7.1"; then
-          printf 'setup: opened https://github.com/apple/container/releases/tag/1.7.1 in your browser; install Apple Container 1.7.x there, then rerun this setup.\n'
+      if setup_confirm "Apple Container 1.8.x required" \
+        "DockAir needs the signed Apple Container 1.8.x CLI. Open https://github.com/apple/container/releases/tag/1.8.0 in your browser? Nothing is downloaded or installed automatically; rerun setup after installing."; then
+        if _setup_have open && open "https://github.com/apple/container/releases/tag/1.8.0"; then
+          printf 'setup: opened https://github.com/apple/container/releases/tag/1.8.0 in your browser; install Apple Container 1.8.x there, then rerun this setup.\n'
         else
-          printf 'setup: could not open a browser; visit https://github.com/apple/container/releases/tag/1.7.1 manually, install Apple Container 1.7.x there, then rerun this setup.\n'
+          printf 'setup: could not open a browser; visit https://github.com/apple/container/releases/tag/1.8.0 manually, install Apple Container 1.8.x there, then rerun this setup.\n'
         fi
       fi
       ;;

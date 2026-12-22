@@ -227,7 +227,7 @@ func splitImageLayout(_ contents: String, workspace: ArchiveWorkspace) throws ->
 }
 
 /// The reference Apple's loader gives a descriptor
-/// (`LocalOCILayoutClient.getImageReferencefromDescriptor`, containerization 0.54.0).
+/// (`LocalOCILayoutClient.getImageReferencefromDescriptor`, containerization 0.60.1).
 func nativeLayoutName(_ descriptor: JSON) -> String {
     let annotations = descriptor["annotations"]
     for key in [

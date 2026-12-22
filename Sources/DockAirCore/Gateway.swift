@@ -157,7 +157,7 @@ public actor Gateway {
                     ],
                     [
                         "Name": "DockAir", "Version": .string(dockAirVersion),
-                        "Details": ["Runtime": "Apple Container Swift/XPC 1.7.1", "Language": "Swift"],
+                        "Details": ["Runtime": "Apple Container Swift/XPC 1.8.0", "Language": "Swift"],
                     ],
                 ],
                 "ApiVersion": .string(dockerAPIVersion), "MinAPIVersion": "1.41", "Os": "linux", "Arch": "arm64",

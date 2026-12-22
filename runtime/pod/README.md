@@ -118,7 +118,7 @@ The supervisor waits for the previous provider to exit before starting the new p
 
 Point Docker at a DockAir gateway that uses the pod's data directory. Docker and Compose can list the two members, inspect them, read recent logs and execute commands with streamed stdin, stdout, stderr and a terminal. A new pod generation gives both members new Docker IDs. A live provider update changes only the provider ID. On upgrade, repeating `pod up` with the same configuration adds discovery metadata to a live pod. A supervisor from before streaming support needs a full pod down and up to serve interactive exec. [Docker API behavior](../../docs/COMPATIBILITY.md#docker-discovery-and-logs-for-compose-pods)
 
-The supervisor builds against a private copy of the pinned Containerization SDK 0.54.0. Its extension to `LinuxPod` remounts an exited member's original writable disk before starting its replacement process. A database crash can therefore restart that member while keeping the running editor and its filesystem intact. The stock Apple installation uses its own SDK.
+The supervisor builds against a private copy of the pinned Containerization SDK 0.60.1. Its extension to `LinuxPod` remounts an exited member's original writable disk before starting its replacement process. A database crash can therefore restart that member while keeping the running editor and its filesystem intact. The stock Apple installation uses its own SDK.
 
 After preparing the example images and building DockAir, run the full example acceptance check from the repository root.
 
@@ -132,9 +132,9 @@ This standalone development probe boots one Apple LinuxPod with two services. Ea
 
 ## Prerequisites
 
-Use an Apple Silicon Mac running macOS 26 or later with Swift 6.2 or later, Python 3, and stock Apple Container 1.7.1. The selected developer tools must include the macOS 26 or later SDK and permit SwiftPM to sandbox its package manifests. The macOS Command Line Tools worked on the verification host. To select a full Xcode installation for one command, prefix it with `DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer`.
+Use an Apple Silicon Mac running macOS 26 or later with Swift 6.2 or later, Python 3, and stock Apple Container 1.8.0. The selected developer tools must include the macOS 26 or later SDK and permit SwiftPM to sandbox its package manifests. The macOS Command Line Tools worked on the verification host. To select a full Xcode installation for one command, prefix it with `DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer`.
 
-The isolated Swift package pins Apple's Containerization SDK 0.54.0. SwiftPM may download dependencies on the first build. The probe signs a private copy of its executable with the macOS virtualization entitlement.
+The isolated Swift package pins Apple's Containerization SDK 0.60.1. SwiftPM may download dependencies on the first build. The probe signs a private copy of its executable with the macOS virtualization entitlement.
 
 For `dockair compose pod up`, the stock store needs a default ARM64 kernel, the matching vminit image, and the local Linux/ARM64 service images. When an image's snapshot is missing, the CLI checks the local image content and asks the running Apple service to unpack the selected manifest. Subsequent starts reuse the snapshot. A custom store or standalone host invocation still needs prepared snapshots. [First-start verification](../../docs/VERIFICATION.md#first-pod-start-from-a-local-image)
 

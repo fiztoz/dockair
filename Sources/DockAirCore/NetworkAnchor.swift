@@ -70,7 +70,7 @@ private func defaultAnchorDirectory(_ anchor: JSON) -> String? {
 }
 
 extension Gateway {
-    /// Apple Container 1.7.1 removes a network's host bridge with its last guest, and a
+    /// Apple Container 1.8.0 removes a network's host bridge with its last guest, and a
     /// network returning from empty can take over a bridge another network now uses
     /// (docs/NETWORK_BRIDGE_COLLISION.md). Managed networks keep their service DNS helper
     /// attached; this idle helper does the same for the built-in network.
@@ -277,7 +277,7 @@ func defaultAnchorRecord(directory: String) -> ContainerRecord {
         config: [
             "Image": .string(serviceDNSImage), "Entrypoint": ["/coredns"], "Cmd": ["-conf", "/config/Corefile"],
             "User": "0", "Labels": ["io.dockair.anchor": "default"],
-            // 200 MiB is the smallest guest Apple Container 1.7 accepts.
+            // 200 MiB is the smallest guest Apple Container 1.8 accepts.
             "HostConfig": ["Memory": 209_715_200, "NanoCpus": 1_000_000_000, "ReadonlyRootfs": true],
         ], platform: "linux/arm64",
         mounts: [

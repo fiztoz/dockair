@@ -1,5 +1,12 @@
 # Swift verification record
 
+## Apple Container 1.8.0 migration
+
+December 22, 2026, Apple Silicon macOS 27.3 (26C62). Verified Apple's signed, notarized 1.8.0 package against its published SHA-256. The CLI, package receipt and running API server reported 1.8.0 (commit `762220b` for the binaries). Started the service with kernel installation disabled; no system reset. The source build still reports DockAir 0.21.0, but unlike the published 0.21.0 binary it reports `Apple Container Swift/XPC 1.8.0` in the Docker version response. Docker negotiated Engine 26.1.0 / API 1.45.
+
+- `make build` and `make check` passed (1,091 Swift, 183 Node, 33 Bun). The separate pod supervisor built and passed its signing checks against Containerization 0.60.1. This was not a LinuxPod runtime test.
+- Eight filtered native tests passed: `nativeDockerCLI`, `nativeInteractiveDockerCLI`, `nativeStopSignalAndTimeout`, `nativeStoppedContainerArchives`, `nativeDockerImportRoundTrip`, `nativeDockerLoadClassicImagesSharingAStoredLayer`, `nativeDockAirComposeDNSLifecycle` and `nativeDockAirComposeNamedVolumeLifecycle`. The two Compose cases ran with `DOCKAIR_TEST_COMPOSE_ENGINE=1`. The full native matrix, private registry checks and guest research images were not rerun.
+
 ## December 21, 2026 — macOS 27.3 bridge reuse
 
 On Apple Silicon, macOS 27.3 (26C62), stock Apple Container 1.7.1 and vminit 0.54.0, the [two-network CLI probe](NETWORK_BRIDGE_COLLISION.md#upstream-state) passed both teardown orders twice. With the installed gateway's default anchor retired, `nativeConcurrentNetworkStartupIsolation` passed serial once and overlap twice. After adding an explicit start/stop of the app to prime `default`, overlap passed twice more (16.392 s and 10.357 s). DNS answered before and after resolver restart, published HTTP survived peer teardown, and both final native inventories matched their baselines.

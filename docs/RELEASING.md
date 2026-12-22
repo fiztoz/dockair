@@ -68,7 +68,7 @@ files. The job logs identify the commit used to build those files.
 5. Review the release notes and test the candidate on a separate Apple
    Silicon Mac. For a public installer, verify the Developer ID signature and
    stapled ticket, then install, upgrade from the previous version when
-   applicable, and run `dockair doctor` with Apple Container 1.7.x installed.
+   applicable, and run `dockair doctor` with Apple Container 1.8.x installed.
    Publish the reviewed draft from GitHub Releases.
 
 Changes to repository visibility are a separate owner action. Before making

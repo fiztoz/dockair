@@ -1,3 +1,4 @@
+import ContainerPersistence
 import Darwin
 import Foundation
 import Testing
@@ -23,12 +24,19 @@ func ensureNativeImage(_ runtime: NativeRuntime, _ reference: String, platform: 
     #expect(try JSON.decode(value.data()) == value)
 }
 
+@Test func runtimeImagePinsMatchSDKDefaults() {
+    let defaults = ContainerSystemConfig()
+    #expect(defaults.vminit.image == pinnedVminitImage)
+    #expect(defaults.build.image == pinnedBuilderImage)
+}
+
 @Test func verifiesActualRuntimeVersionFormat() {
-    #expect(compatibleRuntimeVersion("1.7.1"))
-    #expect(compatibleRuntimeVersion("container-apiserver version 1.7.1 (build: release, commit: a15b460)"))
-    #expect(!compatibleRuntimeVersion("1.70.1"))
-    #expect(!compatibleRuntimeVersion("1.6.1"))
-    #expect(!compatibleRuntimeVersion("1.8.0"))
+    #expect(compatibleRuntimeVersion("1.8.0"))
+    #expect(compatibleRuntimeVersion("1.8.12"))
+    #expect(compatibleRuntimeVersion("container-apiserver version 1.8.0 (build: release, commit: 762220b)"))
+    for unsupported in ["1.7.1", "1.9.0", "1.80.1", "1.8", "1.8.0-rc.1", "1.8.0.1"] {
+        #expect(!compatibleRuntimeVersion(unsupported))
+    }
 }
 
 @Test func rejectsUnimplementedResourceAndSecuritySemantics() throws {

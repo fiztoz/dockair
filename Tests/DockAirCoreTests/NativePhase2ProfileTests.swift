@@ -159,7 +159,7 @@ func nativePhase2ProfilePreflight() async throws {
     guard !FileManager.default.fileExists(atPath: baselinePath) else {
         throw APIError(500, "phase 2 baseline already exists; the profile root is not fresh")
     }
-    // NativeRuntime enforces the Apple Container 1.7 compatibility gate.
+    // NativeRuntime enforces the Apple Container 1.8 compatibility gate.
     let runtime = try await NativeRuntime()
     // Cached references only: a miss must fail here rather than download.
     var requiredImages = [

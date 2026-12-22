@@ -153,7 +153,7 @@ make test-phase2
 
 With Apple Container already running and the required images cached, no extra
 variables are needed. The default init image is
-`ghcr.io/apple/containerization/vminit:0.54.0`; `DOCKAIR_INIT_IMAGE` can select
+`ghcr.io/apple/containerization/vminit:0.60.1`; `DOCKAIR_INIT_IMAGE` can select
 another image explicitly. The runner checks required tools, versions and cached
 images before starting VMs. It does not install or pull anything, prune builds,
 change a shared builder, edit global Docker configuration, or change services.

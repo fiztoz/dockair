@@ -9,6 +9,10 @@ the framework from the entry point in the mirrored directory.
 
 ## Prepare
 
+This example was verified on Apple Container 1.7.1 with a guest image built from
+init 0.54.0. That image has not been verified on 1.8.0, which this checkout
+requires; use the published DockAir 0.21.0 to reproduce the recorded results.
+
 Use an Apple Silicon Mac with Apple Container 1.7.1 running, the Docker
 CLI and Compose plugin, Node.js 26 and npm. From the repository root, build DockAir, load the
 opt-in mirror image and install the pinned dependencies for the Linux guest.

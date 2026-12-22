@@ -20,7 +20,7 @@ body:
   - type: dropdown
     id: apple
     attributes:
-      label: Does Apple Container 1.7.1 expose this?
+      label: Does Apple Container 1.8.0 expose this?
       options:
         - "Yes"
         - "No"

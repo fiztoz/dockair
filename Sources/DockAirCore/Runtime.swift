@@ -218,7 +218,7 @@ public struct NativeRuntime: ContainerRuntime {
         let health = try await ClientHealthCheck.ping(timeout: .seconds(10))
         self.appRoot = health.appRoot
         guard compatibleRuntimeVersion(health.apiServerVersion) else {
-            throw APIError(502, "DockAir requires Apple Container 1.7.x; found \(health.apiServerVersion)")
+            throw APIError(502, "DockAir requires Apple Container 1.8.x; found \(health.apiServerVersion)")
         }
         let loaded = try await ConfigurationLoader.load(configurationFiles: [
             ConfigurationLoader.configurationFile(in: FilePath(health.appRoot.path), of: .appRoot),
@@ -234,7 +234,7 @@ public struct NativeRuntime: ContainerRuntime {
             reference.normalize()
             return reference.description
         }
-        // The 1.7.1 package compiles its pinned vminit and builder tags into these
+        // The 1.8.0 package compiles its pinned vminit and builder tags into these
         // defaults; keep replacing the unversioned tags an older build could load.
         let vminit = VminitConfig(
             image: self.initImage
@@ -744,7 +744,7 @@ struct NativeProcess: RuntimeProcess {
     }
 }
 
-/// Apple Container's XPC serializer (1.3.1–1.7.1) consumes descriptors with POSIX close,
+/// Apple Container's XPC serializer (1.3.1–1.8.0) consumes descriptors with POSIX close,
 /// leaving FileHandle unaware. Transfer independent descriptors whose wrappers
 /// do not close on deallocation; the original owners retain valid handles.
 /// These copies must be passed directly to bootstrap/createProcess, which consume
@@ -796,7 +796,7 @@ func retryingImageReferenceRace<T>(attempts: Int = 8, _ operation: () async thro
     }
 }
 
-/// Apple 1.7 rejects these limits while building a VM configuration. Check
+/// Apple 1.8 rejects these limits while building a VM configuration. Check
 /// them up front so creation fails before ports, volumes or DNS state exist.
 func validateNativeResources(memory: Int64, nanoCPUs: Int64) throws {
     do {
@@ -837,10 +837,10 @@ func linuxVMArch(_ platform: String) -> (arch: String, rosetta: Bool) {
 }
 func compatibleRuntimeVersion(_ version: String) -> Bool {
     version.range(
-        of: #"^(container-apiserver version )?1\.7\.[0-9]+( \(build: [^)]+\))?$"#, options: .regularExpression) != nil
+        of: #"^(container-apiserver version )?1\.8\.[0-9]+( \(build: [^)]+\))?$"#, options: .regularExpression) != nil
 }
-/// The Apple Container 1.7.1 release defaults, matching the pinned packages.
-let pinnedVminitImage = "ghcr.io/apple/containerization/vminit:0.54.0"
+/// The Apple Container 1.8.0 release defaults, matching the pinned packages.
+let pinnedVminitImage = "ghcr.io/apple/containerization/vminit:0.60.1"
 let pinnedBuilderImage = "ghcr.io/apple/container-builder-shim/builder:0.13.3"
 
 extension JSON { var optionalString: String? { string.isEmpty ? nil : string } }

@@ -212,7 +212,7 @@ extension NativeRuntime {
         try verifyStoppedArchiveOwner(record, native: before)
         let health = try await ClientHealthCheck.ping(timeout: .seconds(10))
         let bundleURL = health.appRoot.appendingPathComponent("containers").appendingPathComponent(record.runtimeName)
-        // The public Bundle accessor describes the pinned 1.7.x on-disk layout.
+        // The public Bundle accessor describes the pinned 1.8.x on-disk layout.
         // Refuse replaced directories or customized rootfs paths before host IO.
         guard bundleURL.resolvingSymlinksInPath().path == bundleURL.standardizedFileURL.path else {
             throw conflict("native container bundle contains a symlink")

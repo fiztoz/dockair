@@ -1,6 +1,6 @@
 # Working on DockAir
 
-DockAir is a Docker Engine API gateway (API 1.41–1.45, reporting Engine 26.1.0) for Apple Container 1.7.x on Apple Silicon, written in Swift. These notes are for coding agents and contributors changing this repository. To *use* DockAir as a Docker engine, read the README and `docs/INSTALLATION.md`.
+DockAir is a Docker Engine API gateway (API 1.41–1.45, reporting Engine 26.1.0) for Apple Container 1.8.x on Apple Silicon, written in Swift. These notes are for coding agents and contributors changing this repository. To *use* DockAir as a Docker engine, read the README and `docs/INSTALLATION.md`.
 
 ## Layout
 
@@ -49,7 +49,7 @@ The user's everyday DockAir is installed at `~/.local/bin/dockair`, and its gate
 - **Unsupported options fail loudly:** return HTTP 501 naming the feature, never silently ignore a request. Values that merely restate the guest's defaults may be accepted.
 - New verification scripts use TypeScript on Bun. Existing JavaScript stays on Node.js 26.
 - CI builds on hosted runners with Xcode 27.2. Expressions that type-check instantly on a local toolchain have hung CI compilers before, so keep heavy literal and closure expressions explicitly typed. Check `gh run list` after pushing.
-- Apple Container 1.7.x only. The adapter rejects other runtime versions; don't widen that guard without native verification. Ask the user before host-level changes: upgrading Apple Container, changing kernels, `container system stop` or reset.
+- Apple Container 1.8.x only. The adapter rejects other runtime versions; don't widen that guard without native verification. Ask the user before host-level changes: upgrading Apple Container, changing kernels, `container system stop` or reset.
 - Never name the corporate VPN product in commits, docs, tests or logs. Describe it generically ("a corporate VPN").
 - Commit the research notes (`docs/0*.md`, `docs/README.md`) only when the user asks.
 - Releases follow `docs/RELEASING.md`: bump `Sources/DockAirCore/Version.swift`, check the unsigned preview, then tag `vX.Y.Z`.
