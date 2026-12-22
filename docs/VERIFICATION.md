@@ -1,5 +1,13 @@
 # Swift verification record
 
+## Exact image names
+
+December 22, 2026, Apple Silicon, macOS 27.3 (26C62), Apple Container 1.8.0, Docker CLI through a private gateway.
+
+`nativeReusedImageNamesStayExact` drives the Docker CLI: import, save, remove, load, tag to a second name, remove the first name and reuse it for Alpine. `inspect`, `save` and `create` then used the imported image on the old code (seven failed checks). They now use Alpine, except that `create` refuses, because Apple's helper still picks the other image. Before the fix, `docker push` of the reused name contacted the other tag's registry; the fix for push is covered only by the shared lookup's offline test, not by a native push.
+
+`nativeDockerCLI`, `nativeDockerImportRoundTrip`, `nativeDockerImageSave`, `nativeImagePrunePrimitivesUntagOneExactReference`, `nativeDockerContainerDiff`, `nativeDockerBuildxDigestOnlyBaseAndTarExport` and `nativeCreateDuringImageRetag` (alone) passed on the final code. Three catalog or toolchain checks failed identically with the old lookup: `nativeBuildxPublishesWithWorkerScopedRegistryTLS` (a Go module is not cached), `nativeImageIdentityMatchesExistingCatalog` (needs an image with several tags) and `nativeImageListCreationTimeFilters` (expects images that `docker images` did not list on this host).
+
 ## Phase 5.3 Services on loopback
 
 December 22, 2026, Apple Silicon, macOS 27.3 (26C62), Apple Container 1.8.0, `kindest/node:v1.35.5`, kubectl v1.38.0, no VPN connected. `make check` passed (1,115 Swift, 183 Node.js, 41 Bun).

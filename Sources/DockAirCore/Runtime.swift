@@ -327,6 +327,14 @@ public struct NativeRuntime: ContainerRuntime {
                 imageFetch: .init(maxConcurrentDownloads: 3), containerSystemConfig: config, progressUpdate: { _ in },
                 log: logger
             )
+            // Apple's helper resolves the name itself. Retry a concurrent retag; never run another image.
+            let selected = try await storedImage(q["Image"].string)
+            if selected.digest != base.image.digest {
+                throw ContainerizationError(
+                    .invalidState,
+                    message: "descriptor mismatch: Apple Container resolves \(selected.reference) to a different"
+                        + " image, \(base.image.reference). Give the image a new name with docker tag and use that")
+            }
             var native = base
             // Apple's flag parser merges image ENV and expands bare flags from the daemon's host.
             // Apply the Engine config after image resolution so a bare name removes that image default.
@@ -337,7 +345,7 @@ public struct NativeRuntime: ContainerRuntime {
             var ownershipBinds: [ResolvedMount] = []
             var selectedInitSnapshot: String?
             if let initImage, record.mounts.contains(where: { $0.type == "bind" && $0.filesystem == nil }) {
-                let guest = try await ClientImage.get(reference: initImage, containerSystemConfig: config)
+                let guest = try await storedImage(initImage)
                 let guestConfig = try await guest.config(for: .current)
                 selectedInitSnapshot = try await guest.getSnapshot(platform: .current).source
                 if guestConfig.config?.labels?["io.dockair.guest.bind-ownership"] == "1" {
@@ -400,8 +408,9 @@ public struct NativeRuntime: ContainerRuntime {
     func verifyDiffHelperPrerequisites() async throws {
         let initReference = initImage ?? config.vminit.image
         do {
-            let image = try await ClientImage.get(reference: initReference, containerSystemConfig: config)
-            _ = try await image.getSnapshot(platform: .current)
+            _ = try await storedImage(initReference).getSnapshot(platform: .current)
+        } catch let error as APIError where error.status == 404 {
+            throw unsupported("filesystem diff without a cached guest init image and snapshot")
         } catch let error as ContainerizationError where error.isCode(.notFound) {
             throw unsupported("filesystem diff without a cached guest init image and snapshot")
         }
@@ -540,13 +549,11 @@ public struct NativeRuntime: ContainerRuntime {
     public func image(_ reference: String) async throws -> JSON {
         try await retryingImageReferenceRace { try await resolvedImage(reference) }
     }
+    private func storedImage(_ reference: String) async throws -> ClientImage {
+        try DockAirCore.storedImage(reference, in: await ClientImage.list(), config: config)
+    }
     private func resolvedImage(_ reference: String) async throws -> JSON {
-        let image: ClientImage
-        do {
-            image = try await ClientImage.get(reference: reference, containerSystemConfig: config)
-        } catch let error as ContainerizationError where error.isCode(.notFound) {
-            throw missingImage(reference)
-        }
+        let image = try await storedImage(reference)
         let resource = try await image.toImageResource(containerSystemConfig: config)
         var result = try JSON.encode(resource)
         var variants = result["variants"].array
@@ -620,12 +627,12 @@ public struct NativeRuntime: ContainerRuntime {
         _ = try await tagWithIdentity(reference, target: target)
     }
     public func tagWithIdentity(_ reference: String, target: String) async throws -> String? {
-        let image = try await ClientImage.get(reference: reference, containerSystemConfig: config)
+        let image = try await storedImage(reference)
         let tagged = try await image.tag(new: ClientImage.normalizeReference(target, containerSystemConfig: config))
         return tagged.description.descriptor.digest
     }
     public func push(_ reference: String) async throws {
-        let image = try await ClientImage.get(reference: reference, containerSystemConfig: config)
+        let image = try await storedImage(reference)
         try await image.push(scheme: .https, containerSystemConfig: config, progressUpdate: nil)
     }
     public func push(_ reference: String, auth: BasicAuthentication) async throws -> [String] {
@@ -635,7 +642,7 @@ public struct NativeRuntime: ContainerRuntime {
         return try await push(reference, client: client)
     }
     public func push(_ reference: String, client: any ContentClient) async throws -> [String] {
-        let image = try await ClientImage.get(reference: reference, containerSystemConfig: config)
+        let image = try await storedImage(reference)
         let ref = try Reference.parse(reference)
         // Apple's push RPC reads Keychain. Use its OCI exporter on the same immutable native
         // blobs so a Docker request can supply its own credentials without exporting a tar.
@@ -692,9 +699,10 @@ public struct NativeRuntime: ContainerRuntime {
     }
     public func saveImages(_ references: [String], to archive: String) async throws {
         try Task.checkCancellation()
+        let images = try await ClientImage.list()
         // Docker API 1.45 selects no platform; Apple writes an OCI-layout tar.
-        try await ClientImage.save(
-            references: references, out: archive, platform: nil, containerSystemConfig: config)
+        try await saveStoredImages(
+            references.map { try DockAirCore.storedImage($0, in: images, config: config) }, to: archive, platform: nil)
     }
     public func imageBlobSize(_ digest: String) async throws -> Int64 {
         guard let content = try await RemoteContentStoreClient().get(digest: digest) else {

@@ -117,6 +117,10 @@ DockAir targets macOS and Apple's container stack. Swift lets it use public nati
 | Sandbox.swift | Native disposable workload, cancellation and independent cleanup |
 | Tests/DockAirCoreTests | Swift contract tests and opt-in real Docker/microVM integration |
 
+## Image names
+
+`storedImage` (NativeImages.swift) resolves every image name in the native adapter by its store reference, comparing normalized forms last because an archive can store a name without its registry. `ClientImage.get` and `ClientImage.save` first match the `com.apple.containerization.image.name` annotation (upstream ClientImage.swift:226–248). `docker load` of an archive written by Apple's service leaves that annotation on the image, and tagging copies it, so after the original name is reused it still leads to the old image. Exports therefore send the already resolved descriptions to the image service. `Utility.containerConfigFromFlags` resolves the name for a new container itself; the adapter compares digests afterwards, retries a concurrent retag, and otherwise refuses the create.
+
 ## Kubernetes clusters
 
 `dockair k8s` does not go through the Docker gateway. `Kubernetes` (Sources/DockAirCore/Kubernetes.swift) keeps `DATA_DIR/k8s/clusters.json`, serialized by a directory lock and replaced through an fsynced temporary file. Each record holds a generated native name (`dockair-k8s-<uuid>`), the runtime's application root, and the cluster and node creation times captured after `container cluster create`. Provisioning goes through Apple's CLI with a private `KUBECONFIG`; listing goes through Apple's XPC clients, because `container list` hides cluster nodes and its ISO dates lose sub-second identity. Deletion requires the live cluster and node to match the recorded times, rejects unexpected workers, and confirms both objects are gone before removing the record and kubeconfig.
