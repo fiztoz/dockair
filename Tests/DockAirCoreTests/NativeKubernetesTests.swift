@@ -1,0 +1,172 @@
+import Darwin
+import Foundation
+import Testing
+
+@testable import DockAirCore
+
+private let enabled =
+    ProcessInfo.processInfo.environment["DOCKAIR_TEST_RUNTIME"] != nil
+    && ProcessInfo.processInfo.environment["DOCKAIR_TEST_K8S"] == "1"
+
+private func dockairBinary() -> String {
+    let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+        .deletingLastPathComponent()
+    return ProcessInfo.processInfo.environment["DOCKAIR_TEST_BINARY"]
+        ?? root.appendingPathComponent(".build/debug/dockair").path
+}
+
+/// A long-running CLI command that takes signals, unlike `ProcessRunner`, which only kills.
+private struct Command {
+    let process = Process()
+    private let output = Pipe()
+
+    init(_ binary: String, _ arguments: [String], _ environment: [String: String]) throws {
+        process.executableURL = URL(fileURLWithPath: binary)
+        process.arguments = arguments
+        process.environment = environment
+        process.standardInput = FileHandle.nullDevice
+        process.standardOutput = output
+        process.standardError = FileHandle.standardError
+        try process.run()
+    }
+
+    /// The port from "Forwarding 127.0.0.1:PORT -> ...".
+    func port() async throws -> Int {
+        let line = String(decoding: output.fileHandleForReading.availableData, as: UTF8.self)
+        let match = try #require(line.firstMatch(of: #/127\.0\.0\.1:([0-9]+) -> /#), "no forward: \(line)")
+        return try #require(Int(match.1))
+    }
+
+    func exit(_ limit: Duration) async throws -> Int32 {
+        try await eventually(timeout: limit) { !process.isRunning }
+        return process.terminationStatus
+    }
+}
+
+/// One real VM, managed by separate CLI processes with a private ownership store.
+@Test(.enabled(if: enabled))
+func nativeKubernetesLifecycle() async throws {
+    let env = ProcessInfo.processInfo.environment
+    let binary = dockairBinary()
+    let kubectl = try executablePath(env["DOCKAIR_TEST_KUBECTL"] ?? "kubectl")
+    let directory = try temporaryDirectory()
+    let untouched = URL(fileURLWithPath: directory + "/existing")
+    let marker = Data("apiVersion: v1\nkind: Config\ncurrent-context: unrelated\n".utf8)
+    try marker.write(to: untouched)
+    var environment = env.filter { ["PATH", "HOME", "USER", "TMPDIR"].contains($0.key) }
+    environment["DOCKAIR_HOME"] = directory
+    environment["DOCKAIR_CONTAINER"] = env["DOCKAIR_TEST_RUNTIME"]
+    environment["KUBECONFIG"] = untouched.path
+    let cli = ProcessRunner(binary: binary, environment: environment)
+    let client = ProcessRunner(binary: kubectl, environment: environment)
+    let name = "test-" + String(newID().prefix(10))
+
+    func run(_ args: [String]) async throws -> String {
+        let output = try await cli.checked(["k8s"] + args, timeout: .seconds(800))
+        return String(decoding: output, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    do {
+        _ = try await run(["create", "--name", name, "--cpus", "2", "--memory", "3g"])
+        let status = try await run(["status", name])
+        #expect(status.contains("State: running"))
+        #expect(status.contains("Kubeconfig: available"))
+        #expect(try await run(["list"]).contains(name + "\trunning\t"))
+        let path = try await run(["kubeconfig", name])
+        let options = ["--kubeconfig=" + path, "--cache-dir=" + directory + "/cache", "--request-timeout=15s"]
+        let ready = try await client.run(options + ["get", "--raw=/readyz"])
+        #expect(ready.code == 0 && ready.stdout == Data("ok".utf8))
+        let foreign = try await cli.run(["k8s", "delete", name, "--data-dir", directory + "/other"])
+        #expect(foreign.code != 0)
+        #expect(try await run(["status", name]).contains("State: running"))
+
+        func kube(_ args: [String]) async throws -> String {
+            String(decoding: try await client.checked(options + args, timeout: .seconds(120)), as: UTF8.self)
+        }
+        func forward(_ service: String) async throws -> (command: Command, port: Int) {
+            let command = try Command(binary, ["k8s", "forward", name, service, ":80"], environment)
+            return (command, try await command.port())
+        }
+        let curl = ProcessRunner(binary: "/usr/bin/curl")
+        func fetch(_ port: Int) async throws -> String {
+            let args = ["--silent", "--show-error", "--max-time", "10", "http://127.0.0.1:\(port)/pod"]
+            return String(decoding: try await curl.checked(args), as: UTF8.self)
+        }
+        let twins = ["get", "services", "--selector=app.kubernetes.io/managed-by=dockair", "--output=name"]
+        let serve = "hostname > /tmp/pod; exec httpd -f -p 8080 -h /tmp"
+        _ = try await kube([
+            "create", "deployment", "web", "--image=docker.io/library/busybox:1.37.0", "--replicas=2", "--", "sh",
+            "-c", serve,
+        ])
+        let expose = ["expose", "deployment", "web", "--port=80", "--target-port=8080"]
+        _ = try await kube(expose)
+        _ = try await kube(expose + ["--name=web-node", "--type=NodePort"])
+        _ = try await kube(["rollout", "status", "deployment/web", "--timeout=90s"])
+
+        let node = try await forward("web-node")
+        #expect(try await fetch(node.port).hasPrefix("web-"))
+        #expect(try await kube(twins).isEmpty)
+        let cluster = try await forward("web")
+        #expect(try await fetch(cluster.port).hasPrefix("web-"))
+        // `kubectl port-forward` stays on one pod and ends with it.
+        let old = try await fetch(cluster.port)
+        _ = try await kube(["delete", "pods", "--selector=app=web", "--grace-period=1"])
+        _ = try await kube(["rollout", "status", "deployment/web", "--timeout=90s"])
+        let replaced = try await fetch(cluster.port)
+        #expect(replaced.hasPrefix("web-") && replaced != old)
+
+        node.command.process.interrupt()
+        #expect(try await node.command.exit(.seconds(20)) == 0)
+        await #expect(throws: CommandError.self) { try await fetch(node.port) }
+        // A killed process leaves its Service; the next forward removes it.
+        let killed = try await forward("web")
+        kill(killed.command.process.processIdentifier, SIGKILL)
+        _ = try await killed.command.exit(.seconds(5))
+        #expect(try await kube(twins).split(separator: "\n").count == 2)
+        let last = try await forward("web")
+        #expect(try await kube(twins).split(separator: "\n").count == 2)
+        #expect(try await run(["status", name]).components(separatedBy: "Forward: ").count == 3)
+
+        _ = try await run(["delete", name])
+        for open in [cluster, last] {
+            #expect(try await open.command.exit(.seconds(5)) == 0)
+            await #expect(throws: CommandError.self) { try await fetch(open.port) }
+        }
+        #expect(!FileManager.default.fileExists(atPath: path))
+        #expect(try await !run(["list"]).contains(name))
+        #expect(try Data(contentsOf: untouched) == marker)
+    } catch {
+        // Never fall back to native deletion by name. Leave the private receipt for recovery if needed.
+        let result = try? await cli.run(["k8s", "delete", name], timeout: .seconds(180))
+        if result?.code != 0 {
+            Issue.record("Inspect dockair k8s status \(name) --data-dir \(directory) before cleanup")
+            throw error
+        }
+        try? FileManager.default.removeItem(atPath: directory)
+        throw error
+    }
+    try FileManager.default.removeItem(atPath: directory)
+}
+
+/// Ctrl-C must not strand a VM that DockAir then refuses to delete.
+@Test(.enabled(if: enabled))
+func nativeKubernetesInterruptedCreate() async throws {
+    let env = ProcessInfo.processInfo.environment
+    let directory = try temporaryDirectory()
+    var environment = env.filter { ["PATH", "HOME", "USER", "TMPDIR"].contains($0.key) }
+    environment["DOCKAIR_HOME"] = directory
+    environment["DOCKAIR_CONTAINER"] = env["DOCKAIR_TEST_RUNTIME"]
+    let cli = ProcessRunner(binary: dockairBinary(), environment: environment)
+    let create = try Command(dockairBinary(), ["k8s", "create", "--name", "stopped"], environment)
+    func listed() async throws -> String { String(decoding: try await cli.checked(["k8s", "list"]), as: UTF8.self) }
+    // Interrupt once the node VM exists. The list also shows that reads work during a create.
+    try await eventually(timeout: .seconds(300)) { try await listed().contains("stopped\tunconfirmed\t") }
+    let native = try #require(try await listed().firstMatch(of: /dockair-k8s-[0-9a-f-]+/)).output
+    create.process.interrupt()
+    #expect(try await create.exit(.seconds(400)) != 0)
+    #expect(try await !listed().contains("stopped"))
+    let runtime = ProcessRunner(binary: try executablePath(try #require(env["DOCKAIR_TEST_RUNTIME"])))
+    let clusters = String(decoding: try await runtime.checked(["cluster", "list"]), as: UTF8.self)
+    #expect(!clusters.contains(native))
+    try FileManager.default.removeItem(atPath: directory)
+}

@@ -1,0 +1,113 @@
+import ArgumentParser
+import Darwin
+import DockAirCore
+import Foundation
+
+struct KubernetesCommand: AsyncParsableCommand {
+    static let configuration = CommandConfiguration(
+        commandName: "k8s", abstract: "Manage single-node Apple Kubernetes clusters owned by this DockAir directory.",
+        subcommands: [
+            Create.self, List.self, Status.self, Kubeconfig.self, Forward.self, Delete.self,
+        ])
+
+    struct Options: ParsableArguments {
+        @Option(name: .long, help: "State directory. Defaults to DOCKAIR_HOME or ~/.dockair.")
+        var dataDir: String?
+        @Option(name: .long, help: "Apple Container executable. Defaults to DOCKAIR_CONTAINER or container.")
+        var containerBin: String?
+
+        func execute(_ action: Kubernetes.Action, interrupted notice: String? = nil) async throws {
+            let output = try await untilSignal(notice) { try await $0.run(action) }
+            print(output)
+        }
+
+        /// A signal cancels the operation, which then finishes or undoes what it started. Closing the
+        /// terminal counts too, unless the command runs under nohup.
+        func untilSignal<T: Sendable>(
+            _ notice: String?, _ operation: @escaping @Sendable (Kubernetes) async throws -> T
+        ) async throws -> T {
+            let clusters = Kubernetes(directory: dockAirDirectory(dataDir), binary: containerBin)
+            let task = Task { try await operation(clusters) }
+            var hangup = sigaction()
+            sigaction(SIGHUP, nil, &hangup)
+            let ignored = unsafeBitCast(hangup.__sigaction_u.__sa_handler, to: Int.self) == 1
+            let sources = terminationSignals(ignored ? [SIGINT, SIGTERM] : [SIGINT, SIGTERM, SIGHUP]) {
+                if let notice { try? FileHandle.standardError.write(contentsOf: Data((notice + "\n").utf8)) }
+                task.cancel()
+            }
+            defer { for source in sources { source.cancel() } }
+            return try await task.value
+        }
+    }
+
+    struct Create: AsyncParsableCommand {
+        static let configuration = CommandConfiguration(
+            abstract: "Create one node with a private kubeconfig. May download images. Host image sharing stays off.")
+        @OptionGroup var options: Options
+        @Option(help: "Local cluster name (lowercase letters, digits and internal hyphens).") var name: String
+        @Option(help: "Virtual CPUs for the node (minimum 2).") var cpus: Int64 = 2
+        @Option(help: "Memory for the node, e.g. 3g or 4096m (minimum 2 GiB).") var memory: String = "3g"
+
+        func run() async throws {
+            try await options.execute(
+                .create(name, cpus: cpus, memory: memory),
+                interrupted: "Interrupted. Waiting for Apple's create to finish, then deleting \(name).")
+        }
+    }
+
+    struct List: AsyncParsableCommand {
+        static let configuration = CommandConfiguration(abstract: "List clusters recorded by this DockAir directory.")
+        @OptionGroup var options: Options
+        func run() async throws { try await options.execute(.list) }
+    }
+
+    struct Status: AsyncParsableCommand {
+        static let configuration = CommandConfiguration(
+            abstract: "Show the native cluster state and kubeconfig availability.")
+        @OptionGroup var options: Options
+        @Argument var name: String
+        func run() async throws { try await options.execute(.status(name)) }
+    }
+
+    struct Kubeconfig: AsyncParsableCommand {
+        static let configuration = CommandConfiguration(
+            abstract: "Print the private kubeconfig path, not its contents.")
+        @OptionGroup var options: Options
+        @Argument var name: String
+        func run() async throws { try await options.execute(.kubeconfig(name)) }
+    }
+
+    struct Forward: AsyncParsableCommand {
+        static let configuration = CommandConfiguration(
+            abstract: "Open a Service on 127.0.0.1 until interrupted or until the cluster is deleted.")
+        @OptionGroup var options: Options
+        @Argument(help: "Local cluster name.") var name: String
+        @Argument(help: "Kubernetes Service with a TCP port.") var service: String
+        @Argument(help: "HOST:PORT, PORT for the same port on both sides, or :PORT for a free port.") var ports: String
+        @Option(name: .shortAndLong, help: "Kubernetes namespace of the Service.") var namespace = "default"
+
+        func run() async throws {
+            let request = try KubernetesForward(service: service, namespace: namespace, ports: ports)
+            // Each connection takes two descriptors and macOS starts shells at 256.
+            var limit = rlimit()
+            if getrlimit(RLIMIT_NOFILE, &limit) == 0, limit.rlim_cur < 4096 {
+                limit.rlim_cur = min(limit.rlim_max, 4096)
+                setrlimit(RLIMIT_NOFILE, &limit)
+            }
+            try await options.untilSignal(nil) { clusters in
+                try await clusters.forward(name, request) { port in
+                    print("Forwarding \(port)")
+                    fflush(stdout)
+                }
+            }
+        }
+    }
+
+    struct Delete: AsyncParsableCommand {
+        static let configuration = CommandConfiguration(
+            abstract: "Delete a verified cluster, its workloads and its kubeconfig.")
+        @OptionGroup var options: Options
+        @Argument var name: String
+        func run() async throws { try await options.execute(.delete(name)) }
+    }
+}

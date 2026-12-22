@@ -1,0 +1,340 @@
+import Darwin
+import Foundation
+import Testing
+
+@testable import DockAirCore
+
+actor ClusterFixture {
+    typealias Inventory = KubernetesRuntime.Inventory
+    var live = Inventory(root: "/test/runtime")
+    var calls: [[String]] = []
+    var lastConfig = ""
+    var id = ""
+    enum Fault { case none, create, noConfig, delete, orphan, offline }
+    var fault = Fault.none
+    /// When set, the first inventory after a successful create fails once.
+    var outageAfterCreate = false
+    /// Holds a create open, as Apple's CLI does for about a minute.
+    var gate: AsyncStream<Void>?
+    /// Services by namespace/name. Kubernetes assigns `backend` as the node port of a new one.
+    var services: [String: JSON] = [:]
+    var backend = 0
+    var kubectlCalls: [[String]] = []
+    /// Holds the removal of a Service open.
+    var removalGate: AsyncStream<Void>?
+    var manifests: [JSON] = []
+
+    nonisolated func client(_ path: String) -> Kubernetes {
+        let runtime = KubernetesRuntime(
+            inventory: { try await self.inventory() },
+            invoke: { args, config, root in try await self.invoke(args, config, root) },
+            kubectl: { args, input, id, root in try await self.kubectl(args, input, id, root) })
+        return Kubernetes(directory: path, runtime: runtime)
+    }
+
+    func fail(_ fault: Fault) { self.fault = fault }
+    func failAfterCreate() { outageAfterCreate = true }
+    func replace(_ inventory: Inventory) { live = inventory }
+    func hold(_ gate: AsyncStream<Void>) { self.gate = gate }
+    func holdRemoval(_ gate: AsyncStream<Void>) { removalGate = gate }
+    func serve(_ backend: Int, _ services: [String: JSON]) {
+        self.backend = backend
+        self.services = services
+    }
+
+    func kubectl(_ args: [String], _ input: Data?, _ id: String, _ root: String) async throws -> Data {
+        #expect(root == live.root)
+        guard live.nodes[id] != nil else { throw APIError(502, "no node") }
+        kubectlCalls.append(args)
+        if args[0] == "create" {
+            var service = try JSON.decode(try #require(input))
+            manifests.append(service)
+            service["spec"]["ports"] = [["port": 80, "nodePort": .integer(Int64(backend))]]
+            services[service["metadata"]["namespace"].string + "/" + service["metadata"]["name"].string] = service
+            return try service.data()
+        }
+        let key = args[3].dropFirst("--namespace=".count) + "/" + args[2]
+        if args[0] == "delete" {
+            if let removalGate { for await _ in removalGate {} }
+            services[key] = nil
+            return Data()
+        }
+        guard let service = services[key] else { throw APIError(404, "not found") }
+        return try service.data()
+    }
+
+    func inventory() throws -> Inventory {
+        if fault == .offline { throw APIError(502, "service unavailable") }
+        if outageAfterCreate, live.clusters[id] != nil {
+            outageAfterCreate = false
+            throw APIError(502, "transient")
+        }
+        return live
+    }
+
+    func invoke(_ args: [String], _ path: String, _ root: String) async throws {
+        #expect(root == live.root)
+        #expect(!FileManager.default.fileExists(atPath: path))
+        calls.append(args)
+        let name = args[2]
+        if args[0] == "create" {
+            id = name
+            lastConfig = path
+            if let gate { for await _ in gate {} }
+            #expect(!Task.isCancelled)
+            let created = Date(timeIntervalSinceReferenceDate: 1234.125)
+            live.clusters[name] = .init(
+                created: created, version: "v1.35.5", state: "running", nodes: [name], shared: false)
+            live.nodes[name] = .init(created: created.addingTimeInterval(1), isCluster: true, address: "127.0.0.1")
+            if fault == .create { throw APIError(502, "ambiguous create") }
+            if fault != .noConfig {
+                let data = Data("private fixture data".utf8)
+                try data.write(to: URL(fileURLWithPath: path))
+                #expect(chmod(path, 0o600) == 0)
+            }
+        } else {
+            #expect(args == ["delete", "--name", id])
+            if fault == .delete { throw APIError(502, "failed delete") }
+            live.clusters[name] = nil
+            if fault != .orphan { live.nodes[name] = nil }
+        }
+    }
+}
+
+let createDev = Kubernetes.Action.create("dev", cpus: 2, memory: "3g")
+
+@Test func kubernetesLifecycleIsScopedAndPersistent() async throws {
+    let root = try temporaryDirectory()
+    defer { try? FileManager.default.removeItem(atPath: root) }
+    let fixture = ClusterFixture()
+    let client = fixture.client(root)
+    let created = try await client.run(createDev)
+    let id = await fixture.id
+    #expect(id.hasPrefix("dockair-k8s-"))
+    #expect(created.contains(id))
+    let args = await fixture.calls
+    #expect(args == [["create", "--name", id, "--cpus", "2", "--memory", "3g"]])
+    let other = fixture.client(root + "/other")
+    #expect(try await !other.run(.list).contains(id))
+    await #expect(throws: APIError.self) { try await other.run(.delete("dev")) }
+    await #expect(throws: APIError.self) { try await client.run(createDev) }
+    let reopened = fixture.client(root)
+    #expect(try await reopened.run(.list).contains("dev\trunning\t" + id))
+    let status = try await reopened.run(.status("dev"))
+    #expect(status.contains("Kubernetes: v1.35.5"))
+    #expect(!status.contains("private fixture data"))
+    let path = try await reopened.run(.kubeconfig("dev"))
+    let expected = URL(fileURLWithPath: root + "/k8s/" + id + ".yaml")
+    #expect(URL(fileURLWithPath: path).resolvingSymlinksInPath() == expected.resolvingSymlinksInPath())
+    #expect(await fixture.lastConfig == path)
+    #expect(try await reopened.run(.delete("dev")) == "Deleted dev")
+    #expect(!FileManager.default.fileExists(atPath: path))
+    #expect(await fixture.calls.count == 2)
+    await #expect(throws: APIError.self) { try await client.run(.status("dev")) }
+}
+
+@Test func kubernetesRejectsInvalidResourcesAndUnsafePaths() async throws {
+    let root = try temporaryDirectory()
+    defer { try? FileManager.default.removeItem(atPath: root) }
+    let fixture = ClusterFixture()
+    let client = fixture.client(root)
+    for name in ["", "../dev", "A", "-dev", "dev-", "dev\n", String(repeating: "a", count: 64)] {
+        await #expect(throws: APIError.self) { try await client.run(.create(name, cpus: 2, memory: "3g")) }
+    }
+    await #expect(throws: APIError.self) { try await client.run(.create("dev", cpus: 1, memory: "3g")) }
+    await #expect(throws: APIError.self) { try await client.run(.create("dev", cpus: 2, memory: "1g")) }
+    await #expect(throws: APIError.self) { try await fixture.client(root + "/a:b").run(createDev) }
+    let fd = open(root + "/k8s", O_DIRECTORY | O_RDONLY)
+    defer { close(fd) }
+    try #require(fd >= 0 && flock(fd, LOCK_EX | LOCK_NB) == 0)
+    await #expect(throws: APIError.self) { try await client.run(createDev) }
+    try #require(flock(fd, LOCK_UN) == 0)
+    #expect(symlink("/dev/null", root + "/k8s/clusters.json") == 0)
+    await #expect(throws: APIError.self) { try await client.run(createDev) }
+    #expect(await fixture.calls.isEmpty)
+}
+
+@Test func kubernetesRefusesReplacementOrUnexpectedWorkers() async throws {
+    let root = try temporaryDirectory()
+    defer { try? FileManager.default.removeItem(atPath: root) }
+    let fixture = ClusterFixture()
+    let client = fixture.client(root)
+    _ = try await client.run(createDev)
+    let original = try await fixture.inventory()
+    let id = await fixture.id
+    let cluster = try #require(original.clusters[id])
+    var different = original
+    different.clusters[id] = .init(
+        created: cluster.created.addingTimeInterval(0.1), version: cluster.version, state: cluster.state,
+        nodes: [id], shared: false)
+    var replacedNode = original
+    replacedNode.nodes[id] = .init(created: Date(), isCluster: true)
+    var worker = original
+    worker.nodes[id + "-worker-1"] = .init(created: Date(), isCluster: true)
+    let otherRoot = ClusterFixture.Inventory(root: "/another")
+    for changed in [different, replacedNode, worker, otherRoot] {
+        await fixture.replace(changed)
+        await #expect(throws: APIError.self) { try await client.run(.delete("dev")) }
+        await #expect(throws: APIError.self) { try await client.run(.kubeconfig("dev")) }
+    }
+    #expect(await fixture.calls.count == 1)
+    await fixture.replace(original)
+    _ = try await client.run(.delete("dev"))
+}
+
+@Test func kubernetesDoesNotAdoptAnAmbiguousCreateOrMistakeOutageForAbsence() async throws {
+    let root = try temporaryDirectory()
+    defer { try? FileManager.default.removeItem(atPath: root) }
+    let fixture = ClusterFixture()
+    let client = fixture.client(root)
+    await fixture.fail(.create)
+    await #expect(throws: APIError.self) { try await client.run(createDev) }
+    #expect(try await client.run(.status("dev")).contains("unconfirmed"))
+    await #expect(throws: APIError.self) { try await client.run(.delete("dev")) }
+    await fixture.fail(.offline)
+    await #expect(throws: APIError.self) { try await client.run(.delete("dev")) }
+    await fixture.fail(.none)
+    await fixture.replace(.init(root: "/test/runtime"))
+    #expect(try await client.run(.delete("dev")) == "Removed stale record for dev")
+    #expect(await fixture.calls.count == 1)
+}
+
+@Test func kubernetesFailedDeleteKeepsReceiptAndConfig() async throws {
+    let root = try temporaryDirectory()
+    defer { try? FileManager.default.removeItem(atPath: root) }
+    let fixture = ClusterFixture()
+    let client = fixture.client(root)
+    _ = try await client.run(createDev)
+    let path = try await client.run(.kubeconfig("dev"))
+    #expect(chmod(path, 0o644) == 0)
+    await #expect(throws: APIError.self) { try await client.run(.kubeconfig("dev")) }
+    await fixture.fail(.delete)
+    await #expect(throws: APIError.self) { try await client.run(.delete("dev")) }
+    await fixture.fail(.orphan)
+    await #expect(throws: APIError.self) { try await client.run(.delete("dev")) }
+    #expect(try await client.run(.status("dev")).contains("changed"))
+    #expect(FileManager.default.fileExists(atPath: path))
+}
+
+@Test func kubernetesRecoversFromTransientInventoryOutageAfterCreate() async throws {
+    let root = try temporaryDirectory()
+    defer { try? FileManager.default.removeItem(atPath: root) }
+    let fixture = ClusterFixture()
+    let client = fixture.client(root)
+    await fixture.failAfterCreate()
+    let created = try await client.run(createDev)
+    let id = await fixture.id
+    #expect(created.contains(id))
+    #expect(try await client.run(.status("dev")).contains("State: running"))
+    #expect(try await client.run(.delete("dev")) == "Deleted dev")
+}
+
+@Test func kubernetesDeleteLeavesNoScratchKubeconfig() async throws {
+    let root = try temporaryDirectory()
+    defer { try? FileManager.default.removeItem(atPath: root) }
+    let fixture = ClusterFixture()
+    let client = fixture.client(root)
+    _ = try await client.run(createDev)
+    let path = try await client.run(.kubeconfig("dev"))
+    _ = try await client.run(.delete("dev"))
+    let remaining = try FileManager.default.contentsOfDirectory(atPath: root + "/k8s")
+    #expect(remaining == ["clusters.json"])
+    #expect(!FileManager.default.fileExists(atPath: path))
+}
+
+@Test func kubernetesMissingKubeconfigDoesNotLoseOwnership() async throws {
+    let root = try temporaryDirectory()
+    defer { try? FileManager.default.removeItem(atPath: root) }
+    let fixture = ClusterFixture()
+    let client = fixture.client(root)
+    await fixture.fail(.noConfig)
+    await #expect(throws: APIError.self) { try await client.run(createDev) }
+    #expect(try await client.run(.status("dev")).contains("Kubeconfig: unavailable"))
+    _ = try await client.run(.delete("dev"))
+    #expect(await fixture.calls.count == 2)
+}
+
+@Test func kubernetesInterruptedCreateFinishesThenDeletesTheCluster() async throws {
+    let root = try temporaryDirectory()
+    defer { try? FileManager.default.removeItem(atPath: root) }
+    let fixture = ClusterFixture()
+    let client = fixture.client(root)
+    let (gate, release) = AsyncStream.makeStream(of: Void.self)
+    await fixture.hold(gate)
+    let creation = Task { try await client.run(createDev) }
+    try await eventually { await !fixture.calls.isEmpty }
+    // Reads work while a create holds the lock; changes do not.
+    #expect(try await client.run(.status("dev")).contains("State: missing"))
+    #expect(try await client.run(.list).contains("dev\t"))
+    await #expect(throws: APIError.self) { try await client.run(.delete("dev")) }
+    creation.cancel()
+    release.finish()
+    let result = await creation.result
+    #expect(throws: APIError.self) { try result.get() }
+    #expect(String(describing: result).contains("interrupted"))
+    let id = await fixture.id
+    #expect(await fixture.calls.map { $0.prefix(3) } == [["create", "--name", id], ["delete", "--name", id]])
+    #expect(try await !client.run(.list).contains("dev"))
+}
+
+@Test func kubernetesInterruptedCreateDeletesOnlyItsOwnCluster() async throws {
+    let root = try temporaryDirectory()
+    defer { try? FileManager.default.removeItem(atPath: root) }
+    let fixture = ClusterFixture()
+    let client = fixture.client(root)
+    func interrupt(_ action: Kubernetes.Action) async throws -> String {
+        let (gate, release) = AsyncStream.makeStream(of: Void.self)
+        await fixture.hold(gate)
+        let calls = await fixture.calls.count
+        let creation = Task { try await client.run(action) }
+        try await eventually { await fixture.calls.count > calls }
+        creation.cancel()
+        release.finish()
+        return String(describing: await creation.result)
+    }
+    // Apple can report success without a kubeconfig; the cluster exists all the same.
+    await fixture.fail(.noConfig)
+    #expect(try await interrupt(createDev).contains("new cluster was deleted"))
+    #expect(await fixture.live.clusters.isEmpty)
+    await fixture.fail(.delete)
+    #expect(try await interrupt(createDev).contains("new cluster remains"))
+    await fixture.fail(.none)
+    #expect(try await client.run(.status("dev")).contains("State: running"))
+    // A second create of the same name fails before it makes anything.
+    let calls = await fixture.calls.count
+    let duplicate = Task { try await client.run(createDev) }
+    duplicate.cancel()
+    let refused = await duplicate.result
+    #expect(throws: (any Error).self) { try refused.get() }
+    #expect(await fixture.calls.count == calls)
+    #expect(try await client.run(.status("dev")).contains("State: running"))
+}
+
+/// Apple copies these into the node; without them a node behind a proxy cannot pull images.
+@Test func kubernetesPassesProxySettingsButNotOtherVariables() async throws {
+    let root = try temporaryDirectory()
+    defer { try? FileManager.default.removeItem(atPath: root) }
+    let script = """
+        #!/bin/sh
+        if [ "$1" = system ]; then
+            echo '{"status":"running","client":{"version":"1.8.0"},"server":{"version":"1.8.0"},"paths":{"appRoot":"/r"}}'
+        else
+            env > '\(root)/seen'
+        fi
+        """
+    try script.write(toFile: root + "/container", atomically: true, encoding: .utf8)
+    try #require(chmod(root + "/container", 0o700) == 0)
+    let runtime = KubernetesRuntime.apple(
+        root + "/container",
+        environment: [
+            "PATH": "/usr/bin:/bin", "HTTPS_PROXY": "http://proxy.test:3128", "no_proxy": "internal.test",
+            "GITHUB_TOKEN": "hidden",
+        ])
+    try await runtime.invoke(["create"], root + "/config", "/r")
+    let seen = try String(contentsOfFile: root + "/seen", encoding: .utf8).split(separator: "\n")
+    #expect(seen.contains("HTTPS_PROXY=http://proxy.test:3128"))
+    #expect(seen.contains("no_proxy=internal.test"))
+    #expect(seen.contains { $0 == "KUBECONFIG=\(root)/config" })
+    #expect(!seen.contains { $0.hasPrefix("GITHUB_TOKEN") })
+    await #expect(throws: APIError.self) { try await runtime.invoke(["create"], root + "/config", "/other") }
+}

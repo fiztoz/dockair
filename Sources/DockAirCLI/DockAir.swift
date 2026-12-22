@@ -9,8 +9,8 @@ import Foundation
         version: dockAirVersion,
         subcommands: [
             GuestWatch.self, Start.self, Serve.self, Stop.self, Status.self, Environment.self, Doctor.self, Build.self,
-            Sandbox.self,
-            BuildKit.self, Compose.self, HostDNS.self, UserSocket.self, SystemSocket.self, Version.self,
+            Sandbox.self, BuildKit.self, Compose.self, KubernetesCommand.self,
+            HostDNS.self, UserSocket.self, SystemSocket.self, Version.self,
             CollectLogs.self, PodSeedVolume.self, PodUnpackImage.self,
         ]
     )
@@ -50,6 +50,13 @@ struct PodUnpackImage: AsyncParsableCommand {
 
 typealias CommonOptions = ScopedCommonOptions<DockAir>
 
+func dockAirDirectory(_ dataDir: String?) -> String {
+    URL(
+        fileURLWithPath: dataDir ?? ProcessInfo.processInfo.environment["DOCKAIR_HOME"] ?? FileManager.default
+            .homeDirectoryForCurrentUser.path + "/.dockair"
+    ).standardizedFileURL.path
+}
+
 struct ScopedCommonOptions<Command>: ParsableArguments {
     @Option(name: .long, help: "State directory. Defaults to DOCKAIR_HOME or ~/.dockair.")
     var dataDir: String?
@@ -57,12 +64,7 @@ struct ScopedCommonOptions<Command>: ParsableArguments {
     var socket: String?
     @Option(name: .long, help: "Apple Container executable used for builds.")
     var containerBin: String?
-    var directory: String {
-        URL(
-            fileURLWithPath: dataDir ?? ProcessInfo.processInfo.environment["DOCKAIR_HOME"] ?? FileManager.default
-                .homeDirectoryForCurrentUser.path + "/.dockair"
-        ).standardizedFileURL.path
-    }
+    var directory: String { dockAirDirectory(dataDir) }
     var socketPath: String {
         URL(
             fileURLWithPath: socket ?? ProcessInfo.processInfo.environment["DOCKAIR_SOCKET"] ?? directory
@@ -300,8 +302,10 @@ struct Version: ParsableCommand {
 }
 
 func shellQuote(_ value: String) -> String { "'" + value.replacingOccurrences(of: "'", with: "'\"'\"'") + "'" }
-func terminationSignals(_ action: @escaping @Sendable () -> Void) -> [any DispatchSourceSignal] {
-    [SIGINT, SIGTERM].map { number in
+func terminationSignals(
+    _ numbers: [Int32] = [SIGINT, SIGTERM], _ action: @escaping @Sendable () -> Void
+) -> [any DispatchSourceSignal] {
+    numbers.map { number in
         signal(number, SIG_IGN)
         let source = DispatchSource.makeSignalSource(signal: number, queue: .global())
         source.setEventHandler(handler: action)

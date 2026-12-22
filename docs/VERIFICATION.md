@@ -1,5 +1,26 @@
 # Swift verification record
 
+## Phase 5.3 Services on loopback
+
+December 22, 2026, Apple Silicon, macOS 27.3 (26C62), Apple Container 1.8.0, `kindest/node:v1.35.5`, kubectl v1.38.0, no VPN connected. `make check` passed (1,115 Swift, 183 Node.js, 41 Bun).
+
+Measured first, on one temporary cluster: the Mac reached a `NodePort` at the node's address in about 0.7 ms per request; a ClusterIP address timed out, because the Mac routes it to its default gateway; `kubectl port-forward` sent six of six requests to one pod and ended when that pod was deleted; a `NodePort` twin with an owner reference disappeared when the original Service was deleted. `container stop` and `container start` both reported the cluster's node as not found.
+
+`nativeKubernetesLifecycle` passed twice (85.106 s, then 78.332 s on the final code), with each `dockair k8s forward` a separate process:
+
+- A `NodePort` and a ClusterIP Service answered on `127.0.0.1`. The first added nothing to the cluster.
+- After every pod was deleted, the same forward returned a new pod's name.
+- Ctrl-C exited 0 and closed the port. After `SIGKILL`, the leftover twin was removed by the next forward.
+- `dockair k8s delete` closed two open forwards, both exiting 0, before it deleted the cluster.
+
+`nativeKubernetesInterruptedCreate` passed twice (70.767 s and 64.515 s): Ctrl-C during `create` left no cluster and no record. The Bun verifier passed after its process handling changed (Ready in 28.170 s, 1,630,498,816 bytes node memory sample). No cluster or node remained.
+
+Offline tests cover a client that half-closes and reads late (it lost the end of its reply before a fix), refusal to shadow another listener, refused connections, a deleted Service, a killed forwarder, a failed cluster deletion with a forward open, and proxy variables. Not tested: forwarding with a VPN connected, a real proxy, and `LoadBalancer` Services.
+
+## Phase 5.2 `dockair k8s` lifecycle
+
+December 22, 2026, Apple Container 1.8.0. `nativeKubernetesLifecycle` passed in 63.738 s: `dockair k8s create` produced a running single-node cluster with a private kubeconfig, `kubectl get --raw=/readyz` returned `ok` through that file, a second DockAir data directory could not delete the cluster, and the owning directory deleted it. No cluster or node remained, the second directory's kubeconfig file was unchanged, and the default kubeconfig's metadata was unchanged. Six offline `KubernetesTests` cover replacement clusters, unexpected workers, interrupted creation, service outages, failed deletion and unsafe kubeconfig permissions.
+
 ## Apple Container 1.8.0 migration
 
 December 22, 2026, Apple Silicon macOS 27.3 (26C62). Verified Apple's signed, notarized 1.8.0 package against its published SHA-256. The CLI, package receipt and running API server reported 1.8.0 (commit `762220b` for the binaries). Started the service with kernel installation disabled; no system reset. The source build still reports DockAir 0.21.0, but unlike the published 0.21.0 binary it reports `Apple Container Swift/XPC 1.8.0` in the Docker version response. Docker negotiated Engine 26.1.0 / API 1.45.

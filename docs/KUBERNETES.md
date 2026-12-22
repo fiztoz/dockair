@@ -1,6 +1,50 @@
 # Local Kubernetes with DockAir
 
-Apple Container can run a single-node Kubernetes cluster alongside DockAir. This page describes the Phase 5.1 check that it works. A pod can run an image built through DockAir **without publishing it or sharing the host image store**. Kubernetes is not part of the Docker API gateway.
+Apple Container can run a single-node Kubernetes cluster alongside DockAir. The `dockair k8s` command creates, lists and deletes such clusters, each with a private kubeconfig (Phase 5.2), and opens their Services on `127.0.0.1` (Phase 5.3). A pod can run an image built through DockAir **without publishing it or sharing the host image store**. Kubernetes is not part of the Docker API gateway.
+
+## Manage clusters
+
+```sh
+dockair k8s create --name dev              # one node, 2 CPUs and 3 GiB
+dockair k8s create --name big --cpus 4 --memory 8g
+dockair k8s list
+dockair k8s status dev
+export KUBECONFIG="$(dockair k8s kubeconfig dev)"
+kubectl get nodes
+dockair k8s forward dev web 8080:80        # Service "web" at http://127.0.0.1:8080
+dockair k8s delete dev
+```
+
+`create` may download Apple's node image and takes about a minute on a cached host. Each cluster is one microVM; set `--cpus` and `--memory` for real workloads (minimum 2 CPUs and 2 GiB). Names use 1–63 lowercase letters, digits and internal hyphens. The gateway does not need to run.
+
+**Ownership.** Records live in `DATA_DIR/k8s/clusters.json`, so a cluster belongs to one DockAir data directory; `--data-dir` selects another. DockAir never adopts a cluster created by the `container` CLI or by another data directory. A record stores the native cluster and node creation times. `delete` runs only while both still match, with no unexpected worker nodes; `status` reports `changed`, `unconfirmed`, `missing` or `different-runtime` otherwise. Ctrl-C during `create` (or closing the terminal) waits for Apple's command to finish and then deletes the new cluster. If DockAir itself is killed, inspect `dockair k8s status NAME` and `container cluster list` before retrying or removing anything by hand. `list`, `status` and `kubeconfig` work while a `create` is running.
+
+**Kubeconfig.** Each cluster's administrator credentials are written to `DATA_DIR/k8s/<native name>.yaml` with owner-only permissions. `dockair k8s kubeconfig` prints that path; your `~/.kube/config` and current context are never modified. Treat the file like a password: anyone who can read it controls the cluster. Apple publishes the API server on all of the Mac's interfaces (`0.0.0.0`, first free port from 6445), so other machines on your network can reach that port. They still need these credentials.
+
+**Proxies.** `HTTP_PROXY`, `HTTPS_PROXY` and `NO_PROXY` (either case) in your environment reach the node, which pulls its own images. A proxy at `127.0.0.1` on the Mac does not work from inside the node. No other variables are passed on.
+
+**Limits.** Single-node clusters only, with host image sharing off. Deleting a cluster deletes its workloads. Clusters are not stopped with `dockair stop`; they keep running until deleted or until Apple's service stops. Apple Container 1.8.0 has no command to restart a stopped cluster node (`container start` does not find it), so expect to recreate clusters after a reboot. Ingress controllers, external load balancer addresses, persistent volumes and multi-node clusters are not yet covered by DockAir.
+
+## Reach Services from the Mac
+
+```sh
+dockair k8s forward dev web 8080:80            # 127.0.0.1:8080 to port 80 of Service web
+dockair k8s forward dev web :80                # pick a free port and print it
+dockair k8s forward dev api 9000 -n backend    # port 9000 on both sides, namespace backend
+```
+
+The command prints `Forwarding 127.0.0.1:8080 -> default/web:80` once the port is open and runs until you press Ctrl-C. Run several for several ports. `dockair k8s status` lists the open ones, and `dockair k8s delete` closes them before it deletes the cluster.
+
+Unlike `kubectl port-forward`, which stays on one pod and ends with it, connections go through the Service: they reach any ready pod and survive restarts and rollouts. While no pod is ready, connections are accepted and then closed. If the Service is deleted, its port changes or the cluster stops, the command ends with an error at the next connection attempt.
+
+**What it changes in the cluster.** The Mac can reach a node's own address but has no route to cluster addresses; adding one needs root.
+
+- A Service that already has a node port (`NodePort`, and `LoadBalancer` by default) is used as is.
+- Any other Service gets a temporary `NodePort` Service in the same namespace, named `dockair-forward-<id>` and labeled `app.kubernetes.io/managed-by=dockair`, with the same selector. It is removed when the forward ends. The original Service owns it, so Kubernetes removes it if the original is deleted. If the forwarding process is killed, the next `forward` for that cluster removes it. Later changes to the original's selector do not carry over; restart the forward.
+
+**Exposure.** DockAir listens on `127.0.0.1` only. As with any `NodePort`, the node port is also open on the node's own address, which the Mac and other containers on Apple's default network can reach.
+
+**Limits.** TCP only. Services without a selector (including `ExternalName`) are refused. macOS reserves loopback ports below 1024 for root. A connected corporate VPN can block Mac-to-node traffic, and forwarded connections then fail.
 
 ## Run the verification probe
 
@@ -21,7 +65,7 @@ Both commands allocate one temporary 2-CPU, 3-GiB node. Allow network access for
 ## What passing means
 
 1. `container cluster create` provisions a uniquely named node. The test verifies the node is Ready, measures elapsed time including any pulls, and checks the Kubernetes node name. It reports a single `container stats` memory sample, not host RSS or a peak.
-2. A BusyBox client resolves the `web` Service and fetches a per-run value over HTTP from another pod. The Mac fetches the same value through the Kubernetes API pod proxy. This does **not** test direct localhost publishing, Ingress or LoadBalancer.
+2. A BusyBox client resolves the `web` Service and fetches a per-run value over HTTP from another pod. The Mac fetches the same value through the Kubernetes API pod proxy. This does **not** test `dockair k8s forward`, Ingress or LoadBalancer; the native test `nativeKubernetesLifecycle` covers forwarding.
 3. In build mode, Buildx receives a Dockerfile on stdin with an empty build context. It writes a single OCI archive containing a unique marker. The verifier copies only that archive to the test node via `container exec -i` and `ctr --namespace k8s.io images import --local --snapshotter native -`. A pod with `imagePullPolicy: Never` must print the marker. This relies on the tools and snapshotter in Apple's current node image, not a Kubernetes-standard image import API.
 4. Teardown checks the cluster's name, creation date and single-node configuration before deletion. It checks for an orphan with `container inspect` (ordinary listings hide cluster nodes), then compares cluster identities and ordinary container IDs to the pre-create inventories. An ambiguous create, a replaced cluster or a failed inventory query is not permission to delete. Ctrl-C lets the current step finish and then tears down; pressing it again changes nothing. If the script is killed, inspect the printed name with `container cluster list` and `container inspect NAME` before any manual cleanup.
 
@@ -29,4 +73,4 @@ Both commands allocate one temporary 2-CPU, 3-GiB node. Allow network access for
 
 The verifier gives the entire cluster lifecycle a single `KUBECONFIG` path in a private directory under a restrictive umask. It does not pre-create the file. It rejects a missing, empty, non-regular or group/world-accessible config and pins the context, config and cache for every cluster request. The directory is removed on exit. See [1.8.0 fixes](UPSTREAM.md#apple-container-180-adopted-in-source), [migration checks](VERIFICATION.md#apple-container-180-migration) and the [1.7.1 baseline](VERIFICATION.md#december-22-2026--phase-51-local-kubernetes).
 
-Apple's [experimental cluster plugin](https://github.com/apple/container/blob/1.8.0/docs/cluster.md) runs containerd inside a VM **per node**, not per pod. Its optional `--shared-image-store` can expose all host images (including private ones) to node root and can shadow registry images. The verifier leaves it off. Multi-node image distribution, persistent storage and a per-pod CRI runtime are separate work.
+Apple's [experimental cluster plugin](https://github.com/apple/container/blob/1.8.0/docs/cluster.md) runs containerd inside a VM **per node**, not per pod. Its optional `--shared-image-store` can expose all host images (including private ones) to node root and can shadow registry images. The verifier and `dockair k8s` leave it off. Multi-node image distribution, persistent storage and a per-pod CRI runtime are separate work.

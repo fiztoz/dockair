@@ -117,6 +117,20 @@ DockAir targets macOS and Apple's container stack. Swift lets it use public nati
 | Sandbox.swift | Native disposable workload, cancellation and independent cleanup |
 | Tests/DockAirCoreTests | Swift contract tests and opt-in real Docker/microVM integration |
 
+## Kubernetes clusters
+
+`dockair k8s` does not go through the Docker gateway. `Kubernetes` (Sources/DockAirCore/Kubernetes.swift) keeps `DATA_DIR/k8s/clusters.json`, serialized by a directory lock and replaced through an fsynced temporary file. Each record holds a generated native name (`dockair-k8s-<uuid>`), the runtime's application root, and the cluster and node creation times captured after `container cluster create`. Provisioning goes through Apple's CLI with a private `KUBECONFIG`; listing goes through Apple's XPC clients, because `container list` hides cluster nodes and its ISO dates lose sub-second identity. Deletion requires the live cluster and node to match the recorded times, rejects unexpected workers, and confirms both objects are gone before removing the record and kubeconfig.
+
+Apple's CLI runs in its own process group and keeps provisioning if DockAir exits. `create` and `delete` therefore ignore cancellation while they run: an interrupted create finishes, records the identity that authorizes deletion, and only then deletes, all under one lock. Reads take no lock because the record file is replaced atomically.
+
+`dockair k8s forward` (KubernetesForward.swift) relays through `LoopbackRelay`, a one-thread NIO listener on `127.0.0.1`, to the node's address and a node port. It runs the node's own `kubectl` through `container exec`, so the Mac needs none. For a Service without a node port it creates a `NodePort` twin whose owner reference points at the original. Each forward keeps `DATA_DIR/k8s/<native name>.forward-<id>`, written before the twin exists and locked with `flock` for the life of the process:
+
+- Locked: the port is open, and `status` lists it.
+- Renamed to `*.closing`: a request to close. The forwarder sees the vnode event and closes its port; `delete` waits up to 20 seconds for the lock before it touches the cluster, and unlinks the file only after confirming the deletion. If the deletion fails, the file still names the twin.
+- Unlocked: a killed process or a failed deletion. The next forward removes the recorded twin, then the file.
+
+After a refused connection the forwarder checks, at most once a second, that the cluster, node address and node port are still the ones it started with, and ends with an error if not. Before binding a chosen port it tries to connect to it, because macOS lets a loopback listener with `SO_REUSEADDR` silently shadow another process's wildcard listener, such as a cluster's published API port.
+
 ## Ownership and concurrency
 
 Docker IDs are random 64-character identifiers mapped to native container names. Only owned containers are exposed for Docker lifecycle operations. Image storage is shared with Apple's service. The existing schema-1 metadata format remains readable, including the prototype's null mount arrays.

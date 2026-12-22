@@ -14,6 +14,10 @@ DockAir defaults to stock Apple Container. The Compose command builds and runs s
 
 **Native networking:** On macOS 27.3 and later, the CLI relies on the macOS bridge fix and skips the idle 200 MiB default-network VM. Earlier systems keep the anchor and conservative start checks. Set `DOCKAIR_DEFAULT_NETWORK_ANCHOR=1` to force the workaround or `0` to disable the anchor. Managed networks still use their DNS helpers. See [bridge reuse and recovery](docs/NETWORK_BRIDGE_COLLISION.md).
 
+## Local Kubernetes
+
+`dockair k8s create --name dev` starts a single-node Apple Kubernetes cluster with a private kubeconfig; `dockair k8s list`, `status`, `kubeconfig` and `delete` manage it. `dockair k8s forward dev web 8080:80` opens a Service at `http://127.0.0.1:8080`. Clusters created this way belong to one DockAir data directory and are deleted only after an ownership check. See [Local Kubernetes](docs/KUBERNETES.md), including the verifier that runs a DockAir-built image without a registry.
+
 ## Install for everyday use
 
 For a working app, open the [Python and PostgreSQL example](examples/compose-development/README.md#open-in-vs-code)
@@ -96,6 +100,8 @@ DockAir’s executable, gateway, runtime adapter and unit tests are Swift; exist
 | `dockair stop` / `status` | Stop the gateway / inspect readiness |
 | `dockair env` | Print the shell export for this socket |
 | `dockair doctor` | Check the host, runtime and Docker CLI |
+| `dockair k8s create --name NAME` / `list` / `status` / `kubeconfig` / `delete` | Manage single-node Apple Kubernetes clusters with private kubeconfigs. [Local Kubernetes](docs/KUBERNETES.md) |
+| `dockair k8s forward NAME SERVICE [HOST:]PORT [-n NAMESPACE]` | Open a TCP Service on `127.0.0.1` until interrupted or until the cluster is deleted. [Services from the Mac](docs/KUBERNETES.md#reach-services-from-the-mac) |
 | `dockair compose up -d --wait` / `down` | Build a missing local service image, start the project and wait for health. Use `up -d --wait --build` after changing a Dockerfile or its inputs. [Runnable example](examples/compose-build/compose.yaml) · [Project options](docs/COMPOSE.md) |
 | `dockair compose stop [SERVICE…]` | Stop selected services while retaining their containers, files and volumes. Resume them with `up -d`. [Stop and resume](docs/COMPOSE.md#stop-and-resume-services) |
 | `dockair compose restart [--no-deps] [SERVICE…]` | Restart existing containers and the consumers that declare `depends_on.restart: true`. Use `--no-deps` for the named services alone. [Dependency restarts](docs/COMPOSE.md#restart-a-dependency-and-its-consumers) |
