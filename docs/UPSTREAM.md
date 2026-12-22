@@ -1,6 +1,6 @@
 # Upstream tracking
 
-This checkout pins **apple/container 1.8.0** and **apple/containerization 0.60.1** (builder shim 0.13.3) and targets Apple Container 1.8.x only. The Apple pins were checked on 2026-12-22. The published DockAir 0.21.0 release uses 1.7.1 / 0.54.0; earlier checks below are historical. Items marked *unverified* are based on source or commit history, not execution.
+DockAir 0.22.0 pins **apple/container 1.8.0** and **apple/containerization 0.60.1** (builder shim 0.13.3) and targets Apple Container 1.8.x only. The Apple pins were checked on 2026-12-22. DockAir 0.21.0 uses 1.7.1 / 0.54.0; earlier checks below are historical. Items marked *unverified* are based on source or commit history, not execution.
 
 ## Release status
 

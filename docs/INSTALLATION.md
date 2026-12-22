@@ -2,7 +2,7 @@
 
 ## Install a release on macOS
 
-DockAir requires Apple Silicon and macOS 26 or later. Match the runtime to your DockAir build: the published **0.21.0** release requires Apple Container **1.7.x**; for **1.8.x**, build from this checkout. Do not upgrade only one component.
+DockAir requires Apple Silicon and macOS 26 or later. Match the runtime to your DockAir version: **0.22.0** requires Apple Container **1.8.x**, and **0.21.0** requires **1.7.x**. Do not upgrade only one component.
 Install the Docker CLI for Docker commands and the Compose and Buildx plugins
 for their respective workflows. Prebuilt downloads run without Xcode.
 [DockAir releases](https://github.com/fiztoz/dockair/releases)

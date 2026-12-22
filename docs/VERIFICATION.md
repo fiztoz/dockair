@@ -1,5 +1,28 @@
 # Swift verification record
 
+## Native matrix on Apple Container 1.8.0
+
+December 23, 2026, Apple Silicon, macOS 27.3 (26C62), Apple Container 1.8.0, Docker CLI with Buildx 0.39.1 and Compose 5.8.1, no VPN connected. Code of `ab2a300`, one `swift test` pass per case, with each result read from its xUnit report. 89 cases passed:
+
+| Selection | Passed |
+| --- | ---: |
+| No opt-in flag (some of these use fixtures, not a VM) | 48 |
+| `DOCKAIR_TEST_BUILD=1` | 5 |
+| `DOCKAIR_TEST_BUILD=1 DOCKAIR_TEST_DEVCONTAINERS=1` | 5 |
+| `DOCKAIR_TEST_TESTCONTAINERS=1` (Node.js, Go, Java, Python) | 7 |
+| `DOCKAIR_TEST_COMPOSE_ENGINE=1` | 10 |
+| Container list, size, filters, top and diff; network list; image history and save | 11 |
+| `DOCKAIR_TEST_HOST_DNS=1`, `DOCKAIR_TEST_STRESS=1`, `DOCKAIR_TEST_IMAGE_RETAG=1` (each alone) | 3 |
+
+Two results needed a second run:
+
+- `nativeTestcontainersPython` first failed two of its 17 tests. Neither involved the runtime. docker-py read the host's saved registry logins, because the test's private Docker config directory was empty, and DockAir refuses a classic build that carries credentials. kafka-python 3.0.13 never tried `127.0.0.1` after `::1` refused it: without DockAir, an IPv4-only listener received no connection through `localhost`. With a private `config.json` and an IPv4 address for Kafka, all 17 passed. [Both limits](TESTCONTAINERS.md#testcontainers-for-python)
+- `nativeDockAirComposeOfflineNodeDependencies` needs `node:22-alpine` in the image store and passed once it was pulled.
+
+Containers, networks and volumes matched the state before the run. Pulled base images stayed cached.
+
+Not run: `nativeTestcontainersDotNet` (no .NET SDK on this host), `nativeImagePrunePrimitivesUntagOneExactReference` (it collects garbage in the shared image store), the system-resolver DNS case, the remaining single-feature flags, LinuxPod and the guest research images. The Kubernetes cases passed on 1.8.0 on December 22.
+
 ## Image save without the absent platforms
 
 December 22, 2026, Apple Silicon, macOS 27.3 (26C62), Apple Container 1.8.0. `make check` passed (1,123 Swift, 183 Node.js, 41 Bun).

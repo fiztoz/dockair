@@ -1,6 +1,6 @@
 # DockAir compatibility contract (current checkout)
 
-Target: Apple Container **1.8.x** only (verified with signed release 1.8.0), Docker Engine API **1.41–1.45**, macOS 26+ on Apple Silicon. The adapter links apple/container 1.8.0 and apple/containerization 0.60.1 and checks the running service through XPC. The published DockAir 0.21.0 release targets 1.7.x, 0.20.0 targets 1.6.x and 0.19.0 targets 1.3.x. [Migration checks](VERIFICATION.md#apple-container-180-migration) cover a subset of this contract; historical test results retain their original runtime versions.
+Target: Apple Container **1.8.x** only (verified with signed release 1.8.0), Docker Engine API **1.41–1.45**, macOS 26+ on Apple Silicon. The adapter links apple/container 1.8.0 and apple/containerization 0.60.1 and checks the running service through XPC. This is the contract of DockAir 0.22.0. DockAir 0.21.0 targets 1.7.x, 0.20.0 targets 1.6.x and 0.19.0 targets 1.3.x. [Migration checks](VERIFICATION.md#apple-container-180-migration) cover a subset of this contract; historical test results retain their original runtime versions.
 
 ## Supported surface
 
