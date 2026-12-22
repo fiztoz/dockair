@@ -1,6 +1,6 @@
 # Local Kubernetes with DockAir
 
-Apple Container can run a single-node Kubernetes cluster alongside DockAir. The `dockair k8s` command creates, lists and deletes such clusters, each with a private kubeconfig (Phase 5.2), and opens their Services on `127.0.0.1` (Phase 5.3). A pod can run an image built through DockAir **without publishing it or sharing the host image store**. Kubernetes is not part of the Docker API gateway.
+Apple Container can run a single-node Kubernetes cluster alongside DockAir. The `dockair k8s` command creates, lists and deletes such clusters, each with a private kubeconfig (Phase 5.2), opens their Services on `127.0.0.1` (Phase 5.3) and copies local images into them (Phase 5.4). A pod can run an image built through DockAir **without publishing it or sharing the host image store**. Kubernetes is not part of the Docker API gateway.
 
 ## Manage clusters
 
@@ -11,6 +11,7 @@ dockair k8s list
 dockair k8s status dev
 export KUBECONFIG="$(dockair k8s kubeconfig dev)"
 kubectl get nodes
+dockair k8s load dev myapp:dev             # run a local image without a registry
 dockair k8s forward dev web 8080:80        # Service "web" at http://127.0.0.1:8080
 dockair k8s delete dev
 ```
@@ -24,6 +25,24 @@ dockair k8s delete dev
 **Proxies.** `HTTP_PROXY`, `HTTPS_PROXY` and `NO_PROXY` (either case) in your environment reach the node, which pulls its own images. A proxy at `127.0.0.1` on the Mac does not work from inside the node. No other variables are passed on.
 
 **Limits.** Single-node clusters only, with host image sharing off. Deleting a cluster deletes its workloads. Clusters are not stopped with `dockair stop`; they keep running until deleted or until Apple's service stops. Apple Container 1.8.0 has no command to restart a stopped cluster node (`container start` does not find it), so expect to recreate clusters after a reboot. Ingress controllers, external load balancer addresses, persistent volumes and multi-node clusters are not yet covered by DockAir.
+
+## Run a local image
+
+```sh
+docker build -t myapp:dev .
+dockair k8s load dev myapp:dev                     # one or more images by name and tag
+kubectl create deployment myapp --image=myapp:dev
+
+# After a rebuild
+docker build -t myapp:dev . && dockair k8s load dev myapp:dev
+kubectl rollout restart deployment/myapp
+```
+
+`load` copies images from the local store, the one `docker images` lists, into the cluster node. It then checks that Kubernetes resolves each name to the same image. Running pods keep the image they started with until they are replaced. The gateway does not need to run.
+
+**Tags.** Kubernetes pulls `:latest`, or an image with no tag, from a registry every time and ignores the loaded copy. Use another tag, or set `imagePullPolicy: IfNotPresent` or `Never` on the container.
+
+**Limits.** Only `linux/arm64` content is copied, and an image without it is refused. Digest references and image IDs are refused: the copy holds one platform, so its digest differs from the local one. The archive is staged under `DATA_DIR/k8s`, which needs free space for the images. The node keeps a full copy of every layer, so an image takes more disk there than in the local store. Ctrl-C stops the copy. If DockAir is killed while it writes the archive, delete the leftover `DATA_DIR/k8s/archive-*` directory by hand.
 
 ## Reach Services from the Mac
 

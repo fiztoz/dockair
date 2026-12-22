@@ -23,12 +23,21 @@ actor ClusterFixture {
     /// Holds the removal of a Service open.
     var removalGate: AsyncStream<Void>?
     var manifests: [JSON] = []
+    /// Local images by name, and what the node reports after an import.
+    var local: [String: KubernetesRuntime.Image] = [:]
+    var node: [String: String] = [:]
+    var imports: [Data] = []
+    /// Lookups that still miss a new image, as containerd announces it asynchronously.
+    var announceAfter = 0
 
     nonisolated func client(_ path: String) -> Kubernetes {
         let runtime = KubernetesRuntime(
             inventory: { try await self.inventory() },
             invoke: { args, config, root in try await self.invoke(args, config, root) },
-            kubectl: { args, input, id, root in try await self.kubectl(args, input, id, root) })
+            kubectl: { args, input, id, root in try await self.kubectl(args, input, id, root) },
+            exportImages: { names, archive in try await self.export(names, archive) },
+            importImages: { archive, id, root in try await self.load(archive, id, root) },
+            imageID: { reference, id, root in try await self.imageID(reference, id, root) })
         return Kubernetes(directory: path, runtime: runtime)
     }
 
@@ -40,6 +49,35 @@ actor ClusterFixture {
     func serve(_ backend: Int, _ services: [String: JSON]) {
         self.backend = backend
         self.services = services
+    }
+
+    func stock(_ images: [String: KubernetesRuntime.Image], announceAfter: Int = 0) {
+        local = images
+        self.announceAfter = announceAfter
+    }
+    func export(_ names: [String], _ archive: String) throws -> [KubernetesRuntime.Image] {
+        try Data(names.joined(separator: " ").utf8).write(to: URL(fileURLWithPath: archive))
+        return try names.map { name in
+            guard let image = local[name] else { throw missingImage(name) }
+            return image
+        }
+    }
+    func load(_ archive: FileHandle, _ id: String, _ root: String) throws {
+        #expect(root == live.root)
+        guard live.nodes[id] != nil else { throw APIError(502, "no node") }
+        var info = stat()
+        #expect(
+            fstat(archive.fileDescriptor, &info) == 0 && info.st_nlink == 0, "a killed load would leave its archive")
+        let data = try #require(try archive.readToEnd())
+        imports.append(data)
+        for name in String(decoding: data, as: UTF8.self).split(separator: " ") {
+            if let image = local[String(name)] { node[image.reference] = image.id }
+        }
+    }
+    func imageID(_ reference: String, _ id: String, _ root: String) throws -> String? {
+        #expect(root == live.root && live.nodes[id] != nil)
+        announceAfter -= 1
+        return announceAfter >= 0 ? nil : node[reference]
     }
 
     func kubectl(_ args: [String], _ input: Data?, _ id: String, _ root: String) async throws -> Data {

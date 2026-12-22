@@ -66,6 +66,10 @@ func nativeKubernetesLifecycle() async throws {
         return String(decoding: output, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
+    let images = try await NativeRuntime()
+    for reference in ["alpine:3.22", pinnedBuilderImage] { try await ensureNativeImage(images, reference) }
+    let local = "localhost/dockair-test/\(name):dev"
+
     do {
         _ = try await run(["create", "--name", name, "--cpus", "2", "--memory", "3g"])
         let status = try await run(["status", name])
@@ -127,6 +131,17 @@ func nativeKubernetesLifecycle() async throws {
         #expect(try await kube(twins).split(separator: "\n").count == 2)
         #expect(try await run(["status", name]).components(separatedBy: "Forward: ").count == 3)
 
+        // The same name can carry a new build. Two unrelated Alpine-based images stand in for the builds.
+        for (build, expected) in [("alpine:3.22", "none"), (pinnedBuilderImage, "/usr/bin/buildkitd")] {
+            try await images.tag(build, target: local)
+            #expect(try await run(["load", name, local, local]) == "Loaded \(local) into \(name)")
+            let pod = ["run", "local", "--image=" + local, "--restart=Never", "--image-pull-policy=Never"]
+            _ = try await kube(pod + ["--command", "--", "sh", "-c", "command -v buildkitd || echo none"])
+            _ = try await kube(["wait", "--for=jsonpath={.status.phase}=Succeeded", "pod/local", "--timeout=60s"])
+            #expect(try await kube(["logs", "local"]) == expected + "\n")
+            _ = try await kube(["delete", "pod", "local"])
+        }
+
         _ = try await run(["delete", name])
         for open in [cluster, last] {
             #expect(try await open.command.exit(.seconds(5)) == 0)
@@ -135,7 +150,9 @@ func nativeKubernetesLifecycle() async throws {
         #expect(!FileManager.default.fileExists(atPath: path))
         #expect(try await !run(["list"]).contains(name))
         #expect(try Data(contentsOf: untouched) == marker)
+        try await images.untagImage(local)
     } catch {
+        try? await images.untagImage(local)
         // Never fall back to native deletion by name. Leave the private receipt for recovery if needed.
         let result = try? await cli.run(["k8s", "delete", name], timeout: .seconds(180))
         if result?.code != 0 {

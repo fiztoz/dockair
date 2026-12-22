@@ -41,6 +41,12 @@ struct KubernetesRuntime: Sendable {
     var invoke: @Sendable ([String], String, String) async throws -> Void
     /// Runs the node's own kubectl as cluster administrator: arguments, input, native name, runtime root.
     var kubectl: @Sendable ([String], Data?, String, String) async throws -> Data
+    /// Writes local images to an archive: names, archive path.
+    var exportImages: @Sendable ([String], String) async throws -> [Image]
+    /// Imports an archive into the node's containerd: archive, native name, runtime root.
+    var importImages: @Sendable (FileHandle, String, String) async throws -> Void
+    /// The ID of the image that Kubernetes would run: reference, native name, runtime root.
+    var imageID: @Sendable (String, String, String) async throws -> String?
 
     static func apple(
         _ binary: String, environment inherited: [String: String] = ProcessInfo.processInfo.environment
@@ -118,6 +124,28 @@ struct KubernetesRuntime: Sendable {
                     throw APIError(502, "kubectl \(args[0]) failed in the cluster node (exit \(result.code))")
                 }
                 return result.stdout
+            },
+            exportImages: { try await exportImages($0, to: $1) },
+            importImages: { archive, id, root in
+                // `ctr` defaults to a transfer service that cannot unpack for the node's native snapshotter.
+                let command = [
+                    "ctr", "--namespace", "k8s.io", "images", "import", "--local", "--snapshotter", "native",
+                ]
+                let result = try await runner(root).run(
+                    ["exec", "-i", id] + command + ["-"], timeout: .seconds(1800), stdin: archive)
+                guard result.code == 0 else {
+                    let reason = String(decoding: result.stderr, as: UTF8.self).split(separator: "\n").last ?? ""
+                    throw APIError(
+                        502, "image import failed in the cluster node (exit \(result.code)): \(reason.prefix(300))")
+                }
+            },
+            imageID: { reference, id, root in
+                let query = [
+                    "crictl", "inspecti", "--output", "go-template", "--template", "{{.status.id}}", reference,
+                ]
+                let result = try await runner(root).run(["exec", id] + query, timeout: .seconds(15))
+                guard result.code == 0 else { return nil }
+                return String(decoding: result.stdout, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
             })
     }
 }

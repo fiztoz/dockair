@@ -7,7 +7,7 @@ struct KubernetesCommand: AsyncParsableCommand {
     static let configuration = CommandConfiguration(
         commandName: "k8s", abstract: "Manage single-node Apple Kubernetes clusters owned by this DockAir directory.",
         subcommands: [
-            Create.self, List.self, Status.self, Kubeconfig.self, Forward.self, Delete.self,
+            Create.self, List.self, Status.self, Kubeconfig.self, Load.self, Forward.self, Delete.self,
         ])
 
     struct Options: ParsableArguments {
@@ -75,6 +75,18 @@ struct KubernetesCommand: AsyncParsableCommand {
         @OptionGroup var options: Options
         @Argument var name: String
         func run() async throws { try await options.execute(.kubeconfig(name)) }
+    }
+
+    struct Load: AsyncParsableCommand {
+        static let configuration = CommandConfiguration(
+            abstract: "Copy local Docker images into the cluster, so pods can run them without a registry.")
+        @OptionGroup var options: Options
+        @Argument(help: "Local cluster name.") var name: String
+        @Argument(help: "Images by name and tag, as docker images lists them.") var images: [String]
+
+        func run() async throws {
+            print(try await options.untilSignal(nil) { try await $0.load(name, images: images) })
+        }
     }
 
     struct Forward: AsyncParsableCommand {

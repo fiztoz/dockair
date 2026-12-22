@@ -1,5 +1,18 @@
 # Swift verification record
 
+## Phase 5.4 local images
+
+December 22, 2026, Apple Silicon, macOS 27.3 (26C62), Apple Container 1.8.0, `kindest/node:v1.35.5` (containerd 2.3.1), kubectl v1.38.0. `make check` passed (1,121 Swift, 183 Node.js, 41 Bun).
+
+Measured first, on one temporary cluster:
+
+- Selecting `linux/arm64` cut the `alpine:3.22` archive from 29,871,616 to 4,147,200 bytes. An archive with every platform also imported.
+- `container exec -i` carried 2 GiB into the node in 3.98 s. Importing `mongo:5.0` (283,026,432 bytes) took 0.88 s.
+- A truncated archive, and a client killed halfway, left no image in the node. Killing the client ended `ctr` within a second.
+- A pod with the default policy for `:latest` failed with `ErrImagePull` although the image was loaded.
+
+`nativeKubernetesLifecycle` passed twice with the new steps (102.082 s, then 65.622 s after review fixes): `dockair k8s load` of a local tag, a pod with `imagePullPolicy: Never`, a second load of another image under the same tag, and a new pod that ran the second image. `nativeKubernetesInterruptedCreate` passed twice (39.918 s and 45.356 s).
+
 ## Exact image names
 
 December 22, 2026, Apple Silicon, macOS 27.3 (26C62), Apple Container 1.8.0, Docker CLI through a private gateway.
