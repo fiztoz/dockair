@@ -4,10 +4,10 @@ import Foundation
 
 extension Gateway {
     /// `docker save`: resolve every selector to exact native store references
-    /// before any native work, then stage Apple's OCI-layout tar privately so
-    /// native failures surface before the 200 response. Apple saves an OCI
-    /// layout, not Docker's legacy archive format. The shared store is only
-    /// read; nothing is pulled implicitly.
+    /// before any native work, then stage an OCI-layout tar privately so
+    /// native failures surface before the 200 response. It is not Docker's
+    /// legacy archive format. The shared store is only read; nothing is
+    /// pulled implicitly.
     func saveImages(_ request: Request, name: String?) async throws -> Response {
         let names = try imageSaveNames(request, name: name)
         let references = try await saveImageReferences(names)

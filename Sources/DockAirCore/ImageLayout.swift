@@ -66,8 +66,8 @@ func archiveSingleLayerImage(
     return try await packImageLayout(staging, in: workspace, timeout: .seconds(600))
 }
 
-/// Tars a staged layout into `name` in the workspace, with no host metadata or
-/// extended attributes, and returns its path.
+/// Tars a staged layout into `name` in the workspace, with no host metadata,
+/// user or extended attributes, and returns its path.
 func packImageLayout(
     _ staging: ImageLayoutStaging, in workspace: ArchiveWorkspace, name: String = "image.tar", timeout: Duration
 ) async throws -> String {
@@ -75,7 +75,9 @@ func packImageLayout(
     _ = try await ProcessRunner(binary: "/usr/bin/tar").checked(
         [
             "--format=pax", "--no-xattrs", "--no-acls", "--no-fflags", "--no-mac-metadata",
-            "-cf", archive, "-C", staging.layout, ".",
+            "--uid", "0", "--gid", "0", "--numeric-owner",
+            // Naming the entries avoids a "./" prefix, which Docker's archives do not have.
+            "-cf", archive, "-C", staging.layout, "oci-layout", "index.json", "blobs",
         ], timeout: timeout)
     return archive
 }

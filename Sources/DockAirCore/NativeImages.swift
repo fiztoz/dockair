@@ -26,11 +26,11 @@ func storedImage(
     throw missingImage(reference)
 }
 
-/// `ClientImage.save` for images that are already resolved.
-func saveStoredImages(_ images: [ClientImage], to archive: String, platform: Platform?) async throws {
+/// `ClientImage.save` of one platform, for images that are already resolved.
+func saveStoredImages(_ images: [ClientImage], to archive: String, platform: Platform) async throws {
     let request = XPCMessage(route: ImagesServiceXPCRoute.imageSave)
     request.set(key: ImagesServiceXPCKeys.imageDescriptions, value: try JSONEncoder().encode(images.map(\.description)))
     request.set(key: ImagesServiceXPCKeys.filePath, value: archive)
-    if let platform { request.set(key: ImagesServiceXPCKeys.ociPlatform, value: try JSONEncoder().encode(platform)) }
+    request.set(key: ImagesServiceXPCKeys.ociPlatform, value: try JSONEncoder().encode(platform))
     try await XPCClient(service: "com.apple.container.core.container-core-images").send(request)
 }

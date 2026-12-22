@@ -1,5 +1,19 @@
 # Swift verification record
 
+## Image save without the absent platforms
+
+December 22, 2026, Apple Silicon, macOS 27.3 (26C62), Apple Container 1.8.0. `make check` passed (1,123 Swift, 183 Node.js, 41 Bun).
+
+Before the fix, `docker save` failed with `content with digest … not found` for 13 of the 22 tagged images on this host: each was pulled for one platform. Apple's `container image save` failed the same way on `redis:7-alpine`.
+
+- `nativePartialImageSaveRoundTrip` loads an image whose index lists an absent platform, saves it, removes it and loads the archive. The image ID and the layer come back. It fails on the old code at the save.
+- Read-only, through a private gateway: all 22 images saved (3.6 GB). Every blob matched its digest, every included manifest was complete, and each root digest was the image ID.
+- `redis:7-alpine` under a temporary tag was saved, untagged, reloaded and run.
+- The archive of `python:3.12-alpine`, which is stored for every platform, has the same file names as Apple's archive.
+- `nativeDockerImageSave` (with `redis:7-alpine`), `nativeDockerCLI`, `nativeDockerImportRoundTrip`, `nativeReusedImageNamesStayExact`, `nativeDockerContainerDiff`, `nativeDockerBuildxDigestOnlyBaseAndTarExport`, `nativeDockerCommitRoundTrip` and the three `nativeDockerLoad…` tests passed.
+
+Not tested: loading such an archive into another Docker engine, and a data directory on a different volume.
+
 ## Phase 5.4 local images
 
 December 22, 2026, Apple Silicon, macOS 27.3 (26C62), Apple Container 1.8.0, `kindest/node:v1.35.5` (containerd 2.3.1), kubectl v1.38.0. `make check` passed (1,121 Swift, 183 Node.js, 41 Bun).

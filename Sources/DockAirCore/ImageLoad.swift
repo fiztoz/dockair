@@ -198,7 +198,7 @@ func splitImageLayout(_ contents: String, workspace: ArchiveWorkspace) throws ->
     var order: [String] = []
     var groups: [String: (descriptor: JSON, names: [String])] = [:]
     for descriptor in descriptors {
-        let digest = try layoutBlobName(descriptor)
+        let digest = try layoutBlobName(descriptor["digest"].string)
         let name = nativeLayoutName(descriptor)
         guard groups[digest] != nil else {
             groups[digest] = (descriptor, [name])
@@ -238,9 +238,8 @@ func nativeLayoutName(_ descriptor: JSON) -> String {
     return "untagged@" + descriptor["digest"].string
 }
 
-/// The hex file name of a descriptor's sha256 blob.
-private func layoutBlobName(_ descriptor: JSON) throws -> String {
-    let digest = descriptor["digest"].string
+/// The hex file name of a sha256 blob.
+func layoutBlobName(_ digest: String) throws -> String {
     let hex = digest.dropFirst(7)
     guard digest.hasPrefix("sha256:"), hex.utf8.count == 64,
         hex.utf8.allSatisfy({ (48...57).contains($0) || (97...102).contains($0) })
@@ -260,7 +259,7 @@ private func reachableLayoutBlobs(_ root: JSON, blobs: String) throws -> Set<Str
     var found: Set<String> = []
     var pending = [root]
     while let descriptor = pending.popLast() {
-        let blob = try layoutBlobName(descriptor)
+        let blob = try layoutBlobName(descriptor["digest"].string)
         var info = stat()
         guard !found.contains(blob), lstat(blobs + "/" + blob, &info) == 0 else { continue }
         found.insert(blob)

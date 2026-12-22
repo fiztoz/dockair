@@ -108,7 +108,8 @@ DockAir targets macOS and Apple's container stack. Swift lets it use public nati
 | SecurityOptions.swift | Moby's `no-new-privileges` parsing; enabled forms are accepted with a create warning because Apple cannot set `NoNewPrivs` |
 | Ulimits.swift | `HostConfig.Ulimits` validation and translation into Apple's `<type>=<soft>:<hard>` process rlimit flags |
 | ImageDelete.swift | `docker rmi` as Moby's `ImageDelete`: name or ID resolution over Apple's store groups, `isSingleReference`, in-use conflicts from native containers (running ones cannot be forced), repository digest-reference cleanup with a last tag, and exact-reference `untagImage` calls; internal names of untagged images are removed without `Untagged` records |
-| ImageSave.swift | Validated image-save selection (exact tags/digests, IDs and repository expansion), native OCI-layout tar through `ContainerRuntime.saveImages`, private staging and response-owned cleanup |
+| ImageSave.swift | Validated image-save selection (exact tags/digests, IDs and repository expansion), private staging and response-owned cleanup |
+| ImageArchive.swift | The OCI-layout tar behind `ContainerRuntime.saveImages`, written from Apple's content store without platforms that are not completely stored |
 | ImageHistory.swift | Read-only OCI history to Docker rows, reverse chronological order with metadata-only layer alignment, current-ID/tag attribution and validation; `NativeRuntime.image` supplies each variant's manifest layer descriptors for blob-size accounting, not filesystem diff sizes |
 | Build.swift, ProcessRunner.swift | Archive validation and bounded native builder invocation |
 | DockerBuildKit.swift, BuildKitTransport.swift, BuildKitWire.swift | Docker-driver HTTP/2 sessions, bounded protocol adaptation, Status and bridge-call ordering after each build's Solve, with `no such job` retries while it runs and acknowledged native image imports |
@@ -119,7 +120,7 @@ DockAir targets macOS and Apple's container stack. Swift lets it use public nati
 
 ## Image names
 
-`storedImage` (NativeImages.swift) resolves every image name in the native adapter by its store reference, comparing normalized forms last because an archive can store a name without its registry. `ClientImage.get` and `ClientImage.save` first match the `com.apple.containerization.image.name` annotation (upstream ClientImage.swift:226–248). `docker load` of an archive written by Apple's service leaves that annotation on the image, and tagging copies it, so after the original name is reused it still leads to the old image. Exports therefore send the already resolved descriptions to the image service. `Utility.containerConfigFromFlags` resolves the name for a new container itself; the adapter compares digests afterwards, retries a concurrent retag, and otherwise refuses the create.
+`storedImage` (NativeImages.swift) resolves every image name in the native adapter by its store reference, comparing normalized forms last because an archive can store a name without its registry. `ClientImage.get` and `ClientImage.save` first match the `com.apple.containerization.image.name` annotation (upstream ClientImage.swift:226–248). `docker load` of an archive written by Apple's service leaves that annotation on the image, and tagging copies it, so after the original name is reused it still leads to the old image. `docker save` therefore starts from the already resolved descriptor, and `k8s load` sends the resolved descriptions to the image service. `Utility.containerConfigFromFlags` resolves the name for a new container itself; the adapter compares digests afterwards, retries a concurrent retag, and otherwise refuses the create.
 
 ## Kubernetes clusters
 

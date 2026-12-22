@@ -700,9 +700,11 @@ public struct NativeRuntime: ContainerRuntime {
     public func saveImages(_ references: [String], to archive: String) async throws {
         try Task.checkCancellation()
         let images = try await ClientImage.list()
-        // Docker API 1.45 selects no platform; Apple writes an OCI-layout tar.
-        try await saveStoredImages(
-            references.map { try DockAirCore.storedImage($0, in: images, config: config) }, to: archive, platform: nil)
+        let selected = try references.map {
+            let image = try DockAirCore.storedImage($0, in: images, config: config)
+            return (reference: image.reference, root: image.description.descriptor)
+        }
+        try await archiveStoredImages(selected, from: RemoteContentStoreClient(), to: archive)
     }
     public func imageBlobSize(_ digest: String) async throws -> Int64 {
         guard let content = try await RemoteContentStoreClient().get(digest: digest) else {
