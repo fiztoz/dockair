@@ -39,6 +39,8 @@ struct KubernetesRuntime: Sendable {
 
     var inventory: @Sendable () async throws -> Inventory
     var invoke: @Sendable ([String], String, String) async throws -> Void
+    /// Boots a stopped node with its existing disk: native name.
+    var start: @Sendable (String) async throws -> Void
     /// Runs the node's own kubectl as cluster administrator: arguments, input, native name, runtime root.
     var kubectl: @Sendable ([String], Data?, String, String) async throws -> Data
     /// Writes local images to an archive: names, archive path.
@@ -103,6 +105,17 @@ struct KubernetesRuntime: Sendable {
                         502, "container cluster \(args[0]) failed (exit \(result.code)); check container cluster list")
                 }
             },
+            start: { id in
+                // `container start` hides cluster nodes and then makes this same call
+                // (upstream ContainerStart.swift), so ask the service directly.
+                let client = ContainerClient()
+                do {
+                    try await client.bootstrap(id: id, stdio: [nil, nil, nil]).start()
+                } catch {
+                    try? await client.stop(id: id)
+                    throw APIError(502, "could not start the cluster node: \(error)")
+                }
+            },
             kubectl: { args, input, id, root in
                 let runner = try await runner(root)
                 var stdin: FileHandle?
@@ -158,6 +171,7 @@ public struct Kubernetes: Sendable {
         case list
         case status(String)
         case kubeconfig(String)
+        case start(String)
         case delete(String)
     }
 
@@ -282,6 +296,13 @@ public struct Kubernetes: Sendable {
             } onCancel: {
                 interrupted.withLock { $0 = true }
             }
+        case .start(let name):
+            // One second of clock precision, and one of margin.
+            let began = Date() - 2
+            let (record, booted) = try await exclusive { try await start(name) }
+            // Outside the lock and cancellable: an interrupted wait leaves the node starting.
+            try await waitUntilReady(name, record, since: booted ? began : .distantPast)
+            return booted ? "Started \(name)" : "\(name) is already running"
         case .delete(let name):
             return try await exclusive { try await delete(name) }
         case .list:
@@ -377,6 +398,80 @@ public struct Kubernetes: Sendable {
                 "cluster \(name) lacks a private kubeconfig; run dockair k8s delete \(name) before recreating it")
         }
         return "Created \(name) (\(record.id))\nKubeconfig: \(path)"
+    }
+
+    private func start(_ name: String) async throws -> (Record, Bool) {
+        let record = try record(name)
+        let inventory = try await runtime.inventory()
+        let state = record.state(inventory)
+        guard record.owned(inventory) else {
+            throw conflict("refusing to start \(name): \(state); inspect \(record.id) manually")
+        }
+        guard state != "running" else { return (record, false) }
+        try await runtime.start(record.id)
+        return (record, true)
+    }
+
+    /// Returns once the API server and cluster DNS answer, as Apple's `create` does.
+    private func waitUntilReady(_ name: String, _ record: Record, since boot: Date) async throws {
+        let deadline = ContinuousClock.now + .seconds(180)
+        var pending = "API server"
+        while true {
+            do {
+                if try await runtime.kubectl(["get", "--raw=/readyz"], nil, record.id, record.root) == Data("ok".utf8) {
+                    pending = "cluster DNS"
+                    // Never leave the new address stored without the restart that applies it.
+                    try await Task { try await repairServiceProxy(record) }.value
+                    if try await answersDNS(record, since: boot) { return }
+                }
+            } catch {
+                // Requests fail while the node boots. The checks below decide when that is final.
+                try Task.checkCancellation()
+            }
+            let state = record.state(try await runtime.inventory())
+            guard state == "running" else { throw APIError(502, "\(name) stopped while starting (\(state))") }
+            guard ContinuousClock.now < deadline else {
+                throw APIError(504, "\(name) is running, but its \(pending) was not ready within 3 minutes")
+            }
+            try await Task.sleep(for: .seconds(1))
+        }
+    }
+
+    /// Each boot gives the node a new address. Apple's entrypoint updates the node's files (upstream
+    /// ClusterHelper.swift:131–163), but kube-proxy reads the API address from a ConfigMap, so Services
+    /// and DNS would stay down. This is the only node and it runs the API server: loopback always works.
+    private func repairServiceProxy(_ record: Record) async throws {
+        let object = ["configmap", "kube-proxy", "--namespace=kube-system"]
+        let stored: Data
+        do {
+            stored = try await runtime.kubectl(["get"] + object + ["--output=json"], nil, record.id, record.root)
+        } catch let error as APIError where error.status == 404 {
+            return  // The cluster uses another Service proxy.
+        }
+        let config = try JSON.decode(stored)["data"]["kubeconfig.conf"].string
+        let fixed = config.replacing(/server: https:\/\/\S+/, with: "server: https://127.0.0.1:6443")
+        guard fixed != config else { return }
+        let change: JSON = ["data": ["kubeconfig.conf": .string(fixed)]]
+        let patch = String(decoding: try change.data(), as: UTF8.self)
+        _ = try await runtime.kubectl(
+            ["patch"] + object + ["--type=merge", "--patch=" + patch], nil, record.id, record.root)
+        _ = try await runtime.kubectl(
+            ["delete", "pods", "--namespace=kube-system", "--selector=k8s-app=kube-proxy", "--wait=false"], nil,
+            record.id, record.root)
+    }
+
+    /// Until the kubelet reports, pods keep the status they had before the node stopped.
+    private func answersDNS(_ record: Record, since boot: Date) async throws -> Bool {
+        let query = ["get", "pods", "--namespace=kube-system", "--selector=k8s-app=kube-dns", "--output=json"]
+        let pods = try JSON.decode(try await runtime.kubectl(query, nil, record.id, record.root))["items"].array
+        return pods.isEmpty
+            || pods.contains { pod in
+                let status = pod["status"]
+                let ready = status["conditions"].array.contains { $0["type"] == "Ready" && $0["status"] == "True" }
+                let started = status["containerStatuses"].array.first?["state"]["running"]["startedAt"].string ?? ""
+                guard ready, let date = try? Date(started, strategy: .iso8601) else { return false }
+                return date >= boot
+            }
     }
 
     private func delete(_ name: String) async throws -> String {

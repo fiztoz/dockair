@@ -7,7 +7,7 @@ struct KubernetesCommand: AsyncParsableCommand {
     static let configuration = CommandConfiguration(
         commandName: "k8s", abstract: "Manage single-node Apple Kubernetes clusters owned by this DockAir directory.",
         subcommands: [
-            Create.self, List.self, Status.self, Kubeconfig.self, Load.self, Forward.self, Delete.self,
+            Create.self, List.self, Status.self, Kubeconfig.self, Start.self, Load.self, Forward.self, Delete.self,
         ])
 
     struct Options: ParsableArguments {
@@ -75,6 +75,14 @@ struct KubernetesCommand: AsyncParsableCommand {
         @OptionGroup var options: Options
         @Argument var name: String
         func run() async throws { try await options.execute(.kubeconfig(name)) }
+    }
+
+    struct Start: AsyncParsableCommand {
+        static let configuration = CommandConfiguration(
+            abstract: "Start a stopped cluster, for example after a reboot, and wait for its API server.")
+        @OptionGroup var options: Options
+        @Argument var name: String
+        func run() async throws { try await options.execute(.start(name)) }
     }
 
     struct Load: AsyncParsableCommand {

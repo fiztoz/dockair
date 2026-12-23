@@ -165,6 +165,74 @@ func nativeKubernetesLifecycle() async throws {
     try FileManager.default.removeItem(atPath: directory)
 }
 
+/// A reboot powers the node off without a shutdown, and the next boot gives it another address.
+@Test(.enabled(if: enabled))
+func nativeKubernetesStartAfterPowerLoss() async throws {
+    let env = ProcessInfo.processInfo.environment
+    let binary = dockairBinary()
+    let kubectl = try executablePath(env["DOCKAIR_TEST_KUBECTL"] ?? "kubectl")
+    let runtime = ProcessRunner(binary: try executablePath(try #require(env["DOCKAIR_TEST_RUNTIME"])))
+    let directory = try temporaryDirectory()
+    var environment = env.filter { ["PATH", "HOME", "USER", "TMPDIR"].contains($0.key) }
+    environment["DOCKAIR_HOME"] = directory
+    environment["DOCKAIR_CONTAINER"] = env["DOCKAIR_TEST_RUNTIME"]
+    let cli = ProcessRunner(binary: binary, environment: environment)
+    let client = ProcessRunner(binary: kubectl, environment: environment)
+    let name = "test-" + String(newID().prefix(10))
+
+    func run(_ args: [String]) async throws -> String {
+        let output = try await cli.checked(["k8s"] + args, timeout: .seconds(800))
+        return String(decoding: output, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+    do {
+        _ = try await run(["create", "--name", name])
+        let path = try await run(["kubeconfig", name])
+        func kube(_ args: [String]) async throws -> String {
+            let options = ["--kubeconfig=" + path, "--cache-dir=" + directory + "/cache", "--request-timeout=15s"]
+            return String(decoding: try await client.checked(options + args, timeout: .seconds(120)), as: UTF8.self)
+        }
+        let address = ["get", "nodes", "--output=jsonpath={.items[0].status.addresses[0].address}"]
+        let serve = "echo served > /tmp/answer; exec httpd -f -p 8080 -h /tmp"
+        _ = try await kube([
+            "create", "deployment", "web", "--image=docker.io/library/busybox:1.37.0", "--", "sh", "-c", serve,
+        ])
+        _ = try await kube(["expose", "deployment", "web", "--port=80", "--target-port=8080"])
+        _ = try await kube(["rollout", "status", "deployment/web", "--timeout=90s"])
+        let before = try await kube(address)
+        _ = try await kube(["create", "configmap", "last", "--from-literal=value=written-before-power-loss"])
+
+        let status = try await run(["status", name]).split(separator: "\n")
+        let native = try #require(status.first { $0.hasPrefix("Native name: ") }).dropFirst("Native name: ".count)
+        // The node ends before this command can report a result.
+        _ = try? await runtime.run(
+            ["exec", String(native), "systemctl", "poweroff", "--force", "--force"], timeout: .seconds(10))
+        try await eventually(timeout: .seconds(20)) { try await run(["status", name]).contains("State: stopped") }
+
+        #expect(try await run(["start", name]) == "Started \(name)")
+        #expect(try await run(["kubeconfig", name]) == path)
+        let after = try await kube(address)
+        #expect(after != before, "the node kept its address, so this run did not test the repair")
+        #expect(try await kube(["get", "configmap", "last", "--output=jsonpath={.data.value}"]).hasPrefix("written"))
+        // A new pod reaches the Service by name, which needs both cluster DNS and kube-proxy.
+        let probe = ["run", "probe", "--image=docker.io/library/busybox:1.37.0", "--restart=Never", "--command", "--"]
+        _ = try await kube(probe + ["wget", "-qO-", "-T", "10", "http://web/answer"])
+        _ = try await kube(["wait", "--for=jsonpath={.status.phase}=Succeeded", "pod/probe", "--timeout=60s"])
+        #expect(try await kube(["logs", "probe"]) == "served\n")
+        #expect(try await run(["start", name]) == "\(name) is already running")
+        _ = try await run(["delete", name])
+    } catch {
+        // Never fall back to native deletion by name. Leave the private receipt for recovery if needed.
+        let result = try? await cli.run(["k8s", "delete", name], timeout: .seconds(180))
+        if result?.code != 0 {
+            Issue.record("Inspect dockair k8s status \(name) --data-dir \(directory) before cleanup")
+            throw error
+        }
+        try? FileManager.default.removeItem(atPath: directory)
+        throw error
+    }
+    try FileManager.default.removeItem(atPath: directory)
+}
+
 /// Ctrl-C must not strand a VM that DockAir then refuses to delete.
 @Test(.enabled(if: enabled))
 func nativeKubernetesInterruptedCreate() async throws {

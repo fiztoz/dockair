@@ -1,6 +1,6 @@
 # Local Kubernetes with DockAir
 
-Apple Container can run a single-node Kubernetes cluster alongside DockAir. The `dockair k8s` command creates, lists and deletes such clusters, each with a private kubeconfig (Phase 5.2), opens their Services on `127.0.0.1` (Phase 5.3) and copies local images into them (Phase 5.4). A pod can run an image built through DockAir **without publishing it or sharing the host image store**. Kubernetes is not part of the Docker API gateway.
+Apple Container can run a single-node Kubernetes cluster alongside DockAir. The `dockair k8s` command creates, lists and deletes such clusters, each with a private kubeconfig (Phase 5.2), opens their Services on `127.0.0.1` (Phase 5.3), copies local images into them (Phase 5.4) and starts them again after a reboot (Phase 5.5). A pod can run an image built through DockAir **without publishing it or sharing the host image store**. Kubernetes is not part of the Docker API gateway.
 
 ## Manage clusters
 
@@ -13,6 +13,7 @@ export KUBECONFIG="$(dockair k8s kubeconfig dev)"
 kubectl get nodes
 dockair k8s load dev myapp:dev             # run a local image without a registry
 dockair k8s forward dev web 8080:80        # Service "web" at http://127.0.0.1:8080
+dockair k8s start dev                      # after a reboot
 dockair k8s delete dev
 ```
 
@@ -24,7 +25,22 @@ dockair k8s delete dev
 
 **Proxies.** `HTTP_PROXY`, `HTTPS_PROXY` and `NO_PROXY` (either case) in your environment reach the node, which pulls its own images. A proxy at `127.0.0.1` on the Mac does not work from inside the node. No other variables are passed on.
 
-**Limits.** Single-node clusters only, with host image sharing off. Deleting a cluster deletes its workloads. Clusters are not stopped with `dockair stop`; they keep running until deleted or until Apple's service stops. Apple Container 1.8.0 has no command to restart a stopped cluster node (`container start` does not find it), so expect to recreate clusters after a reboot. Ingress controllers, external load balancer addresses, persistent volumes and multi-node clusters are not yet covered by DockAir.
+**Limits.** Single-node clusters only, with host image sharing off. Deleting a cluster deletes its workloads. Ingress controllers, external load balancer addresses, persistent volumes and multi-node clusters are not yet covered by DockAir.
+
+## Start a cluster after a reboot
+
+A cluster runs until it is deleted or Apple's service stops, for example when the Mac restarts. `dockair stop` does not affect it. `dockair k8s list` then shows it as `stopped`; `container start` cannot start it, because Apple Container 1.8.0 hides cluster nodes from that command.
+
+```sh
+container system start --disable-kernel-install --timeout 30
+dockair k8s start dev
+```
+
+`start` keeps the node's disk, so Kubernetes objects and images in the node are still there, and the same kubeconfig works. It returns when the API server and cluster DNS answer, about 40 seconds after the boot. On a running cluster it only makes the same checks and repair. Clusters do not start on their own, and open forwards must be started again.
+
+**What it changes in the cluster.** The node gets a new address at each start. Apple updates the node's files, but not the API server address that kube-proxy keeps in the `kube-proxy` ConfigMap, and without it Services and cluster DNS stay down. The first `start` sets that address to `127.0.0.1` and restarts kube-proxy. Later starts need no change. A cluster without that ConfigMap is left alone.
+
+Like `delete`, `start` runs only while the recorded cluster and node still match. Ctrl-C stops the waiting, not the node. If the node cannot take its API port because another program uses it, `start` fails and leaves the cluster stopped.
 
 ## Run a local image
 

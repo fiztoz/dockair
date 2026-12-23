@@ -1,5 +1,19 @@
 # Swift verification record
 
+## Phase 5.5 starting a stopped cluster
+
+December 23, 2026, Apple Silicon, macOS 27.3 (26C62), Apple Container 1.8.0, `kindest/node:v1.35.5`, kubectl v1.38.0, no VPN connected. `make check` passed (1,129 Swift, 183 Node.js, 41 Bun).
+
+Measured first, on one temporary cluster whose node was powered off without a shutdown (`systemctl poweroff --force --force` in the node) three times:
+
+- `ContainerClient.bootstrap` started the node each time and the API server answered after about 5 s. The node's address changed at every boot (`.139`, `.140`, `.141`, `.142`). The published API port and kubeconfig stayed valid, and a ConfigMap written just before the power-off was there.
+- After the first two boots Services and cluster DNS did not recover, for over four minutes in the second. kube-proxy still dialed the first address, from its ConfigMap, and the node had no Service rules.
+- With `127.0.0.1` in that ConfigMap and kube-proxy restarted, 41 rules appeared and DNS answered. The third boot recovered without another change, 40 s after the start.
+
+`nativeKubernetesStartAfterPowerLoss` passed in 80.405 s, in parallel with `nativeKubernetesLifecycle` (73.943 s): power-off, `dockair k8s start`, a changed node address, the same kubeconfig, the ConfigMap, and a new pod that reached a Service by name. `nativeKubernetesInterruptedCreate` passed in 41.206 s. By hand, with another program listening on the cluster's API port, `start` failed with `Address already in use` and left the cluster stopped; it started once the port was free. No cluster or node remained. Offline tests cover ownership, a failed or short-lived boot, an interrupted wait, the kube-proxy change and pod status left from before the stop.
+
+Not tested: an actual reboot of the Mac or a restart of Apple's service.
+
 ## Native matrix on Apple Container 1.8.0
 
 December 23, 2026, Apple Silicon, macOS 27.3 (26C62), Apple Container 1.8.0, Docker CLI with Buildx 0.39.1 and Compose 5.8.1, no VPN connected. Code of `ab2a300`, one `swift test` pass per case, with each result read from its xUnit report. 89 cases passed:

@@ -10,10 +10,18 @@ actor ClusterFixture {
     var calls: [[String]] = []
     var lastConfig = ""
     var id = ""
-    enum Fault { case none, create, noConfig, delete, orphan, offline }
+    enum Fault { case none, create, noConfig, delete, orphan, offline, start }
     var fault = Fault.none
     /// When set, the first inventory after a successful create fails once.
     var outageAfterCreate = false
+    var starts: [String] = []
+    /// Readiness checks that fail after a start. The node stops at `diesAfter` of them.
+    var unreadyChecks = 0
+    var diesAfter = Int.max
+    /// kube-proxy's stored configuration, or nil for a cluster without kube-proxy.
+    var proxyConfig: String?
+    /// Successive answers to the cluster DNS query. The last one repeats.
+    var dnsPods: [JSON] = []
     /// Holds a create open, as Apple's CLI does for about a minute.
     var gate: AsyncStream<Void>?
     /// Services by namespace/name. Kubernetes assigns `backend` as the node port of a new one.
@@ -34,6 +42,7 @@ actor ClusterFixture {
         let runtime = KubernetesRuntime(
             inventory: { try await self.inventory() },
             invoke: { args, config, root in try await self.invoke(args, config, root) },
+            start: { id in try await self.start(id) },
             kubectl: { args, input, id, root in try await self.kubectl(args, input, id, root) },
             exportImages: { names, archive in try await self.export(names, archive) },
             importImages: { archive, id, root in try await self.load(archive, id, root) },
@@ -44,6 +53,24 @@ actor ClusterFixture {
     func fail(_ fault: Fault) { self.fault = fault }
     func failAfterCreate() { outageAfterCreate = true }
     func replace(_ inventory: Inventory) { live = inventory }
+    func setState(_ state: String) {
+        guard let old = live.clusters[id] else { return }
+        live.clusters[id] = .init(
+            created: old.created, version: old.version, state: state, nodes: old.nodes, shared: old.shared)
+    }
+    func boot(unreadyChecks: Int, diesAfter: Int = .max) {
+        self.unreadyChecks = unreadyChecks
+        self.diesAfter = diesAfter
+    }
+    func network(proxyConfig: String?, dnsPods: [JSON]) {
+        self.proxyConfig = proxyConfig
+        self.dnsPods = dnsPods
+    }
+    func start(_ id: String) throws {
+        starts.append(id)
+        if fault == .start { throw APIError(502, "port in use") }
+        setState("running")
+    }
     func hold(_ gate: AsyncStream<Void>) { self.gate = gate }
     func holdRemoval(_ gate: AsyncStream<Void>) { removalGate = gate }
     func serve(_ backend: Int, _ services: [String: JSON]) {
@@ -84,6 +111,29 @@ actor ClusterFixture {
         #expect(root == live.root)
         guard live.nodes[id] != nil else { throw APIError(502, "no node") }
         kubectlCalls.append(args)
+        if args == ["get", "--raw=/readyz"] {
+            unreadyChecks -= 1
+            diesAfter -= 1
+            if diesAfter == 0 { setState("stopped") }
+            guard unreadyChecks < 0 else { throw APIError(502, "not ready") }
+            return Data("ok".utf8)
+        }
+        if args[1] == "configmap" {
+            guard let proxyConfig else { throw APIError(404, "not found") }
+            if args[0] == "patch" {
+                let patch = try JSON.decode(Data(try #require(args.last).dropFirst("--patch=".count).utf8))
+                self.proxyConfig = patch["data"]["kubeconfig.conf"].string
+                return Data()
+            }
+            let config: JSON = ["data": ["kubeconfig.conf": .string(proxyConfig)]]
+            return try config.data()
+        }
+        if args[1] == "pods" {
+            guard args[0] == "get" else { return Data() }
+            let list: JSON = ["items": .array(dnsPods.first.map { [$0] } ?? [])]
+            if dnsPods.count > 1 { dnsPods.removeFirst() }
+            return try list.data()
+        }
         if args[0] == "create" {
             var service = try JSON.decode(try #require(input))
             manifests.append(service)
@@ -375,4 +425,106 @@ let createDev = Kubernetes.Action.create("dev", cpus: 2, memory: "3g")
     #expect(seen.contains { $0 == "KUBECONFIG=\(root)/config" })
     #expect(!seen.contains { $0.hasPrefix("GITHUB_TOKEN") })
     await #expect(throws: APIError.self) { try await runtime.invoke(["create"], root + "/config", "/other") }
+}
+
+@Test func kubernetesStartsAStoppedClusterAndWaitsForItsAPIServer() async throws {
+    let root = try temporaryDirectory()
+    defer { try? FileManager.default.removeItem(atPath: root) }
+    let fixture = ClusterFixture()
+    let client = fixture.client(root)
+    await #expect(throws: APIError.self) { try await client.run(.start("dev")) }
+    _ = try await client.run(createDev)
+    let path = try await client.run(.kubeconfig("dev"))
+    #expect(try await client.run(.start("dev")) == "dev is already running")
+    #expect(await fixture.starts.isEmpty)
+    await fixture.setState("stopped")
+    await fixture.boot(unreadyChecks: 2)
+    #expect(try await client.run(.start("dev")) == "Started dev")
+    #expect(await fixture.starts == [fixture.id])
+    #expect(await fixture.unreadyChecks == -1)
+    #expect(try await client.run(.kubeconfig("dev")) == path)
+}
+
+@Test func kubernetesStartRefusesAClusterItDoesNotOwn() async throws {
+    let root = try temporaryDirectory()
+    defer { try? FileManager.default.removeItem(atPath: root) }
+    let fixture = ClusterFixture()
+    let client = fixture.client(root)
+    _ = try await client.run(createDev)
+    await fixture.setState("stopped")
+    let id = await fixture.id
+    let original = try await fixture.inventory()
+    var replaced = original
+    replaced.nodes[id] = .init(created: Date(), isCluster: true)
+    for changed in [replaced, .init(root: "/another"), .init(root: original.root)] {
+        await fixture.replace(changed)
+        await #expect(throws: APIError.self) { try await client.run(.start("dev")) }
+    }
+    #expect(await fixture.starts.isEmpty)
+}
+
+@Test func kubernetesStartReportsANodeThatFailsOrStops() async throws {
+    let root = try temporaryDirectory()
+    defer { try? FileManager.default.removeItem(atPath: root) }
+    let fixture = ClusterFixture()
+    let client = fixture.client(root)
+    _ = try await client.run(createDev)
+    await fixture.setState("stopped")
+    await fixture.fail(.start)
+    let failed = await #expect(throws: APIError.self) { try await client.run(.start("dev")) }
+    #expect(String(describing: failed).contains("port in use"))
+    await fixture.fail(.none)
+    await fixture.boot(unreadyChecks: 100, diesAfter: 1)
+    let stopped = await #expect(throws: APIError.self) { try await client.run(.start("dev")) }
+    #expect(String(describing: stopped).contains("stopped while starting"))
+    #expect(try await client.run(.status("dev")).contains("State: stopped"))
+}
+
+@Test func kubernetesInterruptedStartLeavesTheClusterUsable() async throws {
+    let root = try temporaryDirectory()
+    defer { try? FileManager.default.removeItem(atPath: root) }
+    let fixture = ClusterFixture()
+    let client = fixture.client(root)
+    _ = try await client.run(createDev)
+    await fixture.setState("stopped")
+    await fixture.boot(unreadyChecks: 1000)
+    let start = Task { try await client.run(.start("dev")) }
+    try await eventually { await fixture.unreadyChecks < 1000 }
+    // The wait holds no lock, so a cluster that never becomes ready can still be deleted.
+    start.cancel()
+    let result = await start.result
+    #expect(throws: CancellationError.self) { try result.get() }
+    #expect(try await client.run(.status("dev")).contains("State: running"))
+    #expect(try await client.run(.delete("dev")) == "Deleted dev")
+}
+
+@Test func kubernetesStartRepairsTheServiceProxyAndWaitsForLiveDNS() async throws {
+    let root = try temporaryDirectory()
+    defer { try? FileManager.default.removeItem(atPath: root) }
+    let fixture = ClusterFixture()
+    let client = fixture.client(root)
+    func pod(ready: String, started: Date) -> JSON {
+        let running: JSON = ["running": ["startedAt": .string(started.formatted(.iso8601))]]
+        let conditions: JSON = [["type": "Ready", "status": .string(ready)]]
+        return ["status": ["conditions": conditions, "containerStatuses": [["state": running]]]]
+    }
+    _ = try await client.run(createDev)
+    await fixture.setState("stopped")
+    let stale = pod(ready: "True", started: Date() - 3600)
+    let config = "clusters:\n- cluster:\n    server: https://192.168.64.139:6443\n  name: default\n"
+    await fixture.network(
+        proxyConfig: config,
+        dnsPods: [stale, pod(ready: "False", started: Date()), pod(ready: "True", started: Date())]
+    )
+    #expect(try await client.run(.start("dev")) == "Started dev")
+    let fixed = config.replacingOccurrences(of: "192.168.64.139", with: "127.0.0.1")
+    #expect(await fixture.proxyConfig == fixed)
+    #expect(await fixture.dnsPods.count == 1)
+    let calls = await fixture.kubectlCalls
+    // One restart applies the change. Later boots find loopback and change nothing.
+    #expect(calls.filter { $0[0] == "delete" }.map { $0[3] } == ["--selector=k8s-app=kube-proxy"])
+    // A cluster that was already running keeps pods from any time.
+    await fixture.network(proxyConfig: fixed, dnsPods: [stale])
+    #expect(try await client.run(.start("dev")) == "dev is already running")
+    #expect(await fixture.kubectlCalls.filter { ["delete", "patch"].contains($0[0]) }.count == 2)
 }
