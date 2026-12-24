@@ -12,6 +12,8 @@ Measured first, on one temporary cluster whose node was powered off without a sh
 
 `nativeKubernetesStartAfterPowerLoss` passed in 80.405 s, in parallel with `nativeKubernetesLifecycle` (73.943 s): power-off, `dockair k8s start`, a changed node address, the same kubeconfig, the ConfigMap, and a new pod that reached a Service by name. `nativeKubernetesInterruptedCreate` passed in 41.206 s. By hand, with another program listening on the cluster's API port, `start` failed with `Address already in use` and left the cluster stopped; it started once the port was free. No cluster or node remained. Offline tests cover ownership, a failed or short-lived boot, an interrupted wait, the kube-proxy change and pod status left from before the stop.
 
+The lock of a `dockair k8s` operation could outlive it: a process that is being spawned shares its parent's open files for a moment, so closing the lock file did not always release it. In a small program that spawned processes meanwhile, the lock was still held after 2,557 of 18,107 closes, and after none with an explicit unlock.
+
 Not tested: an actual reboot of the Mac or a restart of Apple's service.
 
 ## Native matrix on Apple Container 1.8.0

@@ -242,6 +242,26 @@ let createDev = Kubernetes.Action.create("dev", cpus: 2, memory: "3g")
     #expect(await fixture.calls.isEmpty)
 }
 
+/// A process that another task is spawning shares the descriptor until its `exec`, as the copy does here.
+@Test func kubernetesOperationsReleaseALockThatAChildStillShares() async throws {
+    let root = try temporaryDirectory()
+    defer { try? FileManager.default.removeItem(atPath: root) }
+    let client = ClusterFixture().client(root)
+    try client.prepare()
+    var directory = stat()
+    try #require(stat(root + "/k8s", &directory) == 0)
+    let inode = directory.st_ino
+    let copy = try await client.exclusive {
+        let lock = (0..<getdtablesize()).first { fd in
+            var info = stat()
+            return fstat(fd, &info) == 0 && info.st_ino == inode && info.st_mode & S_IFMT == S_IFDIR
+        }
+        return dup(try #require(lock))
+    }
+    defer { close(copy) }
+    try await client.exclusive {}
+}
+
 @Test func kubernetesRefusesReplacementOrUnexpectedWorkers() async throws {
     let root = try temporaryDirectory()
     defer { try? FileManager.default.removeItem(atPath: root) }

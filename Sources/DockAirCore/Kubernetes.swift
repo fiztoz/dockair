@@ -163,6 +163,13 @@ struct KubernetesRuntime: Sendable {
     }
 }
 
+/// Closing alone can leave the file locked: a process that is being spawned at this moment shares the
+/// descriptor until its `exec`.
+func unlockAndClose(_ fd: Int32) {
+    flock(fd, LOCK_UN)
+    close(fd)
+}
+
 /// Local aliases are never passed to the runtime. Persist the intent before
 /// provisioning; an ambiguous result must not become permission to delete.
 public struct Kubernetes: Sendable {
@@ -275,7 +282,7 @@ public struct Kubernetes: Sendable {
         return try await Task {
             let lock = open(directory.path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
             guard lock >= 0 else { throw invalid("cannot open Kubernetes data directory") }
-            defer { close(lock) }
+            defer { unlockAndClose(lock) }
             guard flock(lock, LOCK_EX | LOCK_NB) == 0 else {
                 throw conflict("another dockair k8s operation is in progress")
             }

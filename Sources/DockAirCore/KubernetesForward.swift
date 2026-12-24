@@ -57,7 +57,7 @@ private final class ForwardLease: Sendable {
         self.fd = fd
     }
 
-    deinit { close(fd) }
+    deinit { unlockAndClose(fd) }
 
     static func create(_ path: String, _ contents: Contents) throws -> ForwardLease {
         let fd = open(path, O_RDWR | O_CREAT | O_EXCL | O_CLOEXEC | O_NOFOLLOW, 0o600)
@@ -95,7 +95,7 @@ private final class ForwardLease: Sendable {
     static func held(_ path: String) -> Bool {
         let fd = open(path, O_RDONLY | O_CLOEXEC | O_NOFOLLOW)
         guard fd >= 0 else { return false }
-        defer { close(fd) }
+        defer { unlockAndClose(fd) }
         return flock(fd, LOCK_SH | LOCK_NB) != 0
     }
 
