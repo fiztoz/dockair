@@ -19,6 +19,31 @@ private func fakeContainer(_ directory: String, code: Int32) throws -> String {
     return path
 }
 
+/// A client can also leave before the response starts.
+@Test(arguments: [true, false])
+func classicBuildDeletesItsContext(starts: Bool) async throws {
+    let directory = try temporaryDirectory()
+    defer { try? FileManager.default.removeItem(atPath: directory) }
+    let gateway = Gateway(
+        store: try Store(directory: directory + "/state"), runtime: FixtureRuntime(),
+        containerBinary: try fakeContainer(directory, code: 0))
+    let context = rootfsTar([rootfsTarEntry("Dockerfile", content: Data("FROM scratch\n".utf8))])
+    if starts {
+        try context.write(to: URL(fileURLWithPath: directory + "/context.tar"))
+        let server = try await GatewayServer.start(gateway: gateway, socket: directory + "/docker.sock")
+        let result = try? await ProcessRunner(binary: "/usr/bin/curl").checked(
+            [
+                "--silent", "--unix-socket", server.socket, "--data-binary", "@" + directory + "/context.tar",
+                "http://localhost/build",
+            ], timeout: .seconds(10))
+        await server.stop()
+        #expect(result.map { String(decoding: $0, as: UTF8.self).contains("building with apple") } == true)
+    } else {
+        #expect(await gateway.handle(try Request(method: "POST", uri: "/build", body: context)).stream != nil)
+    }
+    #expect(try FileManager.default.contentsOfDirectory(atPath: directory + "/state/builds") == [])
+}
+
 @Test func classicBuildDefersDefaultBridgeStartupWhilePeerNetworkIsActive() async throws {
     let directory = try temporaryDirectory()
     defer { try? FileManager.default.removeItem(atPath: directory) }

@@ -55,28 +55,24 @@ extension Gateway {
         let settings = try classicBuildSettings(
             builder: builder, environment: buildRunner.environment ?? ProcessInfo.processInfo.environment)
         arguments += settings.arguments
-        let directory = store.directory + "/builds/context-" + newID()
-        try privateDirectory(directory)
-        do {
-            let body = request.body
-            try await Task.detached { _ = try extractBuild(body, to: directory) }.value
-            let file = directory + "/" + clean
-            var info = stat()
-            guard lstat(file, &info) == 0, info.st_mode & S_IFMT == S_IFREG else {
-                throw invalid("Dockerfile does not exist in the build context")
-            }
-            // Apple resolves --file against the CLI's cwd, so this must be absolute.
-            arguments += ["--file", file, "--", directory]
-        } catch {
-            try? FileManager.default.removeItem(atPath: directory)
-            throw error
+        // The response owns the context, so a client that leaves before it starts cannot strand the files.
+        let context = try ArchiveWorkspace(parent: store.directory + "/builds")
+        let directory = context.directory
+        let body = request.body
+        try await Task.detached { _ = try extractBuild(body, to: directory) }.value
+        let file = directory + "/" + clean
+        var info = stat()
+        guard lstat(file, &info) == 0, info.st_mode & S_IFMT == S_IFREG else {
+            throw invalid("Dockerfile does not exist in the build context")
         }
+        // Apple resolves --file against the CLI's cwd, so this must be absolute.
+        arguments += ["--file", file, "--", directory]
         let command = arguments
         let runner = ProcessRunner(binary: buildRunner.binary, environment: settings.environment)
         let runtime = runtime
         let protectDefaultBridge = anchorDefaultNetwork
         return Response(contentType: "application/json") { output in
-            defer { try? FileManager.default.removeItem(atPath: directory) }
+            defer { withExtendedLifetime(context) {} }
             do {
                 if protectDefaultBridge {
                     // The CLI may create its default-network builder if a stopped builder cannot restart.

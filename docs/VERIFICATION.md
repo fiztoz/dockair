@@ -1,5 +1,13 @@
 # Swift verification record
 
+## Build contexts of clients that leave
+
+December 25, 2026, Apple Silicon, macOS 27.3.1 (26C91). `make check` passed (1,134 Swift, 183 Node.js, 41 Bun).
+
+A classic build unpacks its context into `DATA_DIR/builds`. If the client left after that but before the response started, the files stayed there. Now the response owns them, as it does for image save and export. A unit test covers this and a normal build; on `9d11e71` it fails in the first case.
+
+Contexts that an earlier version left behind stay in `~/.dockair/builds`. While DockAir is stopped, everything in that directory can be deleted.
+
 ## LinuxPod on Apple Container 1.8.0
 
 December 25, 2026, Apple Silicon, macOS 27.3.1 (26C91), Apple Container 1.8.0, Containerization 0.60.1, with a VPN as the default route. The bundle from `make pod-bundle` was installed with `install.sh --with-pod` into a private prefix. `runtime/pod/verify-installed-compose.py --dockair PREFIX/bin/dockair` then ran PostgreSQL 17.6 and a Python client in pods, once per profile:
