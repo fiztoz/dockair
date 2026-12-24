@@ -29,18 +29,18 @@ dockair k8s delete dev
 
 ## Start a cluster after a reboot
 
-A cluster runs until it is deleted or Apple's service stops, for example when the Mac restarts. `dockair stop` does not affect it. `dockair k8s list` then shows it as `stopped`; `container start` cannot start it, because Apple Container 1.8.0 hides cluster nodes from that command.
+A cluster runs until it is deleted or Apple's service stops, for example when the Mac restarts. `dockair stop` does not affect it. `container start` cannot start it again, because Apple Container 1.8.0 hides cluster nodes from that command.
 
 ```sh
 container system start --disable-kernel-install --timeout 30
 dockair k8s start dev
 ```
 
-`start` keeps the node's disk, so Kubernetes objects and images in the node are still there, and the same kubeconfig works. It returns when the API server and cluster DNS answer, about 40 seconds after the boot. On a running cluster it only makes the same checks and repair. Clusters do not start on their own, and open forwards must be started again.
+Once Apple's service runs, `dockair k8s list` shows the cluster as `stopped`. `start` keeps the node's disk, so Kubernetes objects and images in the node are still there, and the same kubeconfig works. It returns when the API server and cluster DNS answer, about 40 seconds after the boot. On a running cluster it only makes the same checks and repair. Clusters do not start on their own, and open forwards must be started again. This is tested by cutting the node's power while Apple's service keeps running, not yet with a real restart of the Mac.
 
-**What it changes in the cluster.** The node gets a new address at each start. Apple updates the node's files, but not the API server address that kube-proxy keeps in the `kube-proxy` ConfigMap, and without it Services and cluster DNS stay down. The first `start` sets that address to `127.0.0.1` and restarts kube-proxy. Later starts need no change. A cluster without that ConfigMap is left alone.
+**What it changes in the cluster.** The node can get a new address when it starts. Apple updates the node's files, but not the API server address that kube-proxy keeps in the `kube-proxy` ConfigMap, and without it Services and cluster DNS stay down. `start` sets that address to `127.0.0.1` and restarts kube-proxy once, through the annotation `dockair/api-server` on its DaemonSet's pod template. Later starts need no change. A cluster without that ConfigMap is left alone.
 
-Like `delete`, `start` runs only while the recorded cluster and node still match. Ctrl-C stops the waiting, not the node. If the node cannot take its API port because another program uses it, `start` fails and leaves the cluster stopped.
+Like `delete`, `start` runs only while the recorded cluster and node still match. Ctrl-C stops the waiting, not the node; run `start` again to finish the repair and the checks. If another program listens on the cluster's API port on all interfaces, `start` fails and leaves the cluster stopped. A program that listens there on `127.0.0.1` only is not detected, and `kubectl` on the Mac then reaches that program instead of the cluster.
 
 ## Run a local image
 

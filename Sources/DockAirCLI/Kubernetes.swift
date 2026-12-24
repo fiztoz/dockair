@@ -36,7 +36,7 @@ struct KubernetesCommand: AsyncParsableCommand {
                 task.cancel()
             }
             defer { for source in sources { source.cancel() } }
-            return try await task.value
+            do { return try await task.value } catch is CancellationError { throw ExitCode(130) }
         }
     }
 
@@ -79,10 +79,14 @@ struct KubernetesCommand: AsyncParsableCommand {
 
     struct Start: AsyncParsableCommand {
         static let configuration = CommandConfiguration(
-            abstract: "Start a stopped cluster, for example after a reboot, and wait for its API server.")
+            abstract: "Start a stopped cluster, for example after a reboot, and wait for its API server and DNS.")
         @OptionGroup var options: Options
         @Argument var name: String
-        func run() async throws { try await options.execute(.start(name)) }
+        func run() async throws {
+            try await options.execute(
+                .start(name),
+                interrupted: "Interrupted. \(name) keeps starting; run dockair k8s start \(name) again to wait for it.")
+        }
     }
 
     struct Load: AsyncParsableCommand {

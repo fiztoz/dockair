@@ -2,15 +2,24 @@
 
 ## Phase 5.5 starting a stopped cluster
 
-December 23, 2026, Apple Silicon, macOS 27.3 (26C62), Apple Container 1.8.0, `kindest/node:v1.35.5`, kubectl v1.38.0, no VPN connected. `make check` passed (1,129 Swift, 183 Node.js, 41 Bun).
+Apple Silicon, Apple Container 1.8.0, `kindest/node:v1.35.5`, kubectl v1.38.0. December 23, 2026 on macOS 27.3 (26C62) without a VPN, and December 25 on macOS 27.3.1 (26C91) with a VPN as the default route. `make check` passed (1,133 Swift, 183 Node.js, 41 Bun).
 
-Measured first, on one temporary cluster whose node was powered off without a shutdown (`systemctl poweroff --force --force` in the node) three times:
+Measured first, on December 23, on one temporary cluster whose node was powered off without a shutdown (`systemctl poweroff --force --force` in the node) three times:
 
 - `ContainerClient.bootstrap` started the node each time and the API server answered after about 5 s. The node's address changed at every boot (`.139`, `.140`, `.141`, `.142`). The published API port and kubeconfig stayed valid, and a ConfigMap written just before the power-off was there.
 - After the first two boots Services and cluster DNS did not recover, for over four minutes in the second. kube-proxy still dialed the first address, from its ConfigMap, and the node had no Service rules.
 - With `127.0.0.1` in that ConfigMap and kube-proxy restarted, 41 rules appeared and DNS answered. The third boot recovered without another change, 40 s after the start.
 
-`nativeKubernetesStartAfterPowerLoss` passed in 80.405 s, in parallel with `nativeKubernetesLifecycle` (73.943 s): power-off, `dockair k8s start`, a changed node address, the same kubeconfig, the ConfigMap, and a new pod that reached a Service by name. `nativeKubernetesInterruptedCreate` passed in 41.206 s. By hand, with another program listening on the cluster's API port, `start` failed with `Address already in use` and left the cluster stopped; it started once the port was free. No cluster or node remained. Offline tests cover ownership, a failed or short-lived boot, an interrupted wait, the kube-proxy change and pod status left from before the stop.
+On December 25 `nativeKubernetesStartAfterPowerLoss` passed on the final code in 122.178 s. It cuts the node's power twice:
+
+- The first `dockair k8s start` was interrupted as soon as the node ran and exited 130. A second one found the node running, finished the repair and returned after 37 s. The node had a new address, the kubeconfig was the same, the ConfigMap was there, and a new pod reached a Service by name.
+- After the second power loss `start` took 41 s, and another new pod reached the Service.
+
+`nativeKubernetesLifecycle` (69.381 s, with its Service forwards) and `nativeKubernetesInterruptedCreate` (43.661 s) passed too. No cluster or node remained. By hand on December 23, with another program listening on the cluster's API port, `start` failed with `Address already in use` and left the cluster stopped; it started once the port was free.
+
+Offline tests cover ownership, a CLI that does not match the service, a failed or short-lived boot, a request that the service misses, the kube-proxy change, a kube-proxy restart that fails or is interrupted, and pod status left from before the stop.
+
+A review before the release found that the first version could store the new address, fail to restart kube-proxy and never try again, and that a second `start` could report success before DNS answered.
 
 The lock of a `dockair k8s` operation could outlive it: a process that is being spawned shares its parent's open files for a moment, so closing the lock file did not always release it. In a small program that spawned processes meanwhile, the lock was still held after 2,557 of 18,107 closes, and after none with an explicit unlock.
 

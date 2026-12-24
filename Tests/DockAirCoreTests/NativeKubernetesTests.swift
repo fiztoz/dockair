@@ -203,22 +203,38 @@ func nativeKubernetesStartAfterPowerLoss() async throws {
 
         let status = try await run(["status", name]).split(separator: "\n")
         let native = try #require(status.first { $0.hasPrefix("Native name: ") }).dropFirst("Native name: ".count)
-        // The node ends before this command can report a result.
-        _ = try? await runtime.run(
-            ["exec", String(native), "systemctl", "poweroff", "--force", "--force"], timeout: .seconds(10))
-        try await eventually(timeout: .seconds(20)) { try await run(["status", name]).contains("State: stopped") }
+        func cutPower() async throws {
+            // The node ends before this command can report a result.
+            _ = try? await runtime.run(
+                ["exec", String(native), "systemctl", "poweroff", "--force", "--force"], timeout: .seconds(10))
+            try await eventually(timeout: .seconds(20)) { try await run(["status", name]).contains("State: stopped") }
+        }
+        // A new pod reaches the Service by name, which needs both cluster DNS and kube-proxy.
+        func reachService(from pod: String) async throws {
+            let image = "--image=docker.io/library/busybox:1.37.0"
+            let fetch = ["wget", "-qO-", "-T", "10", "http://web/answer"]
+            _ = try await kube(["run", pod, image, "--restart=Never", "--command", "--"] + fetch)
+            _ = try await kube(["wait", "--for=jsonpath={.status.phase}=Succeeded", "pod/" + pod, "--timeout=60s"])
+            #expect(try await kube(["logs", pod]) == "served\n")
+        }
 
-        #expect(try await run(["start", name]) == "Started \(name)")
+        // The second start finds the node running and must still finish the repair and the checks.
+        try await cutPower()
+        let interrupted = try Command(binary, ["k8s", "start", name], environment)
+        try await eventually(timeout: .seconds(30)) { try await run(["status", name]).contains("State: running") }
+        interrupted.process.interrupt()
+        #expect(try await interrupted.exit(.seconds(10)) == 130)
+        #expect(try await run(["start", name]) == "\(name) is already running")
         #expect(try await run(["kubeconfig", name]) == path)
         let after = try await kube(address)
         #expect(after != before, "the node kept its address, so this run did not test the repair")
         #expect(try await kube(["get", "configmap", "last", "--output=jsonpath={.data.value}"]).hasPrefix("written"))
-        // A new pod reaches the Service by name, which needs both cluster DNS and kube-proxy.
-        let probe = ["run", "probe", "--image=docker.io/library/busybox:1.37.0", "--restart=Never", "--command", "--"]
-        _ = try await kube(probe + ["wget", "-qO-", "-T", "10", "http://web/answer"])
-        _ = try await kube(["wait", "--for=jsonpath={.status.phase}=Succeeded", "pod/probe", "--timeout=60s"])
-        #expect(try await kube(["logs", "probe"]) == "served\n")
-        #expect(try await run(["start", name]) == "\(name) is already running")
+        try await reachService(from: "first")
+
+        // The repair lasts.
+        try await cutPower()
+        #expect(try await run(["start", name]) == "Started \(name)")
+        try await reachService(from: "second")
         _ = try await run(["delete", name])
     } catch {
         // Never fall back to native deletion by name. Leave the private receipt for recovery if needed.
