@@ -92,7 +92,7 @@ struct ORASRegistryClient: ContentClient {
             name: name, contentStore: content, client: self, ingestDir: ingest.ingestDir, progress: progress)
         do {
             let descriptor = try await operation.import(
-                root: root, matcher: createPlatformMatcher(for: nativePlatform(selection)))
+                root: root, matcher: createPlatformMatcher(for: imagePlatform(selection)))
             _ = try await content.completeIngestSession(ingest.id)
             return (descriptor, selection)
         } catch {

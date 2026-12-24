@@ -339,6 +339,16 @@ private final class HTTPHandler: ChannelInboundHandler, RemovableChannelHandler,
     }
 }
 
+/// Docker clients send every saved login in one header of a classic build, and an Amazon ECR login takes
+/// more than 3 KB. Go's server, and so Moby, reads 1 MiB of headers (net/http `DefaultMaxHeaderBytes`).
+let maxHeaderBytes = 1 << 20
+private let headerLimits: NIOHTTPDecoderLimitConfiguration = {
+    var limits = NIOHTTPDecoderLimitConfiguration()
+    limits.maxHeaderFieldSize = maxHeaderBytes
+    limits.maxHeaderListSize = maxHeaderBytes
+    return limits
+}()
+
 public final class GatewayServer: Sendable {
     private let group: MultiThreadedEventLoopGroup
     private let channel: any Channel
@@ -386,7 +396,9 @@ public final class GatewayServer: Sendable {
                         try channel.pipeline.syncOperations.addHandler(
                             HTTPResponseEncoder(configuration: configuration), name: "http-encoder")
                         try channel.pipeline.syncOperations.addHandler(
-                            ByteToMessageHandler(HTTPRequestDecoder(leftOverBytesStrategy: .forwardBytes)),
+                            ByteToMessageHandler(
+                                HTTPRequestDecoder(
+                                    leftOverBytesStrategy: .forwardBytes, limitConfiguration: headerLimits)),
                             name: "http-decoder")
                         try channel.pipeline.syncOperations.addHandler(
                             HTTPHandler(gateway: gateway, connections: connections))

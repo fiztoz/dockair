@@ -121,12 +121,13 @@ The [Java example](../examples/testcontainers-java) runs Testcontainers for Java
 | `ModulesTest.apacheKafka` | `apache/kafka:3.9.1` | `KafkaContainer`; produce and consume from the host |
 | `ModulesTest.confluentKafka` | `confluentinc/cp-kafka:7.9.2` | `ConfluentKafkaContainer`; produce and consume from the host |
 
-Five gateway fixes came out of this client:
+Six gateway fixes came out of this client:
 - `/info` ServerVersion must be a Docker release of at least 1.6.0, so DockAir reports Docker Engine 26.1.0.
 - Every pull must end with Moby's `Downloaded newer image` or `Image is up to date`.
 - A classic build's image ID is read only from `Successfully built`.
 - Exec create bodies repeat the container as `containerId`.
 - Ryuk is privileged by default; DockAir now gives a privileged container every capability inside its own VM.
+- docker-java sends the logins that are written in your Docker config with a classic build; DockAir uses only the one for an image's registry. docker-java does not send a login that a credential helper such as the macOS Keychain stores. With `withDockerfile(path)`, Testcontainers makes up for that: it uses that login to pull the `FROM` images itself. Otherwise, for example for `COPY --from=IMAGE`, pull a private image with `docker pull` first. [Private base images](COMPATIBILITY.md#deliberate-limits)
 
 See [VERIFICATION.md](VERIFICATION.md).
 
@@ -192,7 +193,7 @@ Seven gateway fixes came out of this client:
 
 See [VERIFICATION.md](VERIFICATION.md).
 
-**Saved registry logins and builds:** docker-py sends every login in your Docker config with a classic build, and DockAir answers `501` to a build that carries credentials. If `DockerImage` or `images.build` fails with `per-request registry authentication for classic builds`, point `DOCKER_CONFIG` at a directory whose `config.json` is `{}`, or build with `docker buildx build`. An empty directory is not enough: docker-py then reads `~/.docker/config.json`. Your Docker contexts live in the directory you replace, so also select the gateway with `DOCKER_HOST` (`eval "$(dockair env)"`).
+**Saved registry logins and builds:** docker-py sends every login in your Docker config with a classic build. DockAir uses the one for a base image's registry and ignores the rest. [Private base images](COMPATIBILITY.md#deliberate-limits)
 
 **`localhost` and IPv6:** published ports listen on IPv4 only. A client that resolves `localhost` to `::1` and does not try the next address is refused. kafka-python 3.0.13 does this on macOS; set `TESTCONTAINERS_HOST_OVERRIDE=127.0.0.1` for it.
 

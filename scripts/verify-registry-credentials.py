@@ -434,8 +434,148 @@ print(json.dumps([inspect(ref) for ref in sys.argv[1:]]))
           "followed a retag, preserved the digest pin, and fetched no layers", flush=True)
 
 
+def verify_classic_build(work, sock, env, host, repo, marker, guest, cert, password, wrong, challenge, read_log, cli,
+                         cleanup):
+    """Private bases for `docker build` without BuildKit. Only Docker's X-Registry-Config carries the login."""
+    registry = RegistryControl(host, cert, password, challenge, repo)
+    name = host + "/" + repo
+    output = "dockair-classic-" + marker + ":"
+    context = work / "context"
+    context.mkdir()
+    (context / "local").write_text("local " + marker)
+    env["DOCKER_BUILDKIT"] = "0"
+
+    def upload(media, data):
+        registry.upload_blob(data)
+        return {"mediaType": OCI + media, "digest": digest(data), "size": len(data)}
+
+    def publish(tag, media, manifest):
+        data = compact({"schemaVersion": 2, "mediaType": OCI + media, **manifest})
+        registry.write_manifest(tag or digest(data), OCI + media, data)
+        return {"mediaType": OCI + media, "digest": digest(data), "size": len(data)}
+
+    def seed(tag, text, architecture="arm64"):
+        """An image that exists only on the registry, with its text in /proof.txt."""
+        layer = tar({"proof.txt": text.encode(), "fixture": guest.read_bytes()}, executables=("fixture",))
+        platform = {"os": "linux", "architecture": architecture}
+        if architecture == "arm":
+            platform["variant"] = "v7"
+        config = compact({**platform, "config": {}, "rootfs": {"type": "layers", "diff_ids": [digest(layer)]}})
+        entry = publish(tag, "manifest.v1+json", {
+            "config": upload("config.v1+json", config),
+            "layers": [upload("layer.v1.tar+gzip", gzip.compress(layer, mtime=0))]})
+        return dict(entry, platform=platform)
+
+    def save(server, user, secret):
+        subprocess.run([str(FIXTURE / "docker-credential-dockair-fixture"), "store"], env=env, check=True, timeout=5,
+                       input=compact({"ServerURL": server, "Username": user, "Secret": secret}))
+
+    def build(tag, dockerfile, *options, success=True):
+        (context / "Dockerfile").write_text(dockerfile)
+        return cli("build", "-t", output + tag, *options, str(context), success=success)
+
+    def files(tag):
+        saved = subprocess.run(["docker", "save", output + tag], env=env, capture_output=True, check=True, timeout=60)
+        found = {}
+        with tarfile.open(fileobj=io.BytesIO(saved.stdout)) as archive:
+            def read(entry):
+                return archive.extractfile("blobs/" + entry["digest"].replace(":", "/")).read()
+
+            manifest = json.load(archive.extractfile("index.json"))
+            while "manifests" in manifest:
+                manifest = json.loads(read(next(
+                    entry for entry in manifest["manifests"]
+                    if entry.get("platform", {}).get("architecture", "arm64") == "arm64")))
+            for layer in manifest["layers"]:
+                with tarfile.open(fileobj=io.BytesIO(read(layer))) as content:
+                    found.update({entry.name: content.extractfile(entry).read().decode()
+                                  for entry in content if entry.isfile() and entry.name != "fixture"})
+        return found
+
+    def reads():
+        return read_log.read_text().splitlines() if read_log.exists() else []
+
+    first = seed("base", "first " + marker)
+    seed("tools", "tools " + marker)
+    # No container here can run the last two, but a build can copy files from them.
+    platforms = [seed(None, arch + " " + marker, arch) for arch in ("arm64", "amd64", "386", "arm")]
+    publish("multi", "index.v1+json", {"manifests": platforms})
+    base, tools, multi, staged, direct = [name + ":" + tag for tag in ("base", "tools", "multi", "staged", "direct")]
+    pinned = name + "@" + first["digest"]
+    outputs = [output + tag for tag in ("unrelated", "stages", "pinned", "mounted", "stored", "refreshed")]
+
+    def remove_images():
+        for reference in [*outputs, base, tools, multi, staged, direct, pinned]:
+            if gateway(sock, "GET", "/images/" + reference + "/json")[0] == 200:
+                cli("image", "rm", reference)
+    cleanup.callback(remove_images)
+
+    # Docker sends every saved login with every build. None of these two belongs to an image here.
+    save("other.invalid", "fixture", wrong)
+    save("token.invalid", "<token>", wrong)
+    build("unrelated", "FROM scratch\nCOPY local /local\n")
+    require(files("unrelated") == {"local": "local " + marker}, "unexpected files in the build without a private base")
+    save(host, "fixture", wrong)
+    message = build("stages", f"FROM {base}\n", success=False)
+    require("could not pull " + base + " with the client's registry login" in message and "401" in message,
+            "unexpected refusal of a wrong password: " + message[-1000:])
+    require(gateway(sock, "GET", "/images/" + base + "/json")[0] == 404, "a refused build stored the private base")
+    print("PASS  Classic build ignored logins for other registries and reported a wrong password", flush=True)
+
+    save(host, "fixture", password)
+    build("stages", f"""ARG BASE
+FROM --platform=amd64 {multi} AS other
+FROM --platform=linux/386 {multi} AS x86
+FROM --platform=linux/arm/v7 {multi} AS arm
+FROM ${{BASE}}
+COPY --from={tools} /proof.txt /tools
+COPY --from=other /proof.txt /amd64
+COPY --from=x86 /proof.txt /386
+COPY --from=arm /proof.txt /arm
+COPY --from={multi} /proof.txt /arm64
+COPY local /local
+""", "--build-arg", "BASE=" + base)
+    expected = {key: key + " " + marker for key in ("tools", "amd64", "386", "arm", "arm64", "local")}
+    require(files("stages") == dict(expected, **{"proof.txt": "first " + marker}), "wrong files from the private images")
+    for tag in ("base", "tools", "multi"):
+        require(f"HEAD true {registry.path}/manifests/{tag}" in reads(), "no authenticated request for " + tag)
+    build("pinned", f"FROM {pinned}\n")
+    require(files("pinned") == {"proof.txt": "first " + marker}, "wrong files from the pinned base")
+    print("PASS  Classic build used private bases by build argument and digest, a COPY --from image and other platforms",
+          flush=True)
+
+    # The builder must not know the mounted images yet: it would use its cache.
+    for tag in ("staged", "direct"):
+        seed(tag, tag + " " + marker)
+    run = 'RUN --mount=type=bind,from=%s,target=/tools ["/fixture", "print-proof"]\n'
+    build("mounted", f"FROM {staged} AS tools\nFROM {base}\n" + run % "tools")
+    cli("pull", direct)
+    require("failed to do request" in build("mounted", f"FROM {base}\n" + run % direct, success=False),
+            "BuildKit did not fetch a directly mounted image by itself; update the limit in docs/COMPATIBILITY.md")
+    print("PASS  Classic build mounted a private image through a stage", flush=True)
+
+    seed("base", "second " + marker)
+    before = len(reads())
+    # A stored image needs no login, so a token that DockAir cannot use does not matter.
+    save(host, "<token>", wrong)
+    build("stored", f"FROM {base}\n")
+    require(files("stored") == {"proof.txt": "first " + marker} and len(reads()) == before,
+            "a stored base was not used, or the build asked the registry for it")
+    save(host, "fixture", password)
+    build("refreshed", f"FROM {base}\n", "--pull")
+    require(files("refreshed") == {"proof.txt": "second " + marker}, "--pull did not fetch the moved tag")
+    # The builder still has the layers of the old image. It must want the new ones, which it cannot fetch.
+    seed("staged", "moved " + marker)
+    before = len(reads())
+    message = build("mounted", f"FROM {base}\n" + run % staged, "--pull", success=False)
+    require("failed to do request" in message and f"HEAD true {registry.path}/manifests/staged" in reads()[before:],
+            "--pull did not refresh a mounted image: " + message[-1000:])
+    remove_images()
+    print("PASS  Classic build used a stored private base, and --pull fetched the moved tag with the login", flush=True)
+
+
 def verify(work, binary, registry_bin, guest, challenge, oras=None, keychain_helper=None, distribution_sdk=None,
-           compose_refresh=None):
+           compose_refresh=None, classic_build=False):
     marker = secrets.token_hex(10)
     # Docker CLI 29.10.0's device manager supplies the generated AutoPAT in AuthConfig.Password.
     password = "dckr_pat_" + secrets.token_urlsafe(32)
@@ -501,7 +641,8 @@ def verify(work, binary, registry_bin, guest, challenge, oras=None, keychain_hel
         read_log = work / "registry-reads"
         registry = subprocess.Popen([str(registry_bin), str(cert), str(key), "basic" if keychain_helper else challenge],
                                     env=dict(env, DOCKAIR_FIXTURE_PASSWORD=password, DOCKAIR_FIXTURE_REPOSITORY=repo,
-                                             DOCKAIR_FIXTURE_READ_LOG=str(read_log) if distribution_sdk or compose_refresh else "",
+                                             DOCKAIR_FIXTURE_READ_LOG=str(read_log)
+                                             if distribution_sdk or compose_refresh or classic_build else "",
                                              DOCKAIR_FIXTURE_REQUESTS=str(requests),
                                              DOCKAIR_FIXTURE_REFRESH=legacy, DOCKAIR_FIXTURE_ACCESS=preissued),
                                     stdout=subprocess.PIPE, text=True)
@@ -565,6 +706,10 @@ def verify(work, binary, registry_bin, guest, challenge, oras=None, keychain_hel
         if distribution_sdk:
             verify_distribution(sock, env, host, repo, archive, marker, cert, password, challenge,
                                 distribution_sdk, cli, read_log, checked_output)
+            return
+        if classic_build:
+            verify_classic_build(work, sock, env, host, repo, marker, guest, cert, password, wrong, challenge, read_log,
+                                 cli, cleanup)
             return
         if keychain_helper:
             env["DOCKAIR_KEYCHAIN_FIXTURE_TRACE"] = str(work / "keychain-actions")
@@ -734,6 +879,8 @@ def main():
                         help="test only Docker SDK distribution inspection using this Python with docker installed")
     parser.add_argument("--compose-refresh", choices=["docker", "dockair"],
                         help="test timed image refreshes with the selected Compose client")
+    parser.add_argument("--classic-build", action="store_true",
+                        help="test only classic builds from private bases (needs a running Apple builder)")
     parser.add_argument("--oras", type=Path, help="absolute ORAS 1.4.0 executable for the opt-in tokens case")
     args = parser.parse_args()
     if args.compose_refresh:
@@ -743,6 +890,9 @@ def main():
     if args.distribution_sdk:
         require(args.distribution_sdk.is_file() and args.challenge in ("basic", "bearer", "both"),
                 "--distribution-sdk needs a Docker SDK interpreter and the basic, bearer or both challenge")
+    if args.classic_build:
+        require(not args.distribution_sdk and not args.compose_refresh and args.challenge in ("basic", "bearer", "both"),
+                "--classic-build runs alone with the basic, bearer or both challenge")
     if args.challenge == "tokens":
         require(args.oras and args.oras.is_absolute() and os.access(args.oras, os.X_OK),
                 "--challenge tokens needs --oras /absolute/path/to/oras")
@@ -761,7 +911,8 @@ def main():
             directory = work / mode
             directory.mkdir()
             verify(directory, args.dockair.resolve(), registry.resolve(), guest, mode, args.oras, keychain_helper,
-                   args.distribution_sdk.absolute() if args.distribution_sdk else None, args.compose_refresh)
+                   args.distribution_sdk.absolute() if args.distribution_sdk else None, args.compose_refresh,
+                   args.classic_build)
     print("PASS  Disposable native image tags, registry, credentials and local TLS material cleaned up")
 
 

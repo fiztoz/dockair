@@ -341,18 +341,3 @@ public actor Gateway {
         ])
     }
 }
-
-func checkRegistryAuth(_ request: Request) throws {
-    let unsupportedAuth = unsupported("per-request registry authentication for classic builds; use docker buildx build")
-    if try DockerRegistryCredentials.header(request) != nil {
-        throw unsupportedAuth
-    }
-    if let header = request.headers["x-registry-config"], !header.isEmpty {
-        guard case .object(let registries) = try DockerRegistryCredentials.decodeHeader(header) else {
-            throw invalid("invalid registry configuration header")
-        }
-        for auth in registries.values where try DockerRegistryCredentials.parse(auth) != nil {
-            throw unsupportedAuth
-        }
-    }
-}

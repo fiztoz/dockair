@@ -5,7 +5,7 @@ import Testing
 
 /// A fake `container` that records its arguments, prints progress and
 /// optionally fails, standing in for Apple's build plugin.
-private func fakeContainer(_ directory: String, code: Int32) throws -> String {
+func fakeContainer(_ directory: String, code: Int32) throws -> String {
     let path = directory + "/container"
     try """
     #!/bin/sh

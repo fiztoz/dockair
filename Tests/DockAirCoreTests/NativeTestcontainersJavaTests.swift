@@ -46,6 +46,13 @@ private func runJavaTestcontainers(cachedDefaults: Bool) async throws {
     environment["DOCKER_HOST"] = "unix://" + server.socket
     environment["DOCKER_CONFIG"] = directory + "/docker-config"
     try privateDirectory(environment["DOCKER_CONFIG"]!)
+    // docker-java sends every saved login with a classic build, and null for each field without a value.
+    // A credential helper leaves an empty entry like this one for Docker Hub.
+    let login = Data("fixture:unused".utf8).base64EncodedString()
+    let saved: JSON = [
+        "auths": ["https://index.docker.io/v1/": [:], "registry.invalid": ["auth": .string(login)]]
+    ]
+    try saved.data().write(to: URL(fileURLWithPath: environment["DOCKER_CONFIG"]! + "/config.json"))
     let jvmHome = directory + "/jvm-home"
     try privateDirectory(jvmHome)
     let settings = directory + "/settings.xml"

@@ -31,9 +31,11 @@ func nativeTestcontainersPython() async throws {
     environment["DOCKER_CONFIG"] = directory + "/docker-config"
     environment["PYTHONDONTWRITEBYTECODE"] = "1"
     try privateDirectory(environment["DOCKER_CONFIG"]!)
-    // Without a file here docker-py reads ~/.docker/config.json and sends every saved registry
-    // login with a classic build (docker/utils/config.py find_config_file), which DockAir refuses.
-    try Data("{}".utf8).write(to: URL(fileURLWithPath: environment["DOCKER_CONFIG"]! + "/config.json"))
+    // docker-py sends every saved login with a classic build. The file also keeps it from reading
+    // ~/.docker/config.json (docker/utils/config.py find_config_file).
+    let login = Data("fixture:unused".utf8).base64EncodedString()
+    let saved: JSON = ["auths": ["registry.invalid": ["auth": .string(login)]]]
+    try saved.data().write(to: URL(fileURLWithPath: environment["DOCKER_CONFIG"]! + "/config.json"))
     @Sendable func cleanup() async {
         await server.stop()
         for record in store.snapshot().containers.values { try? await runtime.delete(record.runtimeName, force: true) }

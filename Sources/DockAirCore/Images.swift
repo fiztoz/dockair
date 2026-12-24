@@ -181,31 +181,14 @@ extension Gateway {
         _ = try nativePlatform(request.value("platform"))
         let reference = ref
         let runtime = runtime
-        let authenticatedName = try credentials?.matching(runtime.normalizeImageReference(reference))
-        let parent = store.directory
+        _ = try credentials?.matching(runtime.normalizeImageReference(reference))
         return Response(contentType: "application/json") { output in
             do {
                 try await output.json(["status": .string("Pulling \(reference) with Apple Container")])
-                var platform = request.value("platform")
                 let before = (try? await runtime.image(reference))?["configuration"]["descriptor"]["digest"].string
-                let pulled: LoadedImage?
-                if let credentials, let authenticatedName {
-                    (platform, pulled) = try await credentials.pull(
-                        authenticatedName, platform: platform, parent: parent, runtime: runtime,
-                        progress: { progress in try? await output.json(progress.docker) })
-                } else {
-                    if platform.isEmpty {
-                        platform = try defaultPullPlatform(try await runtime.imagePlatforms(reference))
-                    }
-                    pulled = try await runtime.pullWithIdentity(reference, platform: platform) { progress in
-                        try? await output.json(progress.docker)
-                    }
-                }
-                let snapshot = try? await runtime.image(reference)
-                if let pulled, pulled.descriptor?["digest"] == snapshot?["configuration"]["descriptor"]["digest"] {
-                    try await self.recordImageUpdates([pulled])
-                }
-                await self.emitImageTransfer("pull", reference: reference, snapshot: snapshot, platform: platform)
+                let snapshot = try await self.transferImage(
+                    reference, platform: request.value("platform"), credentials: credentials
+                ) { progress in try? await output.json(progress.docker) }
                 try await output.json(["id": "image", "status": "Pull complete"])
                 // Moby's final line (daemon/containerd/image_pull.go compares the digests too);
                 // docker-java's pull callback requires one of these two.
@@ -224,6 +207,29 @@ extension Gateway {
                 ])
             }
         }
+    }
+    /// Pulls with the client's login, or through Apple's image service and its own logins. Returns
+    /// the image that `reference` names afterwards.
+    func transferImage(
+        _ reference: String, platform requested: String, credentials: DockerRegistryCredentials?,
+        progress: @escaping @Sendable (ImagePullProgress) async -> Void
+    ) async throws -> JSON? {
+        var platform = requested
+        let pulled: LoadedImage?
+        if let credentials {
+            let name = try credentials.matching(runtime.normalizeImageReference(reference))
+            (platform, pulled) = try await credentials.pull(
+                name, platform: platform, parent: store.directory, runtime: runtime, progress: progress)
+        } else {
+            if platform.isEmpty { platform = try defaultPullPlatform(try await runtime.imagePlatforms(reference)) }
+            pulled = try await runtime.pullWithIdentity(reference, platform: platform, progress: progress)
+        }
+        let snapshot = try? await runtime.image(reference)
+        if let pulled, pulled.descriptor?["digest"] == snapshot?["configuration"]["descriptor"]["digest"] {
+            try recordImageUpdates([pulled])
+        }
+        emitImageTransfer("pull", reference: reference, snapshot: snapshot, platform: platform)
+        return snapshot
     }
     func imageRoute(_ request: Request, tail: String) async throws -> Response {
         var tail = tail

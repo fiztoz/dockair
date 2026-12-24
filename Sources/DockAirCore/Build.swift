@@ -12,7 +12,7 @@ let extractWriteChunkBytes = 16 << 20
 
 extension Gateway {
     func build(_ request: Request) async throws -> Response {
-        try checkRegistryAuth(request)
+        let logins = try BuildRegistryLogins(request)
         let allowed: Set<String> = [
             "dockerfile", "t", "q", "nocache", "rm", "forcerm", "pull", "buildargs", "labels", "target", "platform",
             "version",
@@ -25,6 +25,7 @@ extension Gateway {
         let dockerfile = request.value("dockerfile").isEmpty ? "Dockerfile" : request.value("dockerfile")
         let clean = try archivePath(dockerfile)
         var arguments = ["build", "--progress", "plain"]
+        var buildArguments: [String: String] = [:]
         let tags = request.query["t"] ?? []
         for tag in tags {
             try checkReference(tag)
@@ -38,14 +39,14 @@ extension Gateway {
                     throw unsupported("build values inherited from host environment")
                 }
                 arguments += [flag, key + "=" + value]
+                if flag == "--build-arg" { buildArguments[key] = value }
             }
         }
         // Apple's `container build --quiet` never exits (apple/container#2387),
         // so quiet builds run normally and DockAir withholds the progress stream.
         let quiet = request.flag("q")
-        for (key, flag) in [("nocache", "--no-cache"), ("pull", "--pull")] where request.flag(key) {
-            arguments.append(flag)
-        }
+        if request.flag("nocache") { arguments.append("--no-cache") }
+        let refresh = request.flag("pull")
         for key in ["target", "platform"] where !request.value(key).isEmpty {
             arguments += ["--" + key, request.value(key)]
         }
@@ -65,15 +66,46 @@ extension Gateway {
         guard lstat(file, &info) == 0, info.st_mode & S_IFMT == S_IFREG else {
             throw invalid("Dockerfile does not exist in the build context")
         }
+        var images: [BuildImage] = []
+        var unread: String?
+        if !logins.isEmpty, info.st_size < maxDockerfileBytes {
+            let platforms = classicBuildPlatforms(request.value("platform"), environment: settings.environment)
+            let target = request.value("target")
+            let declared = buildArguments
+            let reading = Task.detached { () throws -> [BuildImage] in
+                let text = String(decoding: try Data(contentsOf: URL(fileURLWithPath: file)), as: UTF8.self)
+                return try platforms.flatMap {
+                    try dockerfileImages(text, arguments: declared, platform: $0, target: target)
+                }
+            }
+            do { images = try await reading.value } catch { unread = String(describing: error) }
+        }
+        let pulls = try await logins.pulls(for: images, refresh: refresh, runtime: runtime)
+        if refresh, pulls.isEmpty { arguments.append("--pull") }
         // Apple resolves --file against the CLI's cwd, so this must be absolute.
         arguments += ["--file", file, "--", directory]
         let command = arguments
         let runner = ProcessRunner(binary: buildRunner.binary, environment: settings.environment)
         let runtime = runtime
         let protectDefaultBridge = anchorDefaultNetwork
-        return Response(contentType: "application/json") { output in
+        return Response(contentType: "application/json") { [unread] output in
             defer { withExtendedLifetime(context) {} }
+            let withheld = Mutex(Data())
             do {
+                // The builder reports an error in the Dockerfile, but it knows nothing of DockAir's limits.
+                if let unread {
+                    let note = "Building without the client's registry logins: \(unread)\n"
+                    if quiet {
+                        withheld.withLock { $0 = Data(note.utf8) }
+                    } else {
+                        try await output.json(["stream": .string(note)])
+                    }
+                }
+                for pull in pulls {
+                    // A quiet build writes nothing here that would notice that the client left.
+                    try Task.checkCancellation()
+                    try await self.pullForBuild(pull, output: quiet ? nil : output)
+                }
                 if protectDefaultBridge {
                     // The CLI may create its default-network builder if a stopped builder cannot restart.
                     // Re-read the inventory after the context has been extracted and the stream has opened.
@@ -82,7 +114,6 @@ extension Gateway {
                         try checkDefaultBridgeAvailability(native)
                     }
                 }
-                let withheld = Mutex(Data())
                 let code = try await runner.stream(command) { _, data in
                     guard quiet else {
                         return try await output.json(["stream": .string(String(decoding: data, as: UTF8.self))])
@@ -126,6 +157,41 @@ extension Gateway {
             }
         }
     }
+}
+
+extension Gateway {
+    private func pullForBuild(_ pull: BuildPull, output: HTTPOutput?) async throws {
+        let source = pull.login == nil ? "Apple Container" : "the client's registry login"
+        try await output?.json(["status": .string("Pulling \(pull.reference) with \(source)")])
+        let pulled: JSON?
+        do {
+            pulled = try await transferImage(pull.reference, platform: pull.platform, credentials: pull.login) {
+                try? await output?.json($0.docker)
+            }
+        } catch {
+            let reason =
+                pull.login == nil ? String(describing: error) : DockerRegistryCredentials.transferError(error)
+            throw APIError(502, "could not pull \(pull.reference) with \(source): \(reason)")
+        }
+        // The builder looks the image up again, by the name that it uses. Never build from another one.
+        let found = try await runtime.imageFoundByApple(pull.name)
+        guard found.digest == pulled?["configuration"]["descriptor"]["digest"].string else {
+            throw APIError(
+                409,
+                "Apple Container resolves \(pull.name) to a different image, \(found.reference). Remove that"
+                    + " image, or give the new one another name with docker tag and use that in the Dockerfile")
+        }
+    }
+}
+
+/// The platforms that Apple's CLI builds for. Its `--platform` takes a list, and a request can leave them to
+/// the CLI, which then reads the gateway's environment (container 1.8.0 BuildOptions+LinuxBuild.swift
+/// `resolvePlatforms`).
+func classicBuildPlatforms(_ requested: String, environment: [String: String]) -> [String] {
+    let platforms = requested.split(separator: ",").map(String.init)
+    if !platforms.isEmpty { return platforms }
+    let platform = environment["CONTAINER_DEFAULT_PLATFORM"] ?? ""
+    return [platform.isEmpty ? "linux/arm64" : platform]
 }
 
 func classicBuildSettings(builder: JSON?, environment: [String: String]) throws

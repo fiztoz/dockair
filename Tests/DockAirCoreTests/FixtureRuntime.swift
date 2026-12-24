@@ -396,6 +396,13 @@ actor FixtureRuntime: ContainerRuntime {
         if let override = imageLookupOverrides[reference] { return override }
         return listedImages.first { $0["configuration"]["name"].string == reference } ?? listedImages[0]
     }
+    private var appleLookups: [String: (reference: String, digest: String)] = [:]
+    func useAppleLookup(_ name: String, finds reference: String, digest: String) {
+        appleLookups[name] = (reference, digest)
+    }
+    func imageFoundByApple(_ name: String) -> (reference: String, digest: String) {
+        appleLookups[name] ?? (name, image(name)["configuration"]["descriptor"]["digest"].string)
+    }
     var failingTransferReference: String?
     private var holdPull = false
     private var pullContinuation: CheckedContinuation<Void, Never>?

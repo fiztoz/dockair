@@ -64,6 +64,8 @@ public protocol ContainerRuntime: Sendable {
     func rootFilesystem(_ record: ContainerRecord) async throws -> String?
     /// Runnable platforms (`os/arch[/variant]`) of a stored or remote image, without pulling layers.
     func imagePlatforms(_ reference: String) async throws -> [String]
+    /// What Apple's own lookup finds for a name. It can differ from `image`; see `storedImage`.
+    func imageFoundByApple(_ reference: String) async throws -> (reference: String, digest: String)
     func tag(_ reference: String, target: String) async throws
     /// Descriptor returned by the tag operation itself, never inferred from a subsequent lookup.
     func tagWithIdentity(_ reference: String, target: String) async throws -> String?
@@ -158,6 +160,9 @@ extension ContainerRuntime {
         throw unsupported("request-scoped registry client in this runtime")
     }
     public func imagePlatforms(_ reference: String) async throws -> [String] { [] }
+    public func imageFoundByApple(_ reference: String) async throws -> (reference: String, digest: String) {
+        (reference, try await image(reference)["configuration"]["descriptor"]["digest"].string)
+    }
     public func rootFilesystem(_ record: ContainerRecord) async throws -> String? { nil }
     public func imageDiskUsage(activeReferences: Set<String>) async throws -> (total: Int64, reclaimable: Int64) {
         throw unsupported("image disk usage in this runtime")
@@ -595,7 +600,7 @@ public struct NativeRuntime: ContainerRuntime {
         }
         let image: ClientImage
         let config = config
-        let nativePlatform = try nativePlatform(platform)
+        let imagePlatform = try imagePlatform(platform)
         do {
             image = try await withProgressDeadline(
                 idle: pullStallLimit,
@@ -605,7 +610,7 @@ public struct NativeRuntime: ContainerRuntime {
                         + " the registry transfer stalled. Retry the pull")
             ) { progressed in
                 try await ClientImage.pull(
-                    reference: reference, platform: nativePlatform, containerSystemConfig: config,
+                    reference: reference, platform: imagePlatform, containerSystemConfig: config,
                     progressUpdate: { events in
                         progressed()
                         if let update = tracker.update(events) { continuation.yield(update) }
@@ -622,6 +627,10 @@ public struct NativeRuntime: ContainerRuntime {
     }
     public func imagePlatforms(_ reference: String) async throws -> [String] {
         try await ClientImage.platforms(reference: reference, containerSystemConfig: config).map(\.description)
+    }
+    public func imageFoundByApple(_ reference: String) async throws -> (reference: String, digest: String) {
+        let image = try await ClientImage.get(reference: reference, containerSystemConfig: config)
+        return (image.reference, image.digest)
     }
     public func tag(_ reference: String, target: String) async throws {
         _ = try await tagWithIdentity(reference, target: target)
@@ -841,6 +850,10 @@ func nativePlatform(_ platform: String) throws -> Platform? {
     if platform.isEmpty { return nil }
     guard ["linux/arm64", "linux/amd64"].contains(platform) else { throw unsupported("platform \(platform)") }
     return Platform(arch: String(platform.split(separator: "/")[1]), os: "linux")
+}
+/// A platform to pull. A build can use an image that no container here could run, as a `COPY --from` source.
+func imagePlatform(_ platform: String) throws -> Platform? {
+    platform.isEmpty ? nil : try Platform(from: platform)
 }
 func linuxVMArch(_ platform: String) -> (arch: String, rosetta: Bool) {
     platform.hasSuffix("amd64") ? ("amd64", true) : ("arm64", false)

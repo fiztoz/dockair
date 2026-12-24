@@ -18,8 +18,8 @@ struct DockerRegistryCredentials: Sendable {
         return try parse(decodeHeader(value))
     }
 
-    static func decodeHeader(_ value: String) throws -> JSON {
-        guard value.utf8.count <= 65536 else { throw APIError(413, "registry authentication header is too large") }
+    static func decodeHeader(_ value: String, limit: Int = 65536) throws -> JSON {
+        guard value.utf8.count <= limit else { throw APIError(413, "registry authentication header is too large") }
         var padded = value.replacingOccurrences(of: "-", with: "+").replacingOccurrences(of: "_", with: "/")
         padded += String(repeating: "=", count: (4 - padded.count % 4) % 4)
         guard let data = Data(base64Encoded: padded), let auth = try? JSON.decode(data) else {
@@ -144,7 +144,7 @@ struct DockerRegistryCredentials: Sendable {
                     try await images.platforms(reference: reference, auth: authentication).map(\.description))
             }
             rootDescriptor = try await images.pull(
-                reference: reference, platform: try nativePlatform(selection), auth: authentication, progress: handler
+                reference: reference, platform: try imagePlatform(selection), auth: authentication, progress: handler
             ).descriptor
         }
         // Retain the upstream index digest. Apple's loader supports indexes containing

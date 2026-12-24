@@ -26,3 +26,13 @@ import Testing
     #expect(colored.environment == ["NO_COLOR": "true"])
     #expect(!colored.arguments.contains("--ssh"))
 }
+
+/// Apple's CLI reads the variable, so DockAir must pull private images for the same platform.
+@Test func classicBuildPlatformsFollowAppleCLI() {
+    let environment = ["CONTAINER_DEFAULT_PLATFORM": "linux/amd64"]
+    #expect(classicBuildPlatforms("", environment: environment) == ["linux/amd64"])
+    #expect(classicBuildPlatforms("linux/arm64", environment: environment) == ["linux/arm64"])
+    #expect(classicBuildPlatforms("linux/arm64,linux/386", environment: [:]) == ["linux/arm64", "linux/386"])
+    #expect(classicBuildPlatforms("", environment: ["CONTAINER_DEFAULT_PLATFORM": ""]) == ["linux/arm64"])
+    #expect(classicBuildPlatforms("", environment: [:]) == ["linux/arm64"])
+}

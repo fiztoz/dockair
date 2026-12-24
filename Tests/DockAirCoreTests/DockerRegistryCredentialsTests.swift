@@ -5,7 +5,7 @@ import Testing
 
 @testable import DockAirCore
 
-@Test func dockerRegistryCredentialsCannotMoveToAnotherPullAndClassicBuildRejectsAuth() async throws {
+@Test func dockerRegistryCredentialsCannotMoveToAnotherPull() async throws {
     let root = try temporaryDirectory()
     defer { try? FileManager.default.removeItem(atPath: root) }
     let gateway = Gateway(store: try Store(directory: root), runtime: FixtureRuntime())
@@ -15,12 +15,6 @@ import Testing
         headers: ["x-registry-auth": try auth.data().base64EncodedString()])
     let response = await gateway.handle(request)
     #expect(response.status == 400 && !String(decoding: response.body, as: UTF8.self).contains("fixture-secret"))
-    func classic(_ config: JSON) throws -> Request {
-        try Request(
-            method: "POST", uri: "/build", headers: ["x-registry-config": try config.data().base64EncodedString()])
-    }
-    try checkRegistryAuth(classic(["ghcr.io": [:]]))
-    #expect(throws: APIError.self) { try checkRegistryAuth(classic(["ghcr.io": auth])) }
 }
 
 @Test func dockerRegistryCredentialScopesMatchTheRequestedImage() throws {

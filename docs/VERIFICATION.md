@@ -1,5 +1,32 @@
 # Swift verification record
 
+## Registry logins for classic builds
+
+December 25, 2026, Apple Silicon, macOS 27.3.1 (26C91), Apple Container 1.8.0, Docker CLI 29.10.2, with a VPN as the default route. `make check` passed (1,157 Swift, 183 Node.js, 41 Bun).
+
+Before the fix DockAir refused every classic build that carried a login, even one for a registry that the build did not use. `DOCKER_BUILDKIT=0 docker build` and docker-py send all saved logins. docker-java sends those written in the Docker config, but not those of a credential helper.
+
+`python3 scripts/verify-registry-credentials.py --classic-build` passed in 41 s, with a Basic and with a Bearer registry. Every private image existed only on that registry:
+
+- Logins for two other registries, one of them a token, changed nothing. A wrong password ended the build with the registry's `401` and stored no image.
+- One build used a base named by a build argument, a `COPY --from` image, and four platforms of one index: arm64, amd64 (written `--platform=amd64`), 386 and arm/v7. Another used a digest. The files in the results came from the right images.
+- After the tag had moved, a build used the stored base and sent the registry no request, although the login was now a token that DockAir cannot use. `--pull` fetched the new image.
+- `RUN --mount=from=tools` worked with a private image as the stage `tools`. With the image named in the mount itself, BuildKit tried to fetch the layers inside the builder and failed, although the image was stored on the Mac.
+- `--pull` also refreshed an image that only a mount names. A build of DockAir without that step finished with the old image from the builder's cache.
+
+| Client test with saved logins in its Docker config | Now | Before |
+| --- | --- | --- |
+| `nativeTestcontainersPython` | passed, 70.632 s | `501`, `per-request registry authentication for classic builds` |
+| `nativeTestcontainersJava`, with an empty Docker Hub entry | passed, 60.021 s | `400`, `invalid registry authentication fields` |
+
+The reader that finds the images in a Dockerfile was compared with BuildKit 0.34.1's own parser, lexer and stage graph in the image resolution of container-builder-shim 0.13.3. Of 1,500,000 generated Dockerfiles BuildKit accepted 798,667, and the answers were the same for all but 10,765 of them. In 9,993 an image or platform was not ASCII text, which BuildKit refuses in its next step; DockAir then leaves the pulls to the builder and says so. The other 772 had unusual white space or characters outside ASCII in a flag or in the escape directive (595), a suffix pattern that ends in a backslash under the directive ``# escape=` `` (103), `<<<` or an escaped `<<` before a heredoc (67), or a platform whose architecture is a single dot (7). The comparison is not part of the repository.
+
+Twenty-nine files made to be expensive were read or refused in at most 0.2 s and 50 MB, among them 3,000 nested variables, arguments that double 700 times, 8,192 `*` in a pattern that is used 1,000 times, and 1,000 names of 8 KiB. Files full of combining characters, which Swift compares slowly, took at most 0.03 s. DockAir does not read a file of 16 KiB or more, which Apple's CLI refuses.
+
+Apple's lookup can find an older image for a name after a pull. For this check, a locally built `hello-world:linux` was tagged with a second name before a build with `--pull` fetched the real one. `FROM docker.io/library/hello-world:linux` ended with the name of the older image. `FROM hello-world:linux` built, with the files of the new image, because the lookup prefers the older image only for a name with its registry.
+
+Not tested: a real registry account, and a token login (`DOCKAIR_ORAS`) for a base image.
+
 ## Build contexts of clients that leave
 
 December 25, 2026, Apple Silicon, macOS 27.3.1 (26C91). `make check` passed (1,134 Swift, 183 Node.js, 41 Bun).
@@ -62,7 +89,7 @@ December 23, 2026, Apple Silicon, macOS 27.3 (26C62), Apple Container 1.8.0, Doc
 
 Two results needed a second run:
 
-- `nativeTestcontainersPython` first failed two of its 17 tests. Neither involved the runtime. docker-py read the host's saved registry logins, because the test's private Docker config directory was empty, and DockAir refuses a classic build that carries credentials. kafka-python 3.0.13 never tried `127.0.0.1` after `::1` refused it: without DockAir, an IPv4-only listener received no connection through `localhost`. With a private `config.json` and an IPv4 address for Kafka, all 17 passed. [Both limits](TESTCONTAINERS.md#testcontainers-for-python)
+- `nativeTestcontainersPython` first failed two of its 17 tests. Neither involved the runtime. docker-py read the host's saved registry logins, because the test's private Docker config directory was empty, and DockAir refuses a classic build that carries credentials. kafka-python 3.0.13 never tried `127.0.0.1` after `::1` refused it: without DockAir, an IPv4-only listener received no connection through `localhost`. With a private `config.json` and an IPv4 address for Kafka, all 17 passed. The first limit is [gone](#registry-logins-for-classic-builds) since December 25; [the second](TESTCONTAINERS.md#testcontainers-for-python) remains.
 - `nativeDockAirComposeOfflineNodeDependencies` needs `node:22-alpine` in the image store and passed once it was pulled.
 
 Containers, networks and volumes matched the state before the run. Pulled base images stayed cached.
