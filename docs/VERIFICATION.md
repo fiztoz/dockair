@@ -1,5 +1,18 @@
 # Swift verification record
 
+## LinuxPod on Apple Container 1.8.0
+
+December 25, 2026, Apple Silicon, macOS 27.3.1 (26C91), Apple Container 1.8.0, Containerization 0.60.1, with a VPN as the default route. The bundle from `make pod-bundle` was installed with `install.sh --with-pod` into a private prefix. `runtime/pod/verify-installed-compose.py --dockair PREFIX/bin/dockair` then ran PostgreSQL 17.6 and a Python client in pods, once per profile:
+
+| Profile | Result | Covers |
+| --- | ---: | --- |
+| Default | passed, 73 s | Shared loopback, separate PID namespaces, repeated `up`, an app update beside a running database, stop and start, a volume that outlives its VM |
+| `--live-follower --live-owner` | passed, 139 s | Services added to a running pod, a second VM on the project network, DNS both ways, a published port, a gateway restart |
+| `--replace-owner dockair` | passed, 146 s | Moving a worker VM between project networks with DockAir's Compose |
+| `--replace-provider docker` | passed, 129 s | Moving a running database and its follower with Docker Compose while another VM keeps its connection |
+
+No container, network, volume or private directory remained. Not rerun on 1.8.0: Dev Containers and VS Code with the pod backend, and the other scripts in `runtime/pod`.
+
 ## Phase 5.5 starting a stopped cluster
 
 Apple Silicon, Apple Container 1.8.0, `kindest/node:v1.35.5`, kubectl v1.38.0. December 23, 2026 on macOS 27.3 (26C62) without a VPN, and December 25 on macOS 27.3.1 (26C91) with a VPN as the default route. `make check` passed (1,133 Swift, 183 Node.js, 41 Bun).
@@ -46,7 +59,7 @@ Two results needed a second run:
 
 Containers, networks and volumes matched the state before the run. Pulled base images stayed cached.
 
-Not run: `nativeTestcontainersDotNet` (no .NET SDK on this host), `nativeImagePrunePrimitivesUntagOneExactReference` (it collects garbage in the shared image store), the system-resolver DNS case, the remaining single-feature flags, LinuxPod and the guest research images. The Kubernetes cases passed on 1.8.0 on December 22.
+Not run: `nativeTestcontainersDotNet` (no .NET SDK on this host), `nativeImagePrunePrimitivesUntagOneExactReference` (it collects garbage in the shared image store), the system-resolver DNS case, the remaining single-feature flags and the guest research images. LinuxPod ran [later](#linuxpod-on-apple-container-180). The Kubernetes cases passed on 1.8.0 on December 22.
 
 ## Image save without the absent platforms
 
