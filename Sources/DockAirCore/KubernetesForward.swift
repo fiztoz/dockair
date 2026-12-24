@@ -286,8 +286,11 @@ extension Kubernetes {
     /// Why a refused connection will not recover, or nil if it may.
     private func fault(_ forward: OpenForward, _ name: String) async -> String? {
         guard let inventory = try? await runtime.inventory() else { return nil }
-        guard forward.record.owned(inventory), inventory.nodes[forward.record.id]?.address == forward.address else {
+        guard forward.record.owned(inventory), let address = inventory.nodes[forward.record.id]?.address else {
             return "cluster \(name) is \(forward.record.state(inventory))"
+        }
+        guard address == forward.address else {
+            return "cluster \(name) was restarted and has a new address; run the forward again"
         }
         let request = forward.request
         let target = "Service \(request.namespace)/\(request.service)"

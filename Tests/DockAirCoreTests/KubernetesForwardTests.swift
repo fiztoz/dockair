@@ -307,6 +307,22 @@ private struct ForwardSetup {
     try await setup.finish()
 }
 
+/// The relay keeps the address it opened with, and the node can get another one when it starts again.
+@Test func kubernetesForwardSaysThatTheClusterWasRestarted() async throws {
+    let setup = try await ForwardSetup()
+    let (task, port) = try await setup.open("direct")
+    try await setup.backend.listener.close()
+    var live = try await setup.fixture.inventory()
+    await live.nodes[setup.fixture.id]?.address = "192.168.64.9"
+    await setup.fixture.replace(live)
+    #expect(try await exchange(port, Data("x".utf8)).isEmpty)
+    try await eventually { refuses(port) }
+    let result = await task.result
+    #expect(String(describing: result).contains("cluster dev was restarted and has a new address"))
+    #expect(try setup.files().isEmpty)
+    try await setup.finish()
+}
+
 @Test func kubernetesForwardCleansUpAfterAKilledProcess() async throws {
     let setup = try await ForwardSetup()
     let id = await setup.fixture.id
