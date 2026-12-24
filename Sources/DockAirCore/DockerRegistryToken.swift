@@ -51,13 +51,17 @@ struct DockerRegistryToken: Sendable {
                 "DOCKER_CONFIG": workspace.directory, "XDG_CONFIG_HOME": workspace.directory, "PATH": "/usr/bin:/bin",
             ])
         let result = try await runner.run(["version"], timeout: .seconds(5))
-        let version = String(decoding: result.stdout, as: UTF8.self)
-        guard result.code == 0,
-            version.range(of: #"(?m)^Version:[ \t]+1\.4\.0(?:\+[^\r\n]+)?\r?$"#, options: .regularExpression) != nil
-        else {
-            throw unsupported("DOCKAIR_ORAS requires the verified ORAS 1.4.0 client")
+        guard result.code == 0, Self.supports(version: String(decoding: result.stdout, as: UTF8.self)) else {
+            throw unsupported("the ORAS version in DOCKAIR_ORAS (use 1.4.x or 1.5.x)")
         }
         return runner
+    }
+
+    /// Reads the answer of `oras version`. After adding a minor version here, run
+    /// scripts/verify-registry-credentials.py --challenge tokens with it before a release.
+    static func supports(version output: String) -> Bool {
+        output.range(
+            of: #"(?m)^Version:[ \t]+1\.[45]\.[0-9]+(?:\+[^\r\n]+)?\r?$"#, options: .regularExpression) != nil
     }
 
     func client(_ reference: String, actions: String, workspace: ArchiveWorkspace) async throws -> ORASRegistryClient {

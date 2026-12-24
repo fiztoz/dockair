@@ -1,5 +1,17 @@
 # Swift verification record
 
+## ORAS 1.5.0 for token logins
+
+December 25, 2026, on the host of the entry [Registry logins for classic builds](#registry-logins-for-classic-builds). `make check` passed (1,171 Swift, 183 Node.js, 41 Bun).
+
+Homebrew now installs ORAS 1.5.0, but `DOCKAIR_ORAS` accepted only 1.4.0. It now accepts 1.4.x and 1.5.x.
+
+`python3 scripts/verify-registry-credentials.py --challenge tokens --oras /opt/homebrew/bin/oras` passed with ORAS 1.5.0. It covers logins with a refresh token and with a bearer token, pulls and pushes of a two-platform image, a push of its ARM64 part alone, and token servers on another origin, which got no request. A build without this change answered `501`. ORAS 1.4.0 was not tested again; its run is recorded [below](#docker-credential-helper-token-transfers).
+
+With `--classic-build` added, the script repeats the build checks of the entry linked above with a refresh token as the login. It passed in 19 s, so token logins also work for private base images.
+
+The same build includes the changes of every December 25 entry below. It also passed `nativeTestcontainersGo`, `nativeDockerCLI`, `nativeSupervisionAndCompose`, `nativeDockerBuildCachePrune` and the 15 native cases of the [Phase 2 profile](../scripts/verify-phase2.sh).
+
 ## Stopping the gateway during a pull
 
 December 25, 2026, on the host of the next entry. `make check` passed (1,170 Swift, 183 Node.js, 41 Bun).
@@ -82,7 +94,7 @@ Twenty-nine files made to be expensive were read or refused in at most 0.2 s and
 
 Apple's lookup can find an older image for a name after a pull. For this check, a locally built `hello-world:linux` was tagged with a second name before a build with `--pull` fetched the real one. `FROM docker.io/library/hello-world:linux` ended with the name of the older image. `FROM hello-world:linux` built, with the files of the new image, because the lookup prefers the older image only for a name with its registry.
 
-Not tested: a real registry account, and a token login (`DOCKAIR_ORAS`) for a base image.
+Not tested: a real registry account.
 
 ## Build contexts of clients that leave
 

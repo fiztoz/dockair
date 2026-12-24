@@ -434,9 +434,10 @@ print(json.dumps([inspect(ref) for ref in sys.argv[1:]]))
           "followed a retag, preserved the digest pin, and fetched no layers", flush=True)
 
 
-def verify_classic_build(work, sock, env, host, repo, marker, guest, cert, password, wrong, challenge, read_log, cli,
-                         cleanup):
+def verify_classic_build(work, sock, env, host, repo, marker, guest, cert, password, login, wrong, challenge, read_log,
+                         cli, cleanup):
     """Private bases for `docker build` without BuildKit. Only Docker's X-Registry-Config carries the login."""
+    user, secret = login
     registry = RegistryControl(host, cert, password, challenge, repo)
     name = host + "/" + repo
     output = "dockair-classic-" + marker + ":"
@@ -515,14 +516,14 @@ def verify_classic_build(work, sock, env, host, repo, marker, guest, cert, passw
     save("token.invalid", "<token>", wrong)
     build("unrelated", "FROM scratch\nCOPY local /local\n")
     require(files("unrelated") == {"local": "local " + marker}, "unexpected files in the build without a private base")
-    save(host, "fixture", wrong)
+    save(host, user, wrong)
     message = build("stages", f"FROM {base}\n", success=False)
     require("could not pull " + base + " with the client's registry login" in message and "401" in message,
             "unexpected refusal of a wrong password: " + message[-1000:])
     require(gateway(sock, "GET", "/images/" + base + "/json")[0] == 404, "a refused build stored the private base")
     print("PASS  Classic build ignored logins for other registries and reported a wrong password", flush=True)
 
-    save(host, "fixture", password)
+    save(host, user, secret)
     build("stages", f"""ARG BASE
 FROM --platform=amd64 {multi} AS other
 FROM --platform=linux/386 {multi} AS x86
@@ -561,7 +562,7 @@ COPY local /local
     build("stored", f"FROM {base}\n")
     require(files("stored") == {"proof.txt": "first " + marker} and len(reads()) == before,
             "a stored base was not used, or the build asked the registry for it")
-    save(host, "fixture", password)
+    save(host, user, secret)
     build("refreshed", f"FROM {base}\n", "--pull")
     require(files("refreshed") == {"proof.txt": "second " + marker}, "--pull did not fetch the moved tag")
     # The builder still has the layers of the old image. It must want the new ones, which it cannot fetch.
@@ -708,8 +709,9 @@ def verify(work, binary, registry_bin, guest, challenge, oras=None, keychain_hel
                                 distribution_sdk, cli, read_log, checked_output)
             return
         if classic_build:
-            verify_classic_build(work, sock, env, host, repo, marker, guest, cert, password, wrong, challenge, read_log,
-                                 cli, cleanup)
+            login = ("<token>", legacy) if challenge == "tokens" else ("fixture", password)
+            verify_classic_build(work, sock, env, host, repo, marker, guest, cert, password, login, wrong, challenge,
+                                 read_log, cli, cleanup)
             return
         if keychain_helper:
             env["DOCKAIR_KEYCHAIN_FIXTURE_TRACE"] = str(work / "keychain-actions")
@@ -883,7 +885,7 @@ def main():
                         help="test timed image refreshes with the selected Compose client")
     parser.add_argument("--classic-build", action="store_true",
                         help="test only classic builds from private bases (needs a running Apple builder)")
-    parser.add_argument("--oras", type=Path, help="absolute ORAS 1.4.0 executable for the opt-in tokens case")
+    parser.add_argument("--oras", type=Path, help="absolute ORAS 1.4.x or 1.5.x executable for the opt-in tokens case")
     args = parser.parse_args()
     if args.compose_refresh:
         require(not args.distribution_sdk and args.challenge in ("basic", "both"),
@@ -893,8 +895,8 @@ def main():
         require(args.distribution_sdk.is_file() and args.challenge in ("basic", "bearer", "both"),
                 "--distribution-sdk needs a Docker SDK interpreter and the basic, bearer or both challenge")
     if args.classic_build:
-        require(not args.distribution_sdk and not args.compose_refresh and args.challenge in ("basic", "bearer", "both"),
-                "--classic-build runs alone with the basic, bearer or both challenge")
+        require(not args.distribution_sdk and not args.compose_refresh and args.challenge != "keychain",
+                "--classic-build runs alone with the basic, bearer, both or tokens challenge")
     if args.challenge == "tokens":
         require(args.oras and args.oras.is_absolute() and os.access(args.oras, os.X_OK),
                 "--challenge tokens needs --oras /absolute/path/to/oras")

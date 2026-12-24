@@ -142,6 +142,15 @@ import Testing
     #expect(throws: APIError.self) { try DockerRegistryToken.executable(binary) }
 }
 
+@Test func dockerRegistryTokensNeedAVerifiedORASVersion() {
+    for version in ["1.4.0", "1.4.3+Homebrew", "1.5.0+Homebrew", "1.5.12"] {
+        #expect(DockerRegistryToken.supports(version: "Version:    \(version)\nGo version: go1.27.5\n"), "\(version)")
+    }
+    for version in ["1.3.2", "1.6.0", "1.50.0", "11.5.0", "2.5.0", "1.5", "1.5.0-rc.1", ""] {
+        #expect(!DockerRegistryToken.supports(version: "Version:    \(version)\nGo version: go1.5.0\n"), "\(version)")
+    }
+}
+
 @Test func dockerRegistryRefreshAuthorizesOnlyTheExactIssuerAndRejectsAmbiguity() throws {
     func parse(_ url: String, registry: String = "registry.example.test:5000") throws -> String {
         try DockerRegistryToken.realm(

@@ -17,7 +17,9 @@ import (
 
 // The independent client seeds the registry using a different secret from either Docker token.
 // Receipts contain only event names and the repository scope, never credentials or form bodies.
-func serveEngineTokens(listener net.Listener, images http.Handler, controlSecret, repo, receiptPath string) {
+func serveEngineTokens(
+	listener net.Listener, images http.Handler, controlSecret, repo, receiptPath string, record func(*http.Request, bool),
+) {
 	refresh, preissued := os.Getenv("DOCKAIR_FIXTURE_REFRESH"), os.Getenv("DOCKAIR_FIXTURE_ACCESS")
 	if refresh == "" || preissued == "" {
 		log.Fatal("token fixture needs both generated token values")
@@ -96,6 +98,7 @@ func serveEngineTokens(listener net.Listener, images http.Handler, controlSecret
 		if scope == "" {
 			authorized = authorized || auth == "Bearer "+token("repository:"+repo+":pull")
 		}
+		record(r, authorized)
 		if authorized {
 			images.ServeHTTP(w, r)
 			return

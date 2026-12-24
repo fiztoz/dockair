@@ -62,9 +62,18 @@ func main() {
 		}
 		defer reads.Close()
 	}
+	// Record only resource paths and authentication results, never headers or tokens.
+	record := func(r *http.Request, authorized bool) {
+		if reads == nil || (r.Method != http.MethodGet && r.Method != http.MethodHead) {
+			return
+		}
+		if _, err := fmt.Fprintf(reads, "%s %t %s\n", r.Method, authorized, r.URL.Path); err != nil {
+			log.Fatal(err)
+		}
+	}
 	repo := os.Getenv("DOCKAIR_FIXTURE_REPOSITORY")
 	if os.Args[3] == "tokens" {
-		serveEngineTokens(listener, images, password, repo, requests.Name())
+		serveEngineTokens(listener, images, password, repo, requests.Name(), record)
 		return
 	}
 	scope := func(repo string) string { return "repository:" + repo + ":pull,push" }
@@ -103,12 +112,7 @@ func main() {
 			}
 			authorized = r.Header.Get("Authorization") == "Bearer "+token(required)
 		}
-		if reads != nil && (r.Method == http.MethodGet || r.Method == http.MethodHead) {
-			// Record only resource paths and authentication results, never headers or tokens.
-			if _, err := fmt.Fprintf(reads, "%s %t %s\n", r.Method, authorized, r.URL.Path); err != nil {
-				log.Fatal(err)
-			}
-		}
+		record(r, authorized)
 		if !authorized {
 			w.Header().Set("WWW-Authenticate", challenge)
 			http.Error(w, "authentication required", http.StatusUnauthorized)
