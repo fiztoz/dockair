@@ -1,5 +1,19 @@
 # Swift verification record
 
+## Logins from docker-java
+
+December 25, 2026, on the host of the next entry. `make check` passed (1,158 Swift, 183 Node.js, 41 Bun).
+
+docker-java writes every login field, and `null` for each one without a value. The code of docker-java 3.7.1 in Testcontainers for Java 2.0.5 made this `X-Registry-Auth` for a pull:
+
+```json
+{"username":"fixture","password":"unused","email":null,"serveraddress":"ghcr.io","auth":null,"registrytoken":null,"identitytoken":null,"stackOrchestrator":null}
+```
+
+DockAir answered `400` with `invalid registry authentication fields`. Docker's Go code reads `null` as an empty string, and DockAir now does too.
+
+`python3 scripts/verify-registry-credentials.py` sends the logins, pushes and pulls that it makes itself with these fields. It passed in 17 s, with a Basic and with a Bearer registry. The same script stops at the first login with the `400` on a build of `9d11e71`.
+
 ## Registry logins for classic builds
 
 December 25, 2026, Apple Silicon, macOS 27.3.1 (26C91), Apple Container 1.8.0, Docker CLI 29.10.2, with a VPN as the default route. `make check` passed (1,157 Swift, 183 Node.js, 41 Bun).

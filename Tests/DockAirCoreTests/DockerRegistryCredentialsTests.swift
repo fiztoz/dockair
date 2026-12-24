@@ -82,6 +82,19 @@ import Testing
     #expect(DockerRegistryCredentials.transferError(remoteError) == "HTTPS registry returned HTTP 401")
 }
 
+/// docker-java 3.7.1 sends every field, and null for the ones without a value.
+@Test func dockerRegistryLoginsCanHaveNullFields() throws {
+    var login: JSON = [
+        "username": .null, "password": .null, "email": .null, "serveraddress": "https://index.docker.io/v1/",
+        "auth": .null, "registrytoken": .null, "identitytoken": .null, "stackOrchestrator": .null,
+    ]
+    #expect(try DockerRegistryCredentials.parse(login) == nil)
+    login["username"] = "fixture"
+    login["password"] = "fixture-secret"
+    let credentials = try #require(try DockerRegistryCredentials.parse(login))
+    #expect(credentials.username == "fixture" && credentials.password == "fixture-secret")
+}
+
 @Test func dockerRegistryTokensRequireAnExplicitTrustedProgramAndMatchingTarget() throws {
     let directory = try temporaryDirectory()
     defer { try? FileManager.default.removeItem(atPath: directory) }

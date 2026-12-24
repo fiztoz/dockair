@@ -36,6 +36,8 @@ struct DockerRegistryCredentials: Sendable {
             let key = name.lowercased()
             guard ["username", "password", "serveraddress", "identitytoken", "registrytoken", "auth"].contains(key)
             else { continue }
+            // docker-java writes a field without a value as null, and Go reads null as an empty string.
+            if case .null = value { continue }
             guard case .string(let text) = value, values.updateValue(text, forKey: key) == nil else {
                 throw invalid("invalid registry authentication fields")
             }

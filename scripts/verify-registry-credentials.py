@@ -721,7 +721,9 @@ def verify(work, binary, registry_bin, guest, challenge, oras=None, keychain_hel
             env.update(DOCKAIR_FIXTURE_TOKEN_SERVER=host, DOCKAIR_FIXTURE_HELPER_TOKEN=legacy)
             verify_engine_tokens(work, sock, host, repo, archive, marker, cert, password, legacy, preissued, cli, cleanup, checked_output)
             return
-        login = lambda secret: {"username": "fixture", "password": secret, "serveraddress": host}
+        # docker-java 3.7.1 also sends every field that has no value, as null.
+        unset = dict.fromkeys(["email", "auth", "registrytoken", "identitytoken", "stackOrchestrator"])
+        login = lambda secret: {"username": "fixture", "password": secret, "serveraddress": host, **unset}
         status, msg = gateway(sock, "POST", "/auth", compact(login(wrong)), {"Content-Type": "application/json"})
         require(status == 401 and b"credential" in msg, "gateway wrong-password response: " + str(status) + " " + safe(msg.decode()))
         cli("login", host, "-u", "fixture", "--password-stdin", data=(wrong + "\n").encode(), success=False)

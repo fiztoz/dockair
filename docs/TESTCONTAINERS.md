@@ -121,13 +121,14 @@ The [Java example](../examples/testcontainers-java) runs Testcontainers for Java
 | `ModulesTest.apacheKafka` | `apache/kafka:3.9.1` | `KafkaContainer`; produce and consume from the host |
 | `ModulesTest.confluentKafka` | `confluentinc/cp-kafka:7.9.2` | `ConfluentKafkaContainer`; produce and consume from the host |
 
-Six gateway fixes came out of this client:
+Seven gateway fixes came out of this client:
 - `/info` ServerVersion must be a Docker release of at least 1.6.0, so DockAir reports Docker Engine 26.1.0.
 - Every pull must end with Moby's `Downloaded newer image` or `Image is up to date`.
 - A classic build's image ID is read only from `Successfully built`.
 - Exec create bodies repeat the container as `containerId`.
 - Ryuk is privileged by default; DockAir now gives a privileged container every capability inside its own VM.
 - docker-java sends the logins that are written in your Docker config with a classic build; DockAir uses only the one for an image's registry. docker-java does not send a login that a credential helper such as the macOS Keychain stores. With `withDockerfile(path)`, Testcontainers makes up for that: it uses that login to pull the `FROM` images itself. Otherwise, for example for `COPY --from=IMAGE`, pull a private image with `docker pull` first. [Private base images](COMPATIBILITY.md#deliberate-limits)
+- docker-java writes each login field that has no value as `null`. DockAir refused such a login with a `400`; it now reads `null` as an empty value, like Docker.
 
 See [VERIFICATION.md](VERIFICATION.md).
 
