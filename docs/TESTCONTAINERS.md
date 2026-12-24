@@ -157,7 +157,7 @@ DOCKAIR_TEST_JAVA_DEFAULT=1 make test-native FILTER=nativeJUnitTestcontainersDef
 
 ## Testcontainers for Python
 
-The [Python example](../examples/testcontainers-python) runs Testcontainers for Python **4.15.0** on the Docker SDK for Python (docker-py) **7.2.0** with its defaults, including the Ryuk **0.8.1** reaper it pins, against the gateway selected by `DOCKER_HOST`. No `TESTCONTAINERS_*` setting is needed.
+The [Python example](../examples/testcontainers-python) runs Testcontainers for Python **4.15.0** on the Docker SDK for Python (docker-py) **7.2.0** with its defaults, including the Ryuk **0.8.1** reaper it pins, against the gateway selected by `DOCKER_HOST`. Only kafka-python needs a `TESTCONTAINERS_*` setting (see **`localhost` and IPv6** below); the Kafka test sets the same address in code.
 
 | Test | Image | Verified operations |
 | --- | --- | --- |
@@ -192,7 +192,7 @@ Seven gateway fixes came out of this client:
 
 See [VERIFICATION.md](VERIFICATION.md).
 
-**Saved registry logins and builds:** docker-py sends every login in your Docker config with a classic build, and DockAir answers `501` to a build that carries credentials. If `DockerImage` or `images.build` fails with `per-request registry authentication for classic builds`, point `DOCKER_CONFIG` at a directory whose `config.json` is `{}`, or build with `docker buildx build`. An empty directory is not enough: docker-py then reads `~/.docker/config.json`.
+**Saved registry logins and builds:** docker-py sends every login in your Docker config with a classic build, and DockAir answers `501` to a build that carries credentials. If `DockerImage` or `images.build` fails with `per-request registry authentication for classic builds`, point `DOCKER_CONFIG` at a directory whose `config.json` is `{}`, or build with `docker buildx build`. An empty directory is not enough: docker-py then reads `~/.docker/config.json`. Your Docker contexts live in the directory you replace, so also select the gateway with `DOCKER_HOST` (`eval "$(dockair env)"`).
 
 **`localhost` and IPv6:** published ports listen on IPv4 only. A client that resolves `localhost` to `::1` and does not try the next address is refused. kafka-python 3.0.13 does this on macOS; set `TESTCONTAINERS_HOST_OVERRIDE=127.0.0.1` for it.
 

@@ -52,7 +52,7 @@ Not run: `nativeTestcontainersDotNet` (no .NET SDK on this host), `nativeImagePr
 
 December 22, 2026, Apple Silicon, macOS 27.3 (26C62), Apple Container 1.8.0. `make check` passed (1,123 Swift, 183 Node.js, 41 Bun).
 
-Before the fix, `docker save` failed with `content with digest … not found` for 13 of the 22 tagged images on this host: each was pulled for one platform. Apple's `container image save` failed the same way on `redis:7-alpine`.
+Before the fix, `docker save` failed with `content with digest sha256:…` for 13 of the 22 tagged images on this host: each was pulled for one platform. Apple's `container image save` failed the same way on `redis:7-alpine`.
 
 - `nativePartialImageSaveRoundTrip` loads an image whose index lists an absent platform, saves it, removes it and loads the archive. The image ID and the layer come back. It fails on the old code at the save.
 - Read-only, through a private gateway: all 22 images saved (3.6 GB). Every blob matched its digest, every included manifest was complete, and each root digest was the image ID.

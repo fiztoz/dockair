@@ -1,6 +1,6 @@
 # Buildx through Apple's native BuildKit
 
-DockAir 0.21 supports Buildx's **Docker driver** through its ordinary Docker HTTP socket, and the **remote driver** through a separate private socket. Apple's builder owns the BuildKit daemon and cache in both cases. The 1.8.0 Swift package defaults to `ghcr.io/apple/container-builder-shim/builder:0.13.3`; DockAir replaces only the unversioned `builder:0.0.0` default with that pin and keeps any other configured image.
+DockAir supports Buildx's **Docker driver** through its ordinary Docker HTTP socket, and the **remote driver** through a separate private socket. Apple's builder owns the BuildKit daemon and cache in both cases. The 1.8.0 Swift package defaults to `ghcr.io/apple/container-builder-shim/builder:0.13.3`; DockAir replaces only the unversioned `builder:0.0.0` default with that pin and keeps any other configured image.
 
 ## Docker driver: build and load through one socket
 

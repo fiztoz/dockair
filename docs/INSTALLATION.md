@@ -2,7 +2,7 @@
 
 ## Install a release on macOS
 
-DockAir requires Apple Silicon and macOS 26 or later. Match the runtime to your DockAir version: **0.22.0** requires Apple Container **1.8.x**, and **0.21.0** requires **1.7.x**. Do not upgrade only one component.
+DockAir requires Apple Silicon and macOS 26 or later. Match the runtime to your DockAir version: **0.22.0** requires Apple Container **1.8.x**, and **0.21.0** requires **1.7.x**. Do not upgrade only one component; see [Upgrading from Apple Container 1.7.x](#upgrading-from-apple-container-17x).
 Install the Docker CLI for Docker commands and the Compose and Buildx plugins
 for their respective workflows. Prebuilt downloads run without Xcode.
 [DockAir releases](https://github.com/fiztoz/dockair/releases)
@@ -85,13 +85,20 @@ Declining runtime/Docker prerequisites still permits installing the binary for l
 
 ## Upgrading from Apple Container 1.7.x
 
-Build the new binary first with `make build`. Keep the old DockAir binary and signed 1.7.1 installer available for rollback. Schedule downtime: stopping Apple's service stops running workloads. After checking for active containers, clusters and builds, stop DockAir and then Apple Container. Install the signed 1.8.0 package using macOS Installer and authenticate there. Do not reset the runtime or replace the kernel.
+Get the new DockAir first: download the 0.22.0 installer or archive, or run `make build` in an updated checkout. Keep the old DockAir binary and signed 1.7.1 installer available for rollback. Schedule downtime: stopping Apple's service stops running workloads. After checking for active containers, clusters and builds, stop DockAir and then Apple Container. Install the signed 1.8.0 package using macOS Installer and authenticate there. Do not reset the runtime or replace the kernel. Then start the new service:
 
 ```sh
-# After installation
 container system start --disable-kernel-install --timeout 30
 container system status     # both client.version and server.version must be 1.8.x
-./install.sh --binary bin/dockair --non-interactive
+```
+
+Install the new DockAir with the same method as the old one. The package and the other two put the command in different places, so mixing them leaves two copies:
+
+- **Mac installer:** open the `.pkg`.
+- **Archive:** run `./install.sh --non-interactive` in the extracted directory.
+- **Checkout:** run `./install.sh --binary bin/dockair --non-interactive`.
+
+```sh
 dockair start
 dockair doctor
 ```
