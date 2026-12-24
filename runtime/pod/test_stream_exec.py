@@ -3,6 +3,7 @@ import array
 import json
 import os
 from pathlib import Path
+import select
 import signal
 import socket
 import subprocess
@@ -49,7 +50,12 @@ sys.exit(execute(root / 'control.sock', args, load))
                                 for fd in array.array("i", data):
                                     os.close(fd)
                         conn.sendall(b'{"ok":true,"started":true}\n')
-                        child.send_signal(signal.SIGTERM)
+                        # Python acts on a signal that lands just before a blocking recv only after the
+                        # recv returns. This early, one SIGTERM can go unnoticed.
+                        for _ in range(4):
+                            child.send_signal(signal.SIGTERM)
+                            if select.select([conn], [], [], 1)[0]:
+                                break
                         self.assertEqual(reader.read(1), b"")
                         self.assertIsNone(child.poll())
                         conn.sendall(b'{"ok":true,"exitCode":137}\n')
