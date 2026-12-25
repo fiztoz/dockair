@@ -2,7 +2,7 @@ import Foundation
 import Synchronization
 import TerminalProgress
 
-/// Aggregate transfer counters reported by Apple's image service.
+/// Aggregate transfer counters of one image pull.
 public struct ImagePullProgress: Sendable, Equatable {
     public var bytes: Int64 = 0
     public var totalBytes: Int64 = 0
@@ -29,7 +29,51 @@ public struct ImagePullProgress: Sendable, Equatable {
     }
 }
 
-/// Native callbacks may run concurrently; only bounded snapshots cross to the HTTP publisher.
+/// Nothing arrived for `pullStallLimit`. The text names only the image, so a pull with a login can show it too.
+struct PullStalled: Error, CustomStringConvertible {
+    let reference: String
+    var description: String {
+        "received nothing for \(reference) in 5 minutes; the registry transfer stalled. Retry the pull"
+    }
+}
+
+/// Runs an image pull, passes its progress on, and gives up once nothing has arrived for `stallLimit`.
+func withPullProgress<T: Sendable>(
+    _ reference: String, stallLimit: Duration = pullStallLimit,
+    progress: @escaping @Sendable (ImagePullProgress) async -> Void,
+    _ pull: @escaping @Sendable (_ update: @escaping ProgressUpdateHandler) async throws -> T
+) async throws -> T {
+    let tracker = PullProgressTracker()
+    let (updates, continuation) = AsyncStream.makeStream(
+        of: ImagePullProgress.self, bufferingPolicy: .bufferingNewest(1))
+    // One publisher coalesces frequent callbacks while a slow Docker client catches up. The transfer never
+    // waits for that client, so a suspended one does not look like a stall.
+    let publisher = Task {
+        for await update in updates {
+            await progress(update)
+            try? await Task.sleep(for: .milliseconds(100))
+        }
+    }
+    let result: T
+    do {
+        result = try await withProgressDeadline(idle: stallLimit, stalled: PullStalled(reference: reference)) {
+            progressed in
+            try await pull { events in
+                progressed()
+                if let update = tracker.update(events) { continuation.yield(update) }
+            }
+        }
+    } catch {
+        continuation.finish()
+        await publisher.value
+        throw error
+    }
+    continuation.finish()
+    await publisher.value
+    return result
+}
+
+/// Transfer callbacks may run concurrently; only bounded snapshots cross to the HTTP publisher.
 final class PullProgressTracker: Sendable {
     private let state = Mutex(ImagePullProgress())
 

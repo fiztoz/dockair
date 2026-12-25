@@ -212,16 +212,24 @@ extension Gateway {
     /// the image that `reference` names afterwards.
     func transferImage(
         _ reference: String, platform requested: String, credentials: DockerRegistryCredentials?,
-        progress: @escaping @Sendable (ImagePullProgress) async -> Void
+        stallLimit: Duration = pullStallLimit, progress: @escaping @Sendable (ImagePullProgress) async -> Void
     ) async throws -> JSON? {
         var platform = requested
         let pulled: LoadedImage?
         if let credentials {
             let name = try credentials.matching(runtime.normalizeImageReference(reference))
             (platform, pulled) = try await credentials.pull(
-                name, platform: platform, parent: store.directory, runtime: runtime, progress: progress)
+                name, platform: platform, parent: store.directory, runtime: runtime, stallLimit: stallLimit,
+                progress: progress)
         } else {
-            if platform.isEmpty { platform = try defaultPullPlatform(try await runtime.imagePlatforms(reference)) }
+            if platform.isEmpty {
+                // Apple's request for the platforms has no timeout either.
+                let runtime = runtime
+                let offered = try await withProgressDeadline(
+                    idle: stallLimit, stalled: PullStalled(reference: reference)
+                ) { _ in try await runtime.imagePlatforms(reference) }
+                platform = try defaultPullPlatform(offered)
+            }
             pulled = try await runtime.pullWithIdentity(reference, platform: platform, progress: progress)
         }
         let snapshot = try? await runtime.image(reference)

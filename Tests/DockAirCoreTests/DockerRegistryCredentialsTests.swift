@@ -1,6 +1,7 @@
 import ContainerizationOCI
 import CryptoKit
 import Foundation
+import NIOPosix
 import Testing
 
 @testable import DockAirCore
@@ -80,6 +81,8 @@ import Testing
     let remoteError = RegistryClient.Error.invalidStatus(
         url: "https://example.test/?fixture-secret", .unauthorized, reason: "fixture-secret")
     #expect(DockerRegistryCredentials.transferError(remoteError) == "HTTPS registry returned HTTP 401")
+    let stalled = DockerRegistryCredentials.transferError(PullStalled(reference: "ghcr.io/team/app:1"))
+    #expect(stalled.hasPrefix("received nothing for ghcr.io/team/app:1 in 5 minutes"))
 }
 
 /// docker-java 3.7.1 sends every field, and null for the ones without a value.
@@ -93,6 +96,25 @@ import Testing
     login["password"] = "fixture-secret"
     let credentials = try #require(try DockerRegistryCredentials.parse(login))
     #expect(credentials.username == "fixture" && credentials.password == "fixture-secret")
+}
+
+/// Apple's registry client waits for an answer without a limit, and `docker pull` waited with it.
+@Test func dockerRegistryPullGivesUpOnASilentRegistry() async throws {
+    let directory = try temporaryDirectory()
+    defer { try? FileManager.default.removeItem(atPath: directory) }
+    // It accepts the connection and never writes.
+    let registry = try await ServerBootstrap(group: .singletonMultiThreadedEventLoopGroup)
+        .bind(host: "127.0.0.1", port: 0).get()
+    let image = "127.0.0.1:\(try #require(registry.localAddress?.port))/team/app:1"
+    let login = try #require(try DockerRegistryCredentials.parse(["username": "fixture", "password": "unused"]))
+    await #expect(throws: PullStalled.self) {
+        _ = try await login.pull(
+            image, platform: "linux/arm64", parent: directory, runtime: FixtureRuntime(), stallLimit: .seconds(1)
+        ) { _ in }
+    }
+    // The transfer ends too, with its files.
+    try await eventually { try FileManager.default.contentsOfDirectory(atPath: directory).isEmpty }
+    try await registry.close()
 }
 
 @Test func dockerRegistryTokensRequireAnExplicitTrustedProgramAndMatchingTarget() throws {

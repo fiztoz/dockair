@@ -58,3 +58,31 @@ import Testing
         throw error
     }
 }
+
+/// Without a login and `--platform`, a pull first asks for the image's platforms.
+@Test func pullGivesUpWhenTheRegistryDoesNotNameThePlatforms() async throws {
+    let directory = try temporaryDirectory()
+    defer { try? FileManager.default.removeItem(atPath: directory) }
+    let runtime = FixtureRuntime()
+    await runtime.silenceRegistry()
+    let gateway = Gateway(store: try Store(directory: directory), runtime: runtime)
+    await #expect(throws: PullStalled.self) {
+        _ = try await gateway.transferImage(
+            "alpine:3.22", platform: "", credentials: nil, stallLimit: .milliseconds(500)
+        ) { _ in }
+    }
+    #expect(await runtime.pullPlatforms.isEmpty)
+}
+
+/// A suspended `docker pull` reads nothing. That must neither hold up the transfer nor look like a stall.
+@Test func pullProgressDoesNotWaitForItsClient() async throws {
+    let (reads, client) = AsyncStream.makeStream(of: Void.self)
+    let value = try await withPullProgress("alpine", stallLimit: .seconds(20)) { _ in
+        for await _ in reads {}
+    } _: { update in
+        for _ in 0..<3 { await update([.addSize(1)]) }
+        client.finish()
+        return 42
+    }
+    #expect(value == 42)
+}

@@ -35,3 +35,19 @@ private struct Stalled: Error {}
         try await withProgressDeadline(idle: .seconds(30), stalled: Stalled()) { _ in throw CancellationError() }
     }
 }
+
+/// The limit must neither end a pull whose connection survived a long sleep, nor wait five minutes for a dead one.
+@Test(arguments: [(299, 299, false), (300, 300, true), (3600, 5, false), (3600, 30, true)])
+func progressDeadlineAllowsForSleep(total: Int, awake: Int, stalled: Bool) {
+    #expect(hasStalled(idle: (.seconds(total), .seconds(awake)), limit: .seconds(300)) == stalled)
+}
+
+@Test func progressDeadlinePassesCancellationOn() async throws {
+    let waiting = Task {
+        try await withProgressDeadline(idle: .seconds(60), stalled: Stalled()) { _ in
+            try await Task.sleep(for: .seconds(60))
+        }
+    }
+    waiting.cancel()
+    await #expect(throws: CancellationError.self) { try await waiting.value }
+}

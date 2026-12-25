@@ -1,5 +1,24 @@
 # Swift verification record
 
+## Stalled pulls with a login
+
+December 25, 2026, on the host of the next entry. `make check` passed (1,163 Swift, 183 Node.js, 41 Bun).
+
+A download through Apple's image service fails once it has received nothing for 5 minutes. With the client's login, DockAir downloads the image itself through Apple's registry client. That client sets no limit once it is connected, so `docker pull` and a build with a private base image could wait forever. They now have the same limit. So does the request that a plain `docker pull` makes first, for the platforms of the image.
+
+Docker's CLI ran four commands at the same time against a private HTTPS registry on the Mac that stopped answering:
+
+| Command | The registry | Ended after |
+| --- | --- | ---: |
+| `docker pull` | never answered the first request for the image | 302 s |
+| `docker pull` | stopped halfway through a layer | 302 s |
+| `DOCKER_BUILDKIT=0 docker build --pull` | stopped halfway through a layer of the base image | 302 s |
+| The same build with `-q` | the same | 302 s |
+
+Each printed `received nothing for IMAGE in 5 minutes; the registry transfer stalled. Retry the pull`. No build context and no partial download remained.
+
+Unit tests cover the platform request, and a client that reads no progress, such as a suspended `docker pull`: that is not a stall. Time that the Mac sleeps counts towards the limit, but a pull fails only after 30 seconds awake without data, because its connection may have survived. That was not tested with a real sleep.
+
 ## Logins from docker-java
 
 December 25, 2026, on the host of the next entry. `make check` passed (1,158 Swift, 183 Node.js, 41 Bun).

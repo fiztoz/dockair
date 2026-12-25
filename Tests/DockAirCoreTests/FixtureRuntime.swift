@@ -420,7 +420,12 @@ actor FixtureRuntime: ContainerRuntime {
     func rootFilesystem(_ record: ContainerRecord) -> String? { rootFilesystemPath }
     var pullPlatforms: [String] = []
     func setRemotePlatforms(_ platforms: [String]) { remotePlatforms = platforms }
-    func imagePlatforms(_ reference: String) -> [String] { remotePlatforms }
+    var registryIsSilent = false
+    func silenceRegistry() { registryIsSilent = true }
+    func imagePlatforms(_ reference: String) async throws -> [String] {
+        if registryIsSilent { try await Task.sleep(for: .seconds(60)) }
+        return remotePlatforms
+    }
     func pull(
         _ reference: String, platform: String,
         progress: @escaping @Sendable (ImagePullProgress) async -> Void

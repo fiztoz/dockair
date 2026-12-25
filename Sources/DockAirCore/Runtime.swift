@@ -588,41 +588,12 @@ public struct NativeRuntime: ContainerRuntime {
         _ reference: String, platform: String,
         progress: @escaping @Sendable (ImagePullProgress) async -> Void
     ) async throws -> LoadedImage? {
-        let tracker = PullProgressTracker()
-        let (updates, continuation) = AsyncStream.makeStream(
-            of: ImagePullProgress.self, bufferingPolicy: .bufferingNewest(1))
-        // One publisher coalesces frequent native callbacks while a slow Docker client catches up.
-        let publisher = Task {
-            for await update in updates {
-                await progress(update)
-                try? await Task.sleep(for: .milliseconds(100))
-            }
-        }
-        let image: ClientImage
         let config = config
         let imagePlatform = try imagePlatform(platform)
-        do {
-            image = try await withProgressDeadline(
-                idle: pullStallLimit,
-                stalled: APIError(
-                    504,
-                    "Apple Container's image service received nothing for \(reference) in 5 minutes;"
-                        + " the registry transfer stalled. Retry the pull")
-            ) { progressed in
-                try await ClientImage.pull(
-                    reference: reference, platform: imagePlatform, containerSystemConfig: config,
-                    progressUpdate: { events in
-                        progressed()
-                        if let update = tracker.update(events) { continuation.yield(update) }
-                    })
-            }
-        } catch {
-            continuation.finish()
-            await publisher.value
-            throw error
+        let image = try await withPullProgress(reference, progress: progress) { update in
+            try await ClientImage.pull(
+                reference: reference, platform: imagePlatform, containerSystemConfig: config, progressUpdate: update)
         }
-        continuation.finish()
-        await publisher.value
         return LoadedImage(reference: image.reference, descriptor: try JSON.encode(image.description.descriptor))
     }
     public func imagePlatforms(_ reference: String) async throws -> [String] {

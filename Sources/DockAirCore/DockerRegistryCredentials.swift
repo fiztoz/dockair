@@ -122,32 +122,30 @@ struct DockerRegistryCredentials: Sendable {
     /// Pull into a private content store and hand one completed OCI archive to the normal native loader.
     func pull(
         _ reference: String, platform: String, parent: String, runtime: any ContainerRuntime,
-        progress: @escaping @Sendable (ImagePullProgress) async -> Void
+        stallLimit: Duration = pullStallLimit, progress: @escaping @Sendable (ImagePullProgress) async -> Void
     ) async throws -> (platform: String, image: LoadedImage) {
         let workspace = try ArchiveWorkspace(parent: parent)
         let root = URL(fileURLWithPath: workspace.directory)
         let staging = try stageImageLayout(in: workspace)
         let content = try LocalContentStore(path: URL(fileURLWithPath: staging.layout))
-        var selection = platform
-        let tracker = PullProgressTracker()
-        let handler = ContainerizationProgressAdapter.handler { events in
-            if let update = tracker.update(events) { await progress(update) }
-        }
-        let rootDescriptor: Descriptor
-        if let token {
-            let client = try await token.client(reference, actions: "pull", workspace: workspace)
-            let imported = try await client.pull(reference, platform: platform, content: content, progress: handler)
-            rootDescriptor = imported.descriptor
-            selection = imported.platform
-        } else {
+        // Apple's registry client waits without a limit for an answer, and for the rest of a layer.
+        let (rootDescriptor, selection) = try await withPullProgress(
+            reference, stallLimit: stallLimit, progress: progress
+        ) { update -> (descriptor: Descriptor, platform: String) in
+            let handler = ContainerizationProgressAdapter.handler(from: update)
+            if let token {
+                let client = try await token.client(reference, actions: "pull", workspace: workspace)
+                return try await client.pull(reference, platform: platform, content: content, progress: handler)
+            }
             let images = try ImageStore(path: root.appendingPathComponent("refs"), contentStore: content)
+            var selection = platform
             if selection.isEmpty {
                 selection = try defaultPullPlatform(
                     try await images.platforms(reference: reference, auth: authentication).map(\.description))
             }
-            rootDescriptor = try await images.pull(
-                reference: reference, platform: try imagePlatform(selection), auth: authentication, progress: handler
-            ).descriptor
+            let image = try await images.pull(
+                reference: reference, platform: try imagePlatform(selection), auth: authentication, progress: handler)
+            return (image.descriptor, selection)
         }
         // Retain the upstream index digest. Apple's loader supports indexes containing
         // platforms whose blobs were omitted from a single-platform transfer.
@@ -178,6 +176,8 @@ struct DockerRegistryCredentials: Sendable {
             return "HTTPS registry returned HTTP " + String(status.code)
         case RegistryClient.Error.insecureCredentialExchange:
             return "registry requested an insecure credential exchange"
+        case let error as PullStalled:
+            return error.description
         case let error as APIError:
             return "authenticated image transfer failed (DockAir HTTP " + String(error.status) + ")"
         default:
