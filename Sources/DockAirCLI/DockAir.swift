@@ -234,8 +234,9 @@ struct Build: AsyncParsableCommand {
     mutating func run() async throws {
         let binary = ProcessInfo.processInfo.environment["DOCKAIR_CONTAINER"] ?? "container"
         let arguments = arguments
+        let runner = ProcessRunner(binary: binary, grace: appleBuildGrace)
         let code = try await cancellable {
-            try await ProcessRunner(binary: binary).stream(["build"] + arguments) { stream, data in
+            try await runner.stream(["build"] + arguments) { stream, data in
                 try (stream == 1 ? FileHandle.standardOutput : FileHandle.standardError).write(contentsOf: data)
             }
         }

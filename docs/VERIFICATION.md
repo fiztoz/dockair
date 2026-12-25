@@ -1,5 +1,18 @@
 # Swift verification record
 
+## Classic builds whose client leaves
+
+December 25, 2026, on the host of the next entry. `make check` passed (1,167 Swift, 183 Node.js, 41 Bun).
+
+As in Moby, a classic build now ends when its client closes the connection. DockAir noticed that only when it next wrote, so a build went on without its client during a quiet build, a stalled pull or a long silent step. The Docker CLI was killed during two builds:
+
+| The build at that moment | Now | Before |
+| --- | --- | --- |
+| Waiting for a private registry that stopped halfway through a layer, with and without `-q` | contexts and partial downloads deleted after 0.05 s | still there after 20 s |
+| `RUN sleep` in Apple's builder, with `-q` | step ended and context deleted within 0.1 s | both still there after 25 s |
+
+Apple's build command keeps the finished image in a directory of its own and deletes that when it ends. DockAir used to kill the command as soon as a write to the client failed, and then the directory stayed in `~/Library/Application Support/com.apple.container/builder`. It now sends `SIGTERM` first, and `dockair build` does the same after Ctrl-C. Nothing remained there after the Docker CLI was killed during a silent step, during a step that writes, and while a finished image of 400 MiB was being loaded. Directories that earlier versions left there can be deleted while no build is running.
+
 ## Stalled pulls with a login
 
 December 25, 2026, on the host of the next entry. `make check` passed (1,163 Swift, 183 Node.js, 41 Bun).

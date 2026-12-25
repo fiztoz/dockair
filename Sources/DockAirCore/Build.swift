@@ -4,6 +4,9 @@ import Synchronization
 import zlib
 
 let maxBuildBytes = 512 << 20
+/// Apple's build command deletes its export directory only if it can end by itself (container 1.8.0
+/// BuildOptions+LinuxBuild.swift:245). It cannot while Apple's service loads the image.
+public let appleBuildGrace: Duration = .seconds(60)
 /// Image archives are spooled to disk and memory-mapped, so they may exceed request buffers.
 let maxImageArchiveBytes = 32 << 30
 /// macOS `write(2)` fails with `EINVAL` above `INT_MAX` (2 GiB − 1), so extracted archive files
@@ -85,7 +88,8 @@ extension Gateway {
         // Apple resolves --file against the CLI's cwd, so this must be absolute.
         arguments += ["--file", file, "--", directory]
         let command = arguments
-        let runner = ProcessRunner(binary: buildRunner.binary, environment: settings.environment)
+        let runner = ProcessRunner(
+            binary: buildRunner.binary, environment: settings.environment, grace: appleBuildGrace)
         let runtime = runtime
         let protectDefaultBridge = anchorDefaultNetwork
         return Response(contentType: "application/json") { [unread] output in
@@ -102,9 +106,9 @@ extension Gateway {
                     }
                 }
                 for pull in pulls {
-                    // A quiet build writes nothing here that would notice that the client left.
-                    try Task.checkCancellation()
                     try await self.pullForBuild(pull, output: quiet ? nil : output)
+                    // Apple's service finishes a pull even if the client has left.
+                    try Task.checkCancellation()
                 }
                 if protectDefaultBridge {
                     // The CLI may create its default-network builder if a stopped builder cannot restart.

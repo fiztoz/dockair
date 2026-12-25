@@ -356,6 +356,40 @@ private struct OutputArrived: Error {}
     }
 }
 
+/// Apple's build command deletes its export directory after SIGTERM. It must be able to write until then.
+@Test(arguments: [true, false])
+func subprocessWithGraceCleansUpBeforeItEnds(outputFails: Bool) async throws {
+    let directory = try temporaryDirectory()
+    defer { try? FileManager.default.removeItem(atPath: directory) }
+    let export = directory + "/export"
+    // The trap writes more than a pipe holds, with a builtin: another process could outlive the shell.
+    let command = #"""
+        trap 'printf %200000s; rmdir "$1"; exit 1' TERM
+        mkdir "$1"; echo ready
+        while :; do sleep 0.05; done
+        """#
+    let (ready, arrived) = AsyncStream.makeStream(of: Void.self)
+    let run = Task {
+        try await ProcessRunner(binary: "/bin/sh", grace: .seconds(30)).stream(["-c", command, "sh", export]) { _, _ in
+            arrived.finish()
+            if outputFails { throw OutputArrived() }
+        }
+    }
+    for await _ in ready {}
+    if !outputFails { run.cancel() }
+    await #expect(throws: (any Error).self) { try await run.value }
+    #expect(!FileManager.default.fileExists(atPath: export))
+}
+
+@Test func subprocessThatOutlastsItsGraceIsKilled() async throws {
+    let started = ContinuousClock.now
+    await #expect(throws: OutputArrived.self) {
+        _ = try await ProcessRunner(binary: "/bin/sh", grace: .milliseconds(200))
+            .stream(["-c", "trap '' TERM; echo ready; exec /bin/sleep 60"]) { _, _ in throw OutputArrived() }
+    }
+    #expect(ContinuousClock.now - started < .seconds(30))
+}
+
 @Test func nextExitWaitCanBeRegisteredBeforeStart() async throws {
     let directory = try temporaryDirectory()
     defer { try? FileManager.default.removeItem(atPath: directory) }

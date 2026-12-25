@@ -15,9 +15,13 @@ public struct CommandError: Error, Sendable, CustomStringConvertible {
 public struct ProcessRunner: Sendable {
     public let binary: String
     public let environment: [String: String]?
-    public init(binary: String, environment: [String: String]? = nil) {
+    /// For a program that deletes its own files after SIGTERM: how long it may take to end before it is killed.
+    /// Any other program is killed at once.
+    public let grace: Duration?
+    public init(binary: String, environment: [String: String]? = nil, grace: Duration? = nil) {
         self.binary = binary
         self.environment = environment
+        self.grace = grace
     }
     public func run(_ arguments: [String], timeout: Duration = .seconds(30), stdin: FileHandle? = nil) async throws
         -> CommandResult
@@ -70,25 +74,43 @@ public struct ProcessRunner: Sendable {
                 try? stderr.fileHandleForWriting.close()
                 continuation.finish()
             }
+            let asked = Mutex(false)
+            @Sendable func stop() {
+                let first = asked.withLock { asked in
+                    guard process.isRunning, !asked else { return false }
+                    asked = true
+                    return true
+                }
+                guard first else { return }
+                kill(process.processIdentifier, grace == nil ? SIGKILL : SIGTERM)
+                guard let grace else { return }
+                Task.detached {
+                    try? await Task.sleep(for: grace)
+                    if process.isRunning { kill(process.processIdentifier, SIGKILL) }
+                }
+            }
+            @Sendable func forward(_ number: UInt8, _ handle: FileHandle) async throws -> Int32? {
+                do { try await pump(handle) { try await output(number, $0) } } catch {
+                    stop()
+                    // A closed pipe would end the program before it has deleted its files.
+                    if grace != nil { while try await !readChunk(handle).isEmpty {} }
+                    throw error
+                }
+                return nil
+            }
             return try await withTaskCancellationHandler {
                 try Task.checkCancellation()
                 try process.run()
                 try stdout.fileHandleForWriting.close()
                 try stderr.fileHandleForWriting.close()
-                if Task.isCancelled, process.isRunning { kill(process.processIdentifier, SIGKILL) }
+                if Task.isCancelled { stop() }
                 return try await withThrowingTaskGroup(of: Int32?.self) { group in
-                    group.addTask {
-                        try await pump(stdout.fileHandleForReading) { try await output(1, $0) }
-                        return nil
-                    }
-                    group.addTask {
-                        try await pump(stderr.fileHandleForReading) { try await output(2, $0) }
-                        return nil
-                    }
+                    group.addTask { try await forward(1, stdout.fileHandleForReading) }
+                    group.addTask { try await forward(2, stderr.fileHandleForReading) }
                     group.addTask { await termination.first(where: { _ in true }) }
                     var code: Int32 = -1
                     do { for try await result in group { if let result { code = result } } } catch {
-                        if process.isRunning { kill(process.processIdentifier, SIGKILL) }
+                        stop()
                         group.cancelAll()
                         throw error
                     }
@@ -96,7 +118,7 @@ public struct ProcessRunner: Sendable {
                     return code
                 }
             } onCancel: {
-                if process.isRunning { kill(process.processIdentifier, SIGKILL) }
+                stop()
             }
         }
     }

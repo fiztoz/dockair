@@ -1,5 +1,6 @@
 import Foundation
 import NIOEmbedded
+import NIOPosix
 import Synchronization
 import Testing
 
@@ -233,8 +234,79 @@ func classicBuildSaysWhyItUsedNoLogin(query: String) async throws {
     #expect(result.body.contains("without the client's registry logins: the variables"), "\(result.body)")
 }
 
-/// A quiet build writes nothing while it pulls, so only its task knows that the client left.
-@Test func quietClassicBuildStopsPullingWithoutItsClient() async throws {
+/// Like Apple's CLI, it deletes its export directory after SIGTERM.
+private func tidyBuilder(in directory: String) throws -> String {
+    let path = directory + "/container"
+    try """
+    #!/bin/sh
+    trap 'kill $!; rmdir "$0.export"; exit 1' TERM
+    mkdir "$0.export"
+    sleep 60 > /dev/null 2>&1 &
+    wait
+
+    """.write(toFile: path, atomically: true, encoding: .utf8)
+    chmod(path, 0o700)
+    return path
+}
+
+private let dockair = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+    .deletingLastPathComponent().appendingPathComponent(".build/debug/dockair")
+
+@Test func interruptedBuildCommandLetsAppleCleanUp() async throws {
+    let directory = try temporaryDirectory()
+    defer { try? FileManager.default.removeItem(atPath: directory) }
+    let export = try tidyBuilder(in: directory) + ".export"
+    let command = Process()
+    command.executableURL = dockair
+    command.arguments = ["build", "."]
+    command.environment = ["DOCKAIR_CONTAINER": directory + "/container"]
+    command.standardError = FileHandle.nullDevice
+    try command.run()
+    try await eventually { FileManager.default.fileExists(atPath: export) }
+    command.interrupt()
+    try await eventually { !command.isRunning }
+    #expect(!FileManager.default.fileExists(atPath: export))
+}
+
+/// Like Moby's. A pull that waits for its registry and a long step write nothing, so only the closed connection
+/// shows that the client left.
+@Test(arguments: [true, false])
+func classicBuildEndsWithItsClient(whilePulling: Bool) async throws {
+    let directory = try temporaryDirectory()
+    defer { try? FileManager.default.removeItem(atPath: directory) }
+    // The registry accepts the connection and never answers.
+    let registry = try await ServerBootstrap(group: .singletonMultiThreadedEventLoopGroup)
+        .bind(host: "127.0.0.1", port: 0).get()
+    let host = "127.0.0.1:\(try #require(registry.localAddress?.port))"
+    let state = directory + "/state"
+    let builder = try tidyBuilder(in: directory)
+    let server = try await GatewayServer.start(
+        gateway: Gateway(store: try Store(directory: state), runtime: FixtureRuntime(), containerBinary: builder),
+        socket: directory + "/docker.sock")
+    let dockerfile = "FROM \(whilePulling ? host + "/app:1" : "scratch")\n"
+    try rootfsTar([rootfsTarEntry("Dockerfile", content: Data(dockerfile.utf8))]).write(
+        to: URL(fileURLWithPath: directory + "/context.tar"))
+    let request = [
+        "--silent", "--unix-socket", server.socket, "-H", "X-Registry-Config: " + (try header([host: saved])),
+        "--data-binary", "@" + directory + "/context.tar", "http://localhost/v1.45/build?pull=1",
+    ]
+    let client = Task { try await ProcessRunner(binary: "/usr/bin/curl").run(request, timeout: .seconds(60)) }
+    try await eventually(timeout: .seconds(20)) {
+        let files = try FileManager.default.contentsOfDirectory(atPath: whilePulling ? state : directory)
+        return files.contains { whilePulling ? $0.hasPrefix("archive-") : $0 == "container.export" }
+    }
+    client.cancel()
+    // Without its client the pull would go on for 40 seconds and the builder for 60.
+    try await eventually(timeout: .seconds(20)) {
+        try FileManager.default.contentsOfDirectory(atPath: state + "/builds").isEmpty
+    }
+    #expect(!FileManager.default.fileExists(atPath: builder + ".export"))
+    await server.stop()
+    try await registry.close()
+}
+
+/// Apple's service finishes a pull that has started, but the next one must not start.
+@Test func classicBuildStopsPullingWithoutItsClient() async throws {
     let directory = try temporaryDirectory()
     defer { try? FileManager.default.removeItem(atPath: directory) }
     let runtime = FixtureRuntime()

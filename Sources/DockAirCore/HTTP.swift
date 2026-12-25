@@ -145,6 +145,7 @@ private final class HTTPHandler: ChannelInboundHandler, RemovableChannelHandler,
     var spool: (path: String, file: FileHandle)?
     var spooled = 0
     var imageLoad = false
+    var build = false
     var bodyLimit = 1 << 20
     var task: Task<Void, Never>?
     var handling = false
@@ -162,9 +163,10 @@ private final class HTTPHandler: ChannelInboundHandler, RemovableChannelHandler,
             self.head = head
             let path = head.uri.prefix { $0 != "?" }
             imageLoad = head.method == .POST && path.hasSuffix("/images/load")
+            build = head.method == .POST && path.hasSuffix("/build")
             if imageLoad {
                 bodyLimit = maxImageArchiveBytes
-            } else if path.hasSuffix("/build") || (head.method == .PUT && path.hasSuffix("/archive")) {
+            } else if build || (head.method == .PUT && path.hasSuffix("/archive")) {
                 bodyLimit = maxBuildBytes
             } else if head.method == .POST, path.hasSuffix("/images/create"),
                 let request = try? Request(method: "POST", uri: head.uri),
@@ -332,6 +334,13 @@ private final class HTTPHandler: ChannelInboundHandler, RemovableChannelHandler,
         task?.cancel()
         discardSpool()
         context.fireChannelInactive()
+    }
+    /// The client closed its connection, or only its sending side. Go's server ends the request in both cases,
+    /// and so Moby stops a classic build (v26.1.0 builder/dockerfile/builder.go:285). A build can pull or run a
+    /// step for minutes without writing anything. Other requests learn of it when they write.
+    func userInboundEventTriggered(context: ChannelHandlerContext, event: Any) {
+        if build, event as? ChannelEvent == .inputClosed { task?.cancel() }
+        context.fireUserInboundEventTriggered(event)
     }
     func errorCaught(context: ChannelHandlerContext, error: any Error) {
         task?.cancel()
