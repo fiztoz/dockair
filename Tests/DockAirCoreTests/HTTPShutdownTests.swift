@@ -158,3 +158,50 @@ func shutdownWaitsForInFlightRequests(disconnectFirst: Bool, streaming: Bool) as
         throw error
     }
 }
+
+@Test func stopResponseNamesTheDirectoryThatTheGatewayHolds() async throws {
+    let directory = try temporaryDirectory()
+    defer { try? FileManager.default.removeItem(atPath: directory) }
+    #expect(!Store.isHeld(directory))
+    let gateway = Gateway(store: try Store(directory: directory), runtime: FixtureRuntime())
+    await gateway.onShutdown {}
+    let response = await gateway.handle(try Request(method: "POST", uri: "/dockair/stop"))
+    #expect(Store.isHeld(try JSON.decode(response.body)["dataDir"].string))
+}
+
+/// The next gateway needs the data directory, and the socket is gone before the last request has ended.
+@Test func stopCommandWaitsUntilTheDirectoryIsFree() async throws {
+    let directory = try temporaryDirectory()
+    defer { try? FileManager.default.removeItem(atPath: directory) }
+    let script = #"""
+        import fcntl, json, os, socket, sys, time
+        path = sys.argv[1]
+        lock = open(path + '/daemon.lock', 'w')
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        listener = socket.socket(socket.AF_UNIX)
+        listener.bind(path + '/docker.sock')
+        listener.listen()
+        print('ready', flush=True)
+        client = listener.accept()[0]
+        client.recv(65536)
+        os.unlink(path + '/docker.sock')
+        body = json.dumps({'dataDir': path}).encode()
+        client.sendall(b'HTTP/1.1 200 OK\r\nContent-Length: %d\r\n\r\n' % len(body) + body)
+        time.sleep(1)
+        open(path + '/ended', 'w').close()
+        """#
+    let (ready, arrived) = AsyncStream.makeStream(of: Void.self)
+    let gateway = Task {
+        try await ProcessRunner(binary: "/usr/bin/python3").stream(["-I", "-c", script, directory]) { _, _ in
+            arrived.finish()
+        }
+    }
+    for await _ in ready {}
+    let repository = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+        .deletingLastPathComponent()
+    let stop = try await ProcessRunner(binary: repository.appendingPathComponent(".build/debug/dockair").path)
+        .run(["stop", "--data-dir", directory])
+    #expect(stop.code == 0, "\(String(decoding: stop.stderr, as: UTF8.self))")
+    #expect(FileManager.default.fileExists(atPath: directory + "/ended"))
+    #expect(try await gateway.value == 0)
+}

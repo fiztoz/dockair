@@ -9,9 +9,11 @@ let pullStallLimit: Duration = .seconds(300)
 /// other requests. Docker clients set no timeout either, so `docker pull`, `docker compose up`
 /// and `devcontainer up` hung with it. Giving up lets the client retry, which starts a fresh
 /// download. The native request cannot be cancelled; it is left to finish or fail on its own.
-/// Other operations are cancelled, also when the caller is.
+/// Other operations are cancelled, also when the caller is. They get `cleanup` to delete their files, but a
+/// cancelled caller, such as a gateway that stops, does not wait longer than that.
 func withProgressDeadline<T: Sendable>(
-    idle: Duration, poll: Duration = .seconds(5), stalled: @autoclosure @escaping @Sendable () -> any Error,
+    idle: Duration, poll: Duration = .seconds(1), cleanup: Duration = .seconds(5),
+    stalled: @autoclosure @escaping @Sendable () -> any Error,
     _ operation: @escaping @Sendable (_ progressed: @escaping @Sendable () -> Void) async throws -> T
 ) async throws -> T {
     let state = ProgressDeadlineState()
@@ -29,10 +31,14 @@ func withProgressDeadline<T: Sendable>(
                         work.cancel()
                         continuation.resume(throwing: stalled())
                     }
+                    if state.wasCancelled(before: .now - cleanup), state.finish() {
+                        continuation.resume(throwing: CancellationError())
+                    }
                 }
             }
         }
     } onCancel: {
+        state.cancel()
         work.cancel()
     }
 }
@@ -46,12 +52,17 @@ func hasStalled(idle: (total: Duration, awake: Duration), limit: Duration) -> Bo
 private final class ProgressDeadlineState: @unchecked Sendable {
     private let lock = NSLock()
     private var last = (total: ContinuousClock.now, awake: SuspendingClock.now)
+    private var cancelled: ContinuousClock.Instant?
     private var finished = false
     var isFinished: Bool { lock.withLock { finished } }
     var idleTime: (total: Duration, awake: Duration) {
         lock.withLock { (ContinuousClock.now - last.total, SuspendingClock.now - last.awake) }
     }
     func progressed() { lock.withLock { last = (.now, .now) } }
+    func cancel() { lock.withLock { cancelled = .now } }
+    func wasCancelled(before instant: ContinuousClock.Instant) -> Bool {
+        lock.withLock { cancelled.map { $0 < instant } ?? false }
+    }
     /// True for the one caller that may resume the continuation.
     func finish() -> Bool {
         lock.withLock {

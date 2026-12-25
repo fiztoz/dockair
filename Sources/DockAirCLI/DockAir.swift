@@ -175,11 +175,18 @@ struct Stop: AsyncParsableCommand {
     mutating func run() async throws {
         let response = try await requestDaemon(socket: options.socketPath, method: "POST", path: "/dockair/stop")
         guard response.status == 200 else { throw ValidationError(String(decoding: response.body, as: UTF8.self)) }
-        let deadline = ContinuousClock.now + .seconds(10)
-        while ContinuousClock.now < deadline {
-            if !FileManager.default.fileExists(atPath: options.socketPath) {
+        // The socket goes first. A request can take longer; a build may need its whole grace.
+        let directory = try JSON.decode(response.body)["dataDir"].string
+        let started = ContinuousClock.now
+        var noticed = false
+        while ContinuousClock.now - started < appleBuildGrace + .seconds(10) {
+            if !FileManager.default.fileExists(atPath: options.socketPath), !Store.isHeld(directory) {
                 print("DockAir stopped. Containers continue running.")
                 return
+            }
+            if !noticed, ContinuousClock.now - started > .seconds(2) {
+                noticed = true
+                FileHandle.standardError.write(Data("Waiting for running requests to end…\n".utf8))
             }
             try await Task.sleep(for: .milliseconds(100))
         }

@@ -1,5 +1,16 @@
 # Swift verification record
 
+## Stopping the gateway during a pull
+
+December 25, 2026, on the host of the next entry. `make check` passed (1,170 Swift, 183 Node.js, 41 Bun).
+
+`dockair stop` reported success as soon as the socket was gone, although the gateway still waited for its requests. Apple's service does not cancel a pull, so that could take minutes, and until then `dockair start` failed with `another DockAir daemon owns …`. In this check the Docker CLI was interrupted during a pull that Apple's service kept retrying, and both commands followed at once:
+
+| Command | Now | Before |
+| --- | --- | --- |
+| `dockair stop` | returned after 5.9 s; the gateway had ended | returned after 0.3 s; the gateway ended after 12.5 s |
+| `dockair start` | worked | failed |
+
 ## Classic builds whose client leaves
 
 December 25, 2026, on the host of the next entry. `make check` passed (1,167 Swift, 183 Node.js, 41 Bun).

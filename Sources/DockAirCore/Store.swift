@@ -241,6 +241,13 @@ public final class Store: Sendable {
         flock(lockFD, LOCK_UN)
         close(lockFD)
     }
+    /// Whether a gateway holds this directory. One that is stopping does until its last request has ended.
+    public static func isHeld(_ directory: String) -> Bool {
+        let fd = open(directory + "/daemon.lock", O_RDWR | O_NOFOLLOW | O_CLOEXEC)
+        guard fd >= 0 else { return false }
+        defer { unlockAndClose(fd) }
+        return flock(fd, LOCK_EX | LOCK_NB) != 0
+    }
     public func snapshot() -> Snapshot { state.withLock { $0 } }
     public func update(_ change: (inout Snapshot) throws -> Void) throws {
         try state.withLock { current in

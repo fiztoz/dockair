@@ -200,7 +200,9 @@ public actor Gateway {
                 try? await Task.sleep(for: .milliseconds(150))
                 await shutdown()
             }
-            return try Response(json: ["message": "DockAir is stopping; containers continue running"])
+            return try Response(json: [
+                "message": "DockAir is stopping; containers continue running", "dataDir": .string(store.directory),
+            ])
         case "GET /containers/json": return try await listContainers(request)
         case "POST /containers/create": return try await createContainer(request)
         case "POST /containers/prune": return try await pruneContainers(request)
