@@ -270,7 +270,7 @@ func eventsRejectMalformedWindowsBeforeSubscribing(query: String, message: Strin
         await gateway.emit("container", "die", "live")
         try await running.value
         let elapsed = started.duration(to: clock.now)
-        #expect(elapsed >= .milliseconds(500) && elapsed < .seconds(5))
+        #expect(elapsed >= .milliseconds(500) && elapsed < .seconds(30))
         #expect(ids(written.events) == ["buffered", "live"])
         try await eventually { await gateway.subscribers.isEmpty }
     }

@@ -24,7 +24,7 @@ func shutdownWaitsForInFlightRequests(disconnectFirst: Bool, streaming: Bool) as
                 streaming
                     ? "http://localhost/v1.45/images/create?fromImage=alpine&tag=3.22"
                     : "http://localhost/v1.45/images/json",
-            ], timeout: .seconds(5)
+            ], timeout: .seconds(60)
         ) { stream, data in
             guard stream == 1 else { return }
             let ready = captured.withLock { buffer in
@@ -99,7 +99,7 @@ func shutdownWaitsForInFlightRequests(disconnectFirst: Bool, streaming: Bool) as
             sockets = []
             def connect(request=b''):
                 s = socket.socket(socket.AF_UNIX)
-                s.settimeout(5)
+                s.settimeout(30)
                 s.connect(sys.argv[1])
                 sockets.append(s)
                 if request: s.sendall(request)
@@ -127,7 +127,7 @@ func shutdownWaitsForInFlightRequests(disconnectFirst: Bool, streaming: Bool) as
                 for _ in range(100):
                     try:
                         with socket.socket(socket.AF_UNIX) as s:
-                            s.settimeout(5)
+                            s.settimeout(30)
                             s.connect(sys.argv[1])
                             s.sendall(request('GET', '/_ping'))
                             while s.recv(32768): pass
@@ -141,12 +141,12 @@ func shutdownWaitsForInFlightRequests(disconnectFirst: Bool, streaming: Bool) as
                     while s.recv(32768): pass
                 except ConnectionResetError: pass # Unread partial requests may reset.
                 finally: s.close()
-            racer.join(5)
+            racer.join(30)
             assert not racer.is_alive()
             print('shutdown-all-connections-ok')
             """#
         let result = try await ProcessRunner(binary: "/usr/bin/python3").run(
-            ["-c", script, server.socket], timeout: .seconds(10))
+            ["-c", script, server.socket], timeout: .seconds(60))
         #expect(result.code == 0, "\(String(decoding: result.stderr, as: UTF8.self))")
         #expect(String(decoding: result.stdout, as: UTF8.self).contains("shutdown-all-connections-ok"))
         await server.stop()

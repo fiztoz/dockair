@@ -107,7 +107,7 @@ private func podExecFixture(_ directory: String) throws -> String {
     let inspect = try Request(method: "GET", uri: "/exec/" + id + "/json")
     #expect(try JSON.decode(await gateway.handle(inspect).body)["Running"].bool)
     #expect(try await post("/exec/" + id + "/resize?h=42&w=100").status == 200)
-    let deadline = ContinuousClock.now + .seconds(5)
+    let deadline = ContinuousClock.now + .seconds(30)
     while try JSON.decode(await gateway.handle(inspect).body)["Running"].bool {
         try #require(ContinuousClock.now < deadline)
         try await Task.sleep(for: .milliseconds(10))

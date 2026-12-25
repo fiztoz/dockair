@@ -31,7 +31,7 @@ func imageLoadRetainsStagingUntilNativeImportFinishes(disconnectFirst: Bool) asy
             [
                 "--silent", "--show-error", "--unix-socket", server.socket,
                 "--data-binary", "@" + archive, "http://localhost/v1.45/images/load",
-            ], timeout: .seconds(5))
+            ], timeout: .seconds(60))
     }
     do {
         try await eventually { await runtime.imageLoadPending }

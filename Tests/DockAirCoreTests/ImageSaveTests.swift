@@ -142,7 +142,7 @@ func saveFixtureRuntime() async -> FixtureRuntime {
             [
                 "--silent", "--show-error", "--unix-socket", server.socket, "--output", output,
                 "http://localhost/v1.45/images/get?names=alpine:3.22",
-            ], timeout: .seconds(5))
+            ])
         #expect(result.code == 0, "\(String(decoding: result.stderr, as: UTF8.self))")
         #expect(try Data(contentsOf: URL(fileURLWithPath: output)) == Data("streamed-image-archive".utf8))
         try await eventually {

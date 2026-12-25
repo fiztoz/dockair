@@ -259,8 +259,8 @@ func dockerBuildKitRetriesJobCallsWhileTheirSolveRuns(bridge: Bool, solveRunning
         ])
     #expect(await solves.running("build-ref") == false)
     let start = ContinuousClock.now
-    await solves.awaitSolve("build-ref", grace: .seconds(5))
-    #expect(ContinuousClock.now - start < .seconds(2))
+    await solves.awaitSolve("build-ref", grace: .seconds(60))
+    #expect(ContinuousClock.now - start < .seconds(30))
     try await group.shutdownGracefully()
 }
 

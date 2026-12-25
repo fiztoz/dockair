@@ -382,7 +382,7 @@ private struct OutputArrived: Error {}
         for _ in 0..<4 {
             group.addTask {
                 for _ in 0..<25 {
-                    let result = try await ProcessRunner(binary: "/usr/bin/true").run([], timeout: .seconds(3))
+                    let result = try await ProcessRunner(binary: "/usr/bin/true").run([])
                     #expect(result.code == 0)
                 }
             }

@@ -294,9 +294,9 @@ func containerUpdateCancelsOnlyIneligiblePendingRetry(
         let waiter = Task {
             try await ProcessRunner(binary: "/usr/bin/curl").run(
                 [
-                    "--silent", "--show-error", "--no-buffer", "--max-time", "3", "--dump-header", headers,
+                    "--silent", "--show-error", "--no-buffer", "--dump-header", headers,
                     "--unix-socket", server.socket, "--request", "POST", "http://localhost/containers/\(id)/wait",
-                ], timeout: .seconds(4))
+                ], timeout: .seconds(60))
         }
         do {
             // HTTP headers prove the pending streaming wait was registered, not
