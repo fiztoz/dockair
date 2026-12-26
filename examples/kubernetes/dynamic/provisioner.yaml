@@ -1,0 +1,168 @@
+# Optional add-on for a dedicated single-node development cluster.
+# Controller and helper protocol: rancher/local-path-provisioner v0.0.39.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: dockair-storage
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: provisioner
+  namespace: dockair-storage
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: helper
+  namespace: dockair-storage
+automountServiceAccountToken: false
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: dockair-local
+rules:
+  - apiGroups: [""]
+    resources: ["nodes", "persistentvolumeclaims"]
+    verbs: ["get", "list", "watch"]
+  - apiGroups: [""]
+    resources: ["persistentvolumes"]
+    verbs: ["get", "list", "watch", "create", "patch", "update", "delete"]
+  - apiGroups: [""]
+    resources: ["events"]
+    verbs: ["create", "patch"]
+  - apiGroups: ["storage.k8s.io"]
+    resources: ["storageclasses"]
+    verbs: ["get", "list", "watch"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: dockair-local
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: dockair-local
+subjects:
+  - kind: ServiceAccount
+    name: provisioner
+    namespace: dockair-storage
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: provisioner
+  namespace: dockair-storage
+rules:
+  - apiGroups: [""]
+    resources: ["pods"]
+    verbs: ["create", "get", "list", "watch", "delete"]
+  - apiGroups: [""]
+    resources: ["pods/log"]
+    verbs: ["get"]
+  - apiGroups: [""]
+    resources: ["configmaps"]
+    verbs: ["get", "list", "watch"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: provisioner
+  namespace: dockair-storage
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: provisioner
+subjects:
+  - kind: ServiceAccount
+    name: provisioner
+    namespace: dockair-storage
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: local-path-config
+  namespace: dockair-storage
+data:
+  config.json: |
+    {"nodePathMap":[{"node":"DEFAULT_PATH_FOR_NON_LISTED_NODES","paths":["/var/lib/dockair/dynamic"]}]}
+  setup: |
+    #!/bin/sh
+    set -eu
+    test "${VOL_DIR%/*}" = /var/lib/dockair/dynamic
+    mkdir -p -m 0777 "$VOL_DIR"
+  teardown: |
+    #!/bin/sh
+    set -eu
+    # Refuse anything but a direct, provisioner-generated child of the data root.
+    test "${VOL_DIR%/*}" = /var/lib/dockair/dynamic
+    case "${VOL_DIR##*/}" in
+      pvc-*_*) rm -rf -- "$VOL_DIR" ;;
+      *) exit 1 ;;
+    esac
+  helperPod.yaml: |
+    apiVersion: v1
+    kind: Pod
+    metadata:
+      name: helper-pod
+    spec:
+      containers:
+        - name: helper-pod
+          image: docker.io/library/busybox:1.37.0@sha256:5b0da975d434fb4475a57a353c505122dffbe8b066b7414a3a4391e20bc41028
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: provisioner
+  namespace: dockair-storage
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app: dockair-local
+  template:
+    metadata:
+      labels:
+        app: dockair-local
+    spec:
+      serviceAccountName: provisioner
+      containers:
+        - name: provisioner
+          image: docker.io/rancher/local-path-provisioner:v0.0.39@sha256:1032cd465cdc5be1a30ac0516d19faa853effcb8affba6b5a3d9c71779dc54a7
+          command: ["local-path-provisioner", "start"]
+          args:
+            - --namespace=dockair-storage
+            - --service-account-name=helper
+            - --provisioner-name=dockair.local/node-path
+            - --config=/etc/config/config.json
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 65534
+            readOnlyRootFilesystem: true
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+          readinessProbe:
+            httpGet:
+              path: /ready
+              port: 8080
+            periodSeconds: 3
+          volumeMounts:
+            - name: config
+              mountPath: /etc/config
+              readOnly: true
+      volumes:
+        - name: config
+          configMap:
+            name: local-path-config
+---
+apiVersion: storage.k8s.io/v1
+kind: StorageClass
+metadata:
+  name: dockair-local
+provisioner: dockair.local/node-path
+volumeBindingMode: WaitForFirstConsumer
+reclaimPolicy: Delete

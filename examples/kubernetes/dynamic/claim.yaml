@@ -1,0 +1,12 @@
+# No pre-created PV. The existing client.yaml mounts this claim by name.
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: dockair-data
+  namespace: default
+spec:
+  storageClassName: dockair-local
+  accessModes: [ReadWriteOnce]
+  resources:
+    requests:
+      storage: 16Mi

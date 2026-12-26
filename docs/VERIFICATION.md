@@ -1,5 +1,11 @@
 # Swift verification record
 
+## Dynamic storage on a single Kubernetes node
+
+December 26, 2026 (UTC), Apple Container 1.8.0, Kubernetes v1.35.5 arm64, kubectl 1.38.0 and Helm 4.3.3. On a fresh test node with no StorageClasses or PVs, the [claim](../examples/kubernetes/dynamic/claim.yaml) and its consumer stayed Pending until the [provisioner](../examples/kubernetes/dynamic/provisioner.yaml) was installed. The resulting PV listed `dockair.local/node-path` as its provisioner. The class was not marked default. Kubernetes denied the controller permission to create pods in `default` and denied the helper permission to create pods in `dockair-storage`.
+
+On a second disposable node, `nativeKubernetesDynamicStorage` with `DOCKAIR_TEST_HELM` passed in 303.373 s. No PV existed before the consumer. The claim UID, PV name and synced marker survived pod replacement, two forced power losses and Helm install, upgrade, rollback and uninstall. Deleting the claim removed both the PV and its directory, checked directly inside the node VM. A new claim with the same name got a new UID and PV and no old marker. This verifies the [opt-in class](KUBERNETES.md#provision-a-volume-on-demand), not a default provisioner or storage outside the VM.
+
 ## Helm lifecycle on the recovered node
 
 December 26, 2026, Helm 4.3.3 and kubectl 1.38.0. `helm lint --strict` passed for the [volume reader](../examples/kubernetes/volume-reader). Rendering generated a Deployment and a Service with the requested prefix and read-only claim; an empty claim name failed rendering. With `DOCKAIR_TEST_HELM` set, `nativeKubernetesStartAfterPowerLoss` passed in 250.488 s on a second temporary cluster. After two node restarts the test installed the chart, upgraded its prefix and rolled back to revision 1. Requests through the ClusterIP Service returned `first`, `second`, then `first`, each with the original per-run marker. Uninstall removed both objects. A new pod verified the original claim UID and bytes before cluster deletion. This covers a local chart with a pre-existing claim, not general chart compatibility.

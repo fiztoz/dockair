@@ -25,7 +25,7 @@ dockair k8s delete dev
 
 **Proxies.** `HTTP_PROXY`, `HTTPS_PROXY` and `NO_PROXY` (either case) in your environment reach the node, which pulls its own images. A proxy at `127.0.0.1` on the Mac does not work from inside the node. No other variables are passed on.
 
-**Limits.** Single-node clusters only, with host image sharing off. Deleting a cluster deletes its workloads. Ingress controllers, external load balancer addresses, dynamic volume provisioning and multi-node clusters are not yet covered by DockAir.
+**Limits.** Single-node clusters only, with host image sharing off. Deleting a cluster deletes its workloads. Ingress controllers, external load balancer addresses and multi-node clusters are not yet covered by DockAir.
 
 ## Start a cluster after a reboot
 
@@ -70,9 +70,55 @@ kubectl delete pod/storage-client --grace-period=1
 
 The opt-in `nativeKubernetesStartAfterPowerLoss` test replaces the writer with a new reader, then repeats the read after each of two forced power losses of a temporary node. It checks both the claim UID and a marker unique to that run.
 
+## Provision a volume on demand
+
+A new Apple Container 1.8.0 node has no StorageClass. To provision a directory for each claim instead of writing a PV manifest, use the optional [controller and StorageClass](../examples/kubernetes/dynamic/provisioner.yaml) on a **fresh, trusted single-node development cluster**. This is an alternative to the static example, not an upgrade to its claim. Both examples use the name `default/dockair-data`.
+
+The manifest runs [Rancher Local Path Provisioner v0.0.39](https://github.com/rancher/local-path-provisioner/releases/tag/v0.0.39) and BusyBox 1.37.0, pinned by image digest. It can manage PVs cluster-wide and create helper pods in `dockair-storage`. Helpers run as root to create and remove directories under `/var/lib/dockair/dynamic` **inside the node VM**, without a service account token. Use only trusted workloads; this isn't tenant isolation, a disk quota, a backup or storage shared between nodes.
+
+From the checkout root, with a real `kubectl`:
+
+```sh
+(
+set -eu
+dockair k8s create --name dynamic
+config="$(dockair k8s kubeconfig dynamic)"
+test -s "$config"
+export KUBECONFIG="$config"
+kubectl create -f examples/kubernetes/dynamic/provisioner.yaml
+kubectl -n dockair-storage rollout status deployment/provisioner --timeout=90s
+kubectl create -f examples/kubernetes/dynamic/claim.yaml
+kubectl get pvc dockair-data   # Pending until a pod uses it
+kubectl create -f examples/kubernetes/client.yaml
+kubectl wait --for=condition=Ready pod/storage-client --timeout=90s
+kubectl get pvc dockair-data   # Bound, with a generated PV
+kubectl exec storage-client -- sh -c 'echo hello > /data/marker && sync'
+kubectl delete pod/storage-client --grace-period=1
+)
+```
+
+The [claim](../examples/kubernetes/dynamic/claim.yaml) requests `storageClassName: dockair-local` and does not name a PV. This class is **not the default**. With [WaitForFirstConsumer](https://kubernetes.io/docs/concepts/storage/storage-classes/#volume-binding-mode), waiting for `Bound` before creating the pod would stall. To read the marker, create the client again or use the Helm example below with cluster name `dynamic` instead of `storage`.
+
+**Deleting the claim deletes its data**, unlike the static example. Remove consumers first. Leave the controller running until the PV is gone:
+
+```sh
+(
+set -eu
+config="$(dockair k8s kubeconfig dynamic)"
+test -s "$config"
+export KUBECONFIG="$config"
+pv="$(kubectl get pvc dockair-data -o jsonpath='{.spec.volumeName}')"
+test -n "$pv"
+kubectl delete pvc dockair-data --timeout=60s
+kubectl wait --for=delete "pv/$pv" --timeout=60s
+)
+```
+
+Deleting the disposable cluster with `dockair k8s delete dynamic` removes the entire node and the add-on. Ordinary `dockair k8s create` does not install the controller.
+
 ## Use Helm with a private kubeconfig
 
-Helm talks directly to Kubernetes. The [example chart](../examples/kubernetes/volume-reader) installs a Deployment and a ClusterIP Service, not a provisioner. First run the storage example above and keep its cluster. The chart mounts the existing claim read-only and serves a copy of the marker with a configurable prefix. Use a new release named `reader` in the default namespace.
+Helm talks directly to Kubernetes. The [example chart](../examples/kubernetes/volume-reader) installs a Deployment and a ClusterIP Service, not a provisioner. First run either storage example and keep its cluster. The commands below use `storage` for the static example; substitute `dynamic` for the dynamic one. The chart mounts the existing claim read-only and serves a copy of the marker with a configurable prefix. Use a new release named `reader` in the default namespace.
 
 ```sh
 (
@@ -91,7 +137,7 @@ helm uninstall reader -n default --wait
 )
 ```
 
-Uninstall removes the Deployment and Service but leaves the claim and data intact. Delete the disposable cluster with `dockair k8s delete storage` when you no longer need it. This example does not imply support for charts that require dynamic PVCs, ingress or cloud load balancers.
+Uninstall removes the Deployment and Service but leaves the claim and data intact. Delete the disposable cluster with `dockair k8s delete storage` (or `dockair k8s delete dynamic`) when you no longer need it. The chart does not request its own volume or test ingress or cloud load balancers.
 
 To run the power-loss and Helm checks together, supply paths to real client binaries, not shell wrappers. The test creates and deletes its own node, and uses private kubectl and Helm directories:
 
@@ -99,6 +145,11 @@ To run the power-loss and Helm checks together, supply paths to real client bina
 DOCKAIR_TEST_RUNTIME="$(command -v container)" DOCKAIR_TEST_K8S=1 \
   DOCKAIR_TEST_KUBECTL=/opt/homebrew/bin/kubectl DOCKAIR_TEST_HELM=/opt/homebrew/bin/helm \
   make test-native FILTER=nativeKubernetesStartAfterPowerLoss
+
+# Separate opt-in: install the external controller on another disposable node.
+DOCKAIR_TEST_RUNTIME="$(command -v container)" DOCKAIR_TEST_K8S=1 DOCKAIR_TEST_DYNAMIC_STORAGE=1 \
+  DOCKAIR_TEST_KUBECTL=/opt/homebrew/bin/kubectl DOCKAIR_TEST_HELM=/opt/homebrew/bin/helm \
+  make test-native FILTER=nativeKubernetesDynamicStorage
 ```
 
 ## Run a local image
@@ -167,4 +218,4 @@ Both commands allocate one temporary 2-CPU, 3-GiB node. Allow network access for
 
 The verifier gives the entire cluster lifecycle a single `KUBECONFIG` path in a private directory under a restrictive umask. It does not pre-create the file. It rejects a missing, empty, non-regular or group/world-accessible config and pins the context, config and cache for every cluster request. The directory is removed on exit. See [1.8.0 fixes](UPSTREAM.md#apple-container-180-adopted-in-source), [migration checks](VERIFICATION.md#apple-container-180-migration) and the [1.7.1 baseline](VERIFICATION.md#december-22-2026--phase-51-local-kubernetes).
 
-Apple's [experimental cluster plugin](https://github.com/apple/container/blob/1.8.0/docs/cluster.md) runs containerd inside a VM **per node**, not per pod. Its optional `--shared-image-store` can expose all host images (including private ones) to node root and can shadow registry images. The verifier and `dockair k8s` leave it off. Multi-node image distribution, dynamic storage provisioning and a per-pod CRI runtime are separate work.
+Apple's [experimental cluster plugin](https://github.com/apple/container/blob/1.8.0/docs/cluster.md) runs containerd inside a VM **per node**, not per pod. Its optional `--shared-image-store` can expose all host images (including private ones) to node root and can shadow registry images. The verifier and `dockair k8s` leave it off. Multi-node image distribution and a per-pod CRI runtime are separate work.

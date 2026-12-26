@@ -201,6 +201,16 @@ private func verifyVolumeChart(
 /// A reboot powers the node off without a shutdown, and the next boot gives it another address.
 @Test(.enabled(if: enabled))
 func nativeKubernetesStartAfterPowerLoss() async throws {
+    try await verifyNodeRecovery(dynamicStorage: false)
+}
+
+/// Opt in separately: the external controller can manage PVs across this private cluster.
+@Test(.enabled(if: enabled && ProcessInfo.processInfo.environment["DOCKAIR_TEST_DYNAMIC_STORAGE"] == "1"))
+func nativeKubernetesDynamicStorage() async throws {
+    try await verifyNodeRecovery(dynamicStorage: true)
+}
+
+private func verifyNodeRecovery(dynamicStorage: Bool) async throws {
     let env = ProcessInfo.processInfo.environment
     let binary = dockairBinary()
     let kubectl = try executablePath(env["DOCKAIR_TEST_KUBECTL"] ?? "kubectl")
@@ -234,13 +244,24 @@ func nativeKubernetesStartAfterPowerLoss() async throws {
         let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
             .deletingLastPathComponent()
         let examples = root.appendingPathComponent("examples/kubernetes")
-        let volume = examples.appendingPathComponent("volume.yaml").path
+        let volume = examples.appendingPathComponent(dynamicStorage ? "dynamic/claim.yaml" : "volume.yaml").path
         let clientPod = examples.appendingPathComponent("client.yaml").path
+        if dynamicStorage {
+            _ = try await kube(["create", "-f", examples.appendingPathComponent("dynamic/provisioner.yaml").path])
+            _ = try await kube([
+                "-n", "dockair-storage", "rollout", "status", "deployment/provisioner", "--timeout=90s",
+            ])
+        }
         _ = try await kube(["create", "-f", volume])
-        _ = try await kube(["wait", "--for=jsonpath={.status.phase}=Bound", "pvc/dockair-data", "--timeout=60s"])
         let claim = ["get", "pvc/dockair-data", "-o", "jsonpath={.metadata.uid}"]
+        let boundVolume = ["get", "pvc/dockair-data", "-o", "jsonpath={.spec.volumeName}"]
         let claimID = try await kube(claim)
         try #require(!claimID.isEmpty)
+        if dynamicStorage {
+            // WaitForFirstConsumer: no PV exists until the scheduler places the pod.
+            try #require(try await kube(boundVolume).isEmpty)
+            try #require(try await kube(["get", "pv", "-o", "name"]).isEmpty)
+        }
         func mountData() async throws {
             _ = try await kube(["create", "-f", clientPod])
             _ = try await kube(["wait", "--for=condition=Ready", "pod/storage-client", "--timeout=60s"])
@@ -248,13 +269,16 @@ func nativeKubernetesStartAfterPowerLoss() async throws {
         func unmountData() async throws {
             _ = try await kube(["delete", "pod/storage-client", "--grace-period=1", "--timeout=45s"])
         }
+        try await mountData()
+        let pv = try await kube(boundVolume)
+        try #require(!pv.isEmpty)
         func readData() async throws {
             try await mountData()
             #expect(try await kube(claim) == claimID)
+            #expect(try await kube(boundVolume) == pv)
             #expect(try await kube(["exec", "storage-client", "--", "cat", "/data/marker"]) == name + "\n")
             try await unmountData()
         }
-        try await mountData()
         _ = try await kube(["exec", "storage-client", "--", "sh", "-c", "echo \(name) > /data/marker && sync"])
         try await unmountData()
         // No pod can recreate the marker: the same claim has to supply it.
@@ -305,6 +329,30 @@ func nativeKubernetesStartAfterPowerLoss() async throws {
                 chart: examples.appendingPathComponent("volume-reader").path, marker: name, kube: kube)
             // Helm owns the reader, not the claim or its contents.
             try await readData()
+        }
+        if dynamicStorage {
+            let resource = "pv/" + pv
+            let object = try await kube(["get", resource, "-o", "json"])
+            let provisioned = try JSON.decode(Data(object.utf8))
+            try #require(provisioned["spec"]["claimRef"]["uid"].string == claimID)
+            try #require(provisioned["spec"]["storageClassName"].string == "dockair-local")
+            try #require(provisioned["spec"]["persistentVolumeReclaimPolicy"].string == "Delete")
+            let data = "/var/lib/dockair/dynamic/pvc-\(claimID)_default_dockair-data"
+            try #require(provisioned["spec"]["hostPath"]["path"].string == data)
+            // A deleted PV object alone does not prove reclamation on the node.
+            let probe = ["exec", String(native), "test"]
+            _ = try await runtime.checked(probe + ["-f", data + "/marker"])
+            _ = try await kube(["delete", "pvc/dockair-data", "--timeout=60s"])
+            _ = try await kube(["wait", "--for=delete", resource, "--timeout=60s"])
+            _ = try await runtime.checked(probe + ["!", "-e", data])
+
+            // The controller must also provision a fresh claim after the reboot.
+            _ = try await kube(["create", "-f", volume])
+            try await mountData()
+            #expect(try await kube(claim) != claimID)
+            #expect(try await kube(boundVolume) != pv)
+            _ = try await kube(["exec", "storage-client", "--", "test", "!", "-e", "/data/marker"])
+            try await unmountData()
         }
         _ = try await run(["delete", name])
     } catch {
