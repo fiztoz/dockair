@@ -57,8 +57,8 @@ files. The job logs identify the commit used to build those files.
    current source version, run these from the tested checkout.
 
    ```sh
-   git tag -a v0.22.0 HEAD -m 'DockAir 0.22.0'
-   git push origin refs/tags/v0.22.0
+   git tag -a v0.22.1 HEAD -m 'DockAir 0.22.1'
+   git push origin refs/tags/v0.22.1
    ```
 
 4. The tag workflow verifies the binary version and tag target, checks the

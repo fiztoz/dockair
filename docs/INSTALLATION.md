@@ -2,7 +2,7 @@
 
 ## Install a release on macOS
 
-DockAir requires Apple Silicon and macOS 26 or later. Match the runtime to your DockAir version: **0.22.0** requires Apple Container **1.8.x**, and **0.21.0** requires **1.7.x**. Do not upgrade only one component; see [Upgrading from Apple Container 1.7.x](#upgrading-from-apple-container-17x).
+DockAir requires Apple Silicon and macOS 26 or later. Match the runtime to your DockAir version: **0.22.x** requires Apple Container **1.8.x**, and **0.21.0** requires **1.7.x**. Do not upgrade only one component; see [Upgrading from Apple Container 1.7.x](#upgrading-from-apple-container-17x).
 Install the Docker CLI for Docker commands and the Compose and Buildx plugins
 for their respective workflows. Prebuilt downloads run without Xcode.
 [DockAir releases](https://github.com/fiztoz/dockair/releases)
@@ -85,7 +85,7 @@ Declining runtime/Docker prerequisites still permits installing the binary for l
 
 ## Upgrading from Apple Container 1.7.x
 
-Get the new DockAir first: download the 0.22.0 installer or archive, or run `make build` in an updated checkout. Keep the old DockAir binary and signed 1.7.1 installer available for rollback. Schedule downtime: stopping Apple's service stops running workloads. After checking for active containers, clusters and builds, stop DockAir and then Apple Container. Install the signed 1.8.0 package using macOS Installer and authenticate there. Do not reset the runtime or replace the kernel. Then start the new service:
+Get the new DockAir first: download the 0.22.1 installer or archive, or run `make build` in an updated checkout. Keep the old DockAir binary and signed 1.7.1 installer available for rollback. Schedule downtime: stopping Apple's service stops running workloads. After checking for active containers, clusters and builds, stop DockAir and then Apple Container. Install the signed 1.8.0 package using macOS Installer and authenticate there. Do not reset the runtime or replace the kernel. Then start the new service:
 
 ```sh
 container system start --disable-kernel-install --timeout 30
@@ -300,7 +300,7 @@ This means DockAir could not connect to Apple's XPC service; it is not proof of 
 
 On 2026-11-11 this host reported `apiserver is not running and not registered with launchd`. Starting the already installed service with `container system start --disable-kernel-install --timeout 30` restored `dockair doctor` to `Runtime: ready (1.7.1, direct XPC)`. No reset, deletion or reinstall was necessary. Why the service had previously stopped was not established.
 
-Once `container list --all` works, check `docker ps -a` and `docker network ls`. On DockAir 0.22.0, `dockair status` can say `ready` while those commands still fail with `Connection invalid`. In that case, restart just the gateway with `dockair stop && dockair start`. The development build reconnects on the next call. Check which containers stopped before restarting workloads; do not blindly repeat a failed create or delete.
+Once `container list --all` works, check `docker ps -a` and `docker network ls`. On DockAir 0.22.0, `dockair status` can say `ready` while those commands still fail with `Connection invalid`. In that case, restart just the gateway with `dockair stop && dockair start`. DockAir 0.22.1 reconnects on the next call. For containers whose start times Apple lost, it uses saved history to distinguish previously started workloads from new ones and can restart eligible `always` and `unless-stopped` workloads. An unobserved exit is not proof of failure. Check which containers stopped before restarting workloads; do not blindly repeat a failed create or delete.
 
 If `container system status` says running but direct `container list --all` still fails, retain the error and investigate Apple's service logs. Do not assume every XPC error has the same cause or use a destructive reset as the first repair.
 

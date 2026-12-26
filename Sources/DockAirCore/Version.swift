@@ -1,4 +1,4 @@
-public let dockAirVersion = "0.22.0"
+public let dockAirVersion = "0.22.1"
 public let dockerAPIVersion = "1.45"
 /// The Docker Engine release whose API DockAir serves (Moby v26.1 is API 1.45). Moby reports
 /// it as both `/version` Version and `/info` ServerVersion, and clients compare it with Docker
