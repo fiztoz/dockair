@@ -327,6 +327,99 @@ extension Gateway {
     await protected.closeStreams()
 }
 
+@Test(arguments: [false, true], ["always", "unless-stopped", "no", "on-failure"])
+func serviceRestartLosesNativeStartDate(reopenGateway: Bool, policy: String) async throws {
+    let directory = try temporaryDirectory()
+    defer { try? FileManager.default.removeItem(atPath: directory) }
+    let store = try Store(directory: directory)
+    let runtime = FixtureRuntime()
+    let first = Gateway(store: store, runtime: runtime)
+    await first.reconcile()
+    let process = ControlledProcess()
+    await runtime.holdProcess(process)
+    let id = try await supervisedContainer(first, name: "lost-date", policy: policy)
+    try await start(first, id)
+    let record = try store.container(id)
+    let run = try #require(record.runID)
+    let started = try #require(record.observedStart)
+    var stopped = try await runtime.container(record.runtimeName)
+    stopped["status"] = ["state": "stopped"]
+    await runtime.replaceSnapshot(record.runtimeName, with: stopped)
+    // Inventory can discover the lost run before or after the XPC wait fails.
+    if policy == "always" || policy == "on-failure" {
+        await process.fail()
+        let exits = await first.observedExits
+        try await eventually { exits.failure(run) != nil }
+    }
+    if reopenGateway { await first.closeStreams() }
+    let gateway = reopenGateway ? Gateway(store: store, runtime: runtime) : first
+    func enableRestart() async throws {
+        let change = try JSON.object(["RestartPolicy": ["Name": "always"]]).data()
+        let update = await gateway.handle(try Request(method: "POST", uri: "/containers/\(id)/update", body: change))
+        #expect(update.status == 200)
+    }
+    // A policy update can see the stopped VM before the observer or inventory does.
+    if policy == "no" { try await enableRestart() }
+    await runtime.holdProcess(ControlledProcess())
+    await gateway.reconcile()
+    let response = await gateway.handle(try Request(method: "GET", uri: "/containers/\(id)/json"))
+    let state = try JSON.decode(response.body)["State"]
+    let eligible = policy == "always" || policy == "unless-stopped"
+    let expected = eligible ? "restarting" : "exited"
+    #expect(state["Status"].string == expected)
+    #expect(state["StartedAt"].string == started)
+    #expect(state["ExitCode"].int == -1)
+    let list = await gateway.handle(try Request(method: "GET", uri: "/containers/json?all=1"))
+    #expect(try JSON.decode(list.body).array.first?["State"].string == expected)
+    if policy == "on-failure" { try await enableRestart() }
+    await gateway.makeRestartDue(id)
+    await gateway.reconcile()
+    await gateway.reconcile()
+    let count = await runtime.startCount
+    #expect(count == (eligible ? 2 : 1))
+    #expect(try !store.container(id).restartPending)
+    await gateway.closeStreams()
+}
+
+@Test func undatedStopRequiresOwnershipAndPriorStartAndHonorsManualStop() async throws {
+    let directory = try temporaryDirectory()
+    defer { try? FileManager.default.removeItem(atPath: directory) }
+    let store = try Store(directory: directory)
+    let runtime = FixtureRuntime()
+    let gateway = Gateway(store: store, runtime: runtime)
+    await gateway.reconcile()
+    let id = try await supervisedContainer(gateway, name: "manual", policy: "unless-stopped")
+    let created = try store.container(id)
+    var stopped = try await runtime.container(created.runtimeName)
+    #expect(dockerContainerState(created, stopped) == "created")
+    let process = ControlledProcess()
+    await runtime.holdProcess(process)
+    try await start(gateway, id)
+    let previous = try store.container(id)
+    _ = await gateway.handle(try Request(method: "POST", uri: "/containers/\(id)/stop"))
+    await process.finish(7)
+    try await eventually { try store.container(id).exitCode == 7 }
+    await runtime.replaceSnapshot(created.runtimeName, with: stopped)
+    await gateway.closeStreams()
+    let reopened = Gateway(store: store, runtime: runtime)
+    await reopened.reconcile()
+    await reopened.makeRestartDue(id)
+    await reopened.reconcile()
+    #expect(await runtime.startCount == 1)
+    let response = await reopened.handle(try Request(method: "GET", uri: "/containers/\(id)/json"))
+    let state = try JSON.decode(response.body)["State"]
+    #expect(state["Status"].string == "exited")
+    #expect(state["ExitCode"].int == -1)
+    let wait = await reopened.handle(try Request(method: "POST", uri: "/containers/\(id)/wait"))
+    #expect(wait.status == 501)
+    let removed = await reopened.handle(try Request(method: "DELETE", uri: "/containers/\(id)"))
+    #expect(removed.status == 204)
+    await reopened.closeStreams()
+    stopped["configuration"]["labels"]["io.dockair.id"] = "another-owner"
+    #expect(!undatedNativeStop(previous, stopped))
+    #expect(dockerContainerState(previous, stopped) == "created")
+}
+
 @Test func failedNativeRestartBacksOffAndCountsAttempts() async throws {
     let directory = try temporaryDirectory()
     defer { try? FileManager.default.removeItem(atPath: directory) }

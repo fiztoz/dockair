@@ -456,7 +456,7 @@ extension Gateway {
             if record.exitCode != nil, record.observedStart != nil { try await awaitNativeTeardown(record) }
         }
         let removalCode: Int32?
-        if let native, native["status"]["startedDate"].optionalString == nil {
+        if let native, native["status"]["startedDate"].optionalString == nil, !undatedNativeStop(record, native) {
             removalCode = 0
         } else if native == nil || record.observedStart == native?["status"]["startedDate"].optionalString {
             removalCode =
@@ -503,6 +503,7 @@ extension Gateway {
         healthStates.removeValue(forKey: record.id)
         restartDeadlines.removeValue(forKey: record.id)
         restartBackoff.removeValue(forKey: record.id)
+        evaluatedUndatedRuns.removeValue(forKey: record.id)
         monitorRunIDs.removeValue(forKey: record.id)
         monitorStarts.removeValue(forKey: record.id)
         observedExits.retire(container: record.id, exitCode: removalCode)
@@ -526,7 +527,8 @@ extension Gateway {
                 throw error
             }
             guard native["configuration"]["labels"]["io.dockair.id"].string == record.id,
-                native["status"]["startedDate"].optionalString == record.observedStart
+                undatedNativeStop(record, native)
+                    || native["status"]["startedDate"].optionalString == record.observedStart
             else {
                 throw conflict("native container changed while waiting for teardown")
             }

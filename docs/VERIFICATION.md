@@ -1,5 +1,11 @@
 # Swift verification record
 
+## Stopped containers after Apple service recovery
+
+December 26, 2026, macOS 27.3.1, Apple Container 1.8.0. `serviceRestartLosesNativeStartDate` replaces a running fixture snapshot with the stopped, undated shape in Apple's `ContainersService.loadAtBoot` (lines 144–151). Before the fix the running gateway returned `created`, and a new gateway reported `restarting` indefinitely. Neither started the `always` container. The test covers all four policies, live and reopened gateways, an interrupted wait on either side of inventory, and policy updates before and after reconciliation. A separate regression covers manual stop, ownership, never-started containers, unknown exit status, wait and removal.
+
+`make check` passed (1,174 Swift tests including 172 skipped, 183 Node.js, 41 Bun). `nativeGatewayRecoversAfterInvalidXPCConnections`, `nativeGatewayRestartRecovery` and `nativeSupervisionAndCompose` passed sequentially with build tests disabled on the same Mac. These exercise real XPC disconnects, private gateway restarts and supervision. The host's Apple service was not stopped.
+
 ## Recovery after an invalid XPC connection
 
 December 26, 2026, macOS 27.3.1, Apple Container 1.8.0. `make check` passed (1,172 Swift tests including 172 skipped, 183 Node.js, 41 Bun).

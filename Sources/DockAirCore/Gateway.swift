@@ -18,6 +18,8 @@ public actor Gateway {
     var reconciliationTask: Task<Void, Never>?
     var closing = false
     var startupSupervision: Set<String>?
+    // Last run considered after Apple lost its start time; updates must not rearm it.
+    var evaluatedUndatedRuns: [String: String] = [:]
     var restartDeadlines: [String: Date] = [:]
     var restartBackoff: [String: TimeInterval] = [:]
     var healthTasks: [String: Task<Void, Never>] = [:]

@@ -319,10 +319,21 @@ func containerState(_ native: JSON) -> String {
 }
 func containerState(_ native: JSON?) -> String { native.map(containerState) ?? "dead" }
 
+/// Apple Container 1.8.0 ContainersService.loadAtBoot (lines 144–151) restores
+/// stopped containers without a start date. Our saved start proves prior use,
+/// but not an exit code or that a different, dated run is ours.
+func undatedNativeStop(_ record: ContainerRecord, _ native: JSON?) -> Bool {
+    guard let native, let started = record.observedStart, !started.isEmpty else { return false }
+    return native["id"].string == record.runtimeName
+        && native["configuration"]["labels"]["io.dockair.id"].string == record.id
+        && native["status"]["state"].string == "stopped" && native["status"]["startedDate"] == .null
+}
+
 /// Native wait can complete before microVM teardown changes its snapshot state.
 /// A confirmed exit for this exact start takes precedence in Docker responses.
 func dockerContainerState(_ record: ContainerRecord, _ native: JSON?) -> String {
     if native != nil, record.restartPending { return "restarting" }
+    if undatedNativeStop(record, native) { return "exited" }
     let state = containerState(native)
     if state == "running", record.exitCode != nil, let started = record.observedStart,
         started == native?["status"]["startedDate"].optionalString

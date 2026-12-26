@@ -35,15 +35,20 @@ extension Gateway {
                 current["configuration"]["labels"]["io.dockair.id"].string == original.id
             else { continue }
             var record = original
-            if startupSupervision?.contains(record.id) == true {
+            let startup = startupSupervision?.contains(record.id) == true
+            let undated = undatedNativeStop(record, current)
+            let sameStart = current["status"]["startedDate"].optionalString == record.observedStart
+            let interrupted =
+                undated && evaluatedUndatedRuns[record.id] != record.runID
+                && record.runID.flatMap { observedExits.failure($0) } != nil
+            if startup || interrupted {
                 let policy = record.config["HostConfig"]["RestartPolicy"]["Name"].string
-                if policy == "always" { record.manuallyStopped = false }
-                let confirmedExit =
-                    record.exitCode != nil
-                    && record.observedStart == current["status"]["startedDate"].optionalString
+                if startup && policy == "always" { record.manuallyStopped = false }
+                let confirmedExit = record.exitCode != nil && sameStart
                 record.restartPending =
-                    record.observedStart != nil && (containerState(current) != "running" || confirmedExit)
-                    && (policy == "always" || policy == "unless-stopped" && !record.manuallyStopped)
+                    record.observedStart != nil && (sameStart || undated)
+                    && (containerState(current) != "running" || confirmedExit)
+                    && !record.manuallyStopped && (policy == "always" || policy == "unless-stopped")
                 do {
                     if record.manuallyStopped != original.manuallyStopped
                         || record.restartPending != original.restartPending
@@ -52,13 +57,14 @@ extension Gateway {
                         try store.update { $0.containers[record.id] = updated }
                     }
                 } catch { continue }
+                if undated { evaluatedUndatedRuns[record.id] = record.runID }
                 startupSupervision?.remove(record.id)
             }
             guard record.restartPending, !record.manuallyStopped,
                 containerState(current) != "running", monitors[record.id] == nil
             else { continue }
             // External starts must be reconciled, never overwritten by an old retry.
-            guard current["status"]["startedDate"].optionalString == record.observedStart else { continue }
+            guard undated || sameStart else { continue }
             if !restartAfterExit(record, code: record.exitCode ?? 1) {
                 try? store.update { $0.containers[record.id]?.restartPending = false }
                 restartDeadlines.removeValue(forKey: record.id)

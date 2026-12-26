@@ -45,6 +45,7 @@ extension Gateway {
             // normal startup supervision; a new Gateway uses the stored policy.
             if startupSupervision == nil { startupSupervision = Set(store.snapshot().containers.keys) }
             startupSupervision?.remove(record.id)
+            if undatedNativeStop(record, native) { evaluatedUndatedRuns[record.id] = record.runID }
         }
 
         var labels = record.config["Labels"]
