@@ -1,0 +1,73 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ .Release.Name }}
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app.kubernetes.io/instance: {{ .Release.Name | quote }}
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/instance: {{ .Release.Name | quote }}
+    spec:
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65534
+        runAsGroup: 65534
+        fsGroup: 65534
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: reader
+          image: docker.io/library/busybox:1.37.0
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          env:
+            - name: PREFIX
+              value: {{ .Values.prefix | quote }}
+          command: ["sh", "-ec"]
+          args:
+            - |
+              printf '%s ' "$PREFIX" > /www/index.html
+              cat /data/marker >> /www/index.html
+              exec httpd -f -p 8080 -h /www
+          ports:
+            - name: http
+              containerPort: 8080
+          readinessProbe:
+            httpGet:
+              path: /
+              port: http
+            periodSeconds: 2
+          volumeMounts:
+            - name: data
+              mountPath: /data
+              readOnly: true
+            - name: site
+              mountPath: /www
+      volumes:
+        - name: data
+          persistentVolumeClaim:
+            claimName: {{ required "claimName must name an existing PVC" .Values.claimName | quote }}
+            readOnly: true
+        - name: site
+          emptyDir: {}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ .Release.Name }}
+spec:
+  selector:
+    app.kubernetes.io/instance: {{ .Release.Name | quote }}
+  ports:
+    - port: 80
+      targetPort: http

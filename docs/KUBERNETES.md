@@ -70,6 +70,37 @@ kubectl delete pod/storage-client --grace-period=1
 
 The opt-in `nativeKubernetesStartAfterPowerLoss` test replaces the writer with a new reader, then repeats the read after each of two forced power losses of a temporary node. It checks both the claim UID and a marker unique to that run.
 
+## Use Helm with a private kubeconfig
+
+Helm talks directly to Kubernetes. The [example chart](../examples/kubernetes/volume-reader) installs a Deployment and a ClusterIP Service, not a provisioner. First run the storage example above and keep its cluster. The chart mounts the existing claim read-only and serves a copy of the marker with a configurable prefix. Use a new release named `reader` in the default namespace.
+
+```sh
+(
+set -eu
+config="$(dockair k8s kubeconfig storage)"
+test -s "$config"
+export KUBECONFIG="$config"
+chart=examples/kubernetes/volume-reader
+helm install reader "$chart" -n default --wait
+kubectl -n default exec deployment/reader -- wget -qO- http://reader/   # first hello
+helm upgrade reader "$chart" -n default --set-string prefix=second --wait
+kubectl -n default exec deployment/reader -- wget -qO- http://reader/   # second hello
+helm rollback reader 1 -n default --wait
+kubectl -n default exec deployment/reader -- wget -qO- http://reader/   # first hello
+helm uninstall reader -n default --wait
+)
+```
+
+Uninstall removes the Deployment and Service but leaves the claim and data intact. Delete the disposable cluster with `dockair k8s delete storage` when you no longer need it. This example does not imply support for charts that require dynamic PVCs, ingress or cloud load balancers.
+
+To run the power-loss and Helm checks together, supply paths to real client binaries, not shell wrappers. The test creates and deletes its own node, and uses private kubectl and Helm directories:
+
+```sh
+DOCKAIR_TEST_RUNTIME="$(command -v container)" DOCKAIR_TEST_K8S=1 \
+  DOCKAIR_TEST_KUBECTL=/opt/homebrew/bin/kubectl DOCKAIR_TEST_HELM=/opt/homebrew/bin/helm \
+  make test-native FILTER=nativeKubernetesStartAfterPowerLoss
+```
+
 ## Run a local image
 
 ```sh

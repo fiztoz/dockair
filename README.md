@@ -16,7 +16,7 @@ DockAir defaults to stock Apple Container. The Compose command builds and runs s
 
 ## Local Kubernetes
 
-`dockair k8s create --name dev` starts a single-node Apple Kubernetes cluster with a private kubeconfig; `dockair k8s list`, `status`, `kubeconfig` and `delete` manage it, and `dockair k8s start dev` brings it back after a reboot. `dockair k8s load dev myapp:dev` copies a local image into the cluster, so pods run it without a registry, and `dockair k8s forward dev web 8080:80` opens a Service at `http://127.0.0.1:8080`. Clusters created this way belong to one DockAir data directory and are deleted only after an ownership check. See [Local Kubernetes](docs/KUBERNETES.md) for the verifier that runs a DockAir-built image without a registry and a [static persistent volume example](docs/KUBERNETES.md#keep-data-across-pod-replacement-and-node-restarts).
+`dockair k8s create --name dev` starts a single-node Apple Kubernetes cluster with a private kubeconfig; `dockair k8s list`, `status`, `kubeconfig` and `delete` manage it, and `dockair k8s start dev` brings it back after a reboot. `dockair k8s load dev myapp:dev` copies a local image into the cluster, so pods run it without a registry, and `dockair k8s forward dev web 8080:80` opens a Service at `http://127.0.0.1:8080`. Clusters created this way belong to one DockAir data directory and are deleted only after an ownership check. See [Local Kubernetes](docs/KUBERNETES.md) for the verifier that runs a DockAir-built image without a registry, a [static persistent volume example](docs/KUBERNETES.md#keep-data-across-pod-replacement-and-node-restarts) and a [Helm chart](docs/KUBERNETES.md#use-helm-with-a-private-kubeconfig) that serves data from the claim.
 
 ## Install for everyday use
 

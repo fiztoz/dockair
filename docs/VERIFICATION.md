@@ -1,5 +1,9 @@
 # Swift verification record
 
+## Helm lifecycle on the recovered node
+
+December 26, 2026, Helm 4.3.3 and kubectl 1.38.0. `helm lint --strict` passed for the [volume reader](../examples/kubernetes/volume-reader). Rendering generated a Deployment and a Service with the requested prefix and read-only claim; an empty claim name failed rendering. With `DOCKAIR_TEST_HELM` set, `nativeKubernetesStartAfterPowerLoss` passed in 250.488 s on a second temporary cluster. After two node restarts the test installed the chart, upgraded its prefix and rolled back to revision 1. Requests through the ClusterIP Service returned `first`, `second`, then `first`, each with the original per-run marker. Uninstall removed both objects. A new pod verified the original claim UID and bytes before cluster deletion. This covers a local chart with a pre-existing claim, not general chart compatibility.
+
 ## Phase 5.6 static storage on a single Kubernetes node
 
 December 26, 2026, macOS 27.3.1, Apple Container 1.8.0, kubectl 1.38.0. `nativeKubernetesStartAfterPowerLoss` passed in 171.907 s. The test created the [static PV and claim](../examples/kubernetes/volume.yaml), wrote a per-run marker through the claim, synced it and deleted the writer. Three new pods read the original bytes with the same claim UID: before power loss, after the interrupted start and repair, and after a second abrupt power loss and normal start. No pod rewrote the marker. The test deleted its temporary cluster. This is node-local storage, not a dynamic provisioner, a backup or multi-node evidence.

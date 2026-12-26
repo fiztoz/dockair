@@ -165,6 +165,39 @@ func nativeKubernetesLifecycle() async throws {
     try FileManager.default.removeItem(atPath: directory)
 }
 
+/// Opt-in Helm client check against the same private node and claim. Never
+/// inherit the active context, plugins, or a user's Helm release storage driver.
+private func verifyVolumeChart(
+    binary: String, directory: String, config: String, chart: String, marker: String,
+    kube: ([String]) async throws -> String
+) async throws {
+    let environment: [String: String] = [
+        "HOME": directory, "KUBECONFIG": config, "HELM_CACHE_HOME": directory + "/cache/helm",
+        "HELM_CONFIG_HOME": directory + "/helm-config", "HELM_DATA_HOME": directory + "/helm-data",
+        "HELM_PLUGINS": directory + "/plugins",
+    ]
+    let runner = ProcessRunner(binary: try executablePath(binary), environment: environment)
+    func helm(_ args: [String]) async throws {
+        let flags = ["--kubeconfig", config, "--namespace", "default", "--wait", "--timeout", "90s"]
+        _ = try await runner.checked(args + flags, timeout: .seconds(120))
+    }
+    func check(_ prefix: String) async throws {
+        _ = try await kube(["rollout", "status", "deployment/reader", "--timeout=60s"])
+        let fetch = ["wget", "-qO-", "-T", "10", "http://reader/"]
+        let response = try await kube(["exec", "deployment/reader", "--"] + fetch)
+        #expect(response == "\(prefix) \(marker)\n")
+    }
+    try await helm(["install", "reader", chart])
+    try await check("first")
+    try await helm(["upgrade", "reader", chart, "--set-string", "prefix=second"])
+    try await check("second")
+    try await helm(["rollback", "reader", "1"])
+    try await check("first")
+    try await helm(["uninstall", "reader"])
+    let objects = ["get", "deployment/reader", "service/reader", "--ignore-not-found", "-o", "name"]
+    #expect(try await kube(objects).isEmpty)
+}
+
 /// A reboot powers the node off without a shutdown, and the next boot gives it another address.
 @Test(.enabled(if: enabled))
 func nativeKubernetesStartAfterPowerLoss() async throws {
@@ -266,6 +299,13 @@ func nativeKubernetesStartAfterPowerLoss() async throws {
         #expect(try await run(["start", name]) == "Started \(name)")
         try await reachService(from: "second")
         try await readData()
+        if let helm = env["DOCKAIR_TEST_HELM"] {
+            try await verifyVolumeChart(
+                binary: helm, directory: directory, config: path,
+                chart: examples.appendingPathComponent("volume-reader").path, marker: name, kube: kube)
+            // Helm owns the reader, not the claim or its contents.
+            try await readData()
+        }
         _ = try await run(["delete", name])
     } catch {
         // Never fall back to native deletion by name. Leave the private receipt for recovery if needed.
