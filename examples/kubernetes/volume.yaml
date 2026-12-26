@@ -1,0 +1,30 @@
+# For a single-node throwaway cluster; this path is inside the node VM.
+apiVersion: v1
+kind: PersistentVolume
+metadata:
+  name: dockair-data
+spec:
+  storageClassName: ""
+  capacity:
+    storage: 16Mi
+  accessModes: [ReadWriteOnce]
+  persistentVolumeReclaimPolicy: Retain
+  claimRef:
+    namespace: default
+    name: dockair-data
+  hostPath:
+    path: /var/lib/dockair/example-data
+    type: DirectoryOrCreate
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: dockair-data
+  namespace: default
+spec:
+  storageClassName: ""
+  volumeName: dockair-data
+  accessModes: [ReadWriteOnce]
+  resources:
+    requests:
+      storage: 16Mi

@@ -25,7 +25,7 @@ dockair k8s delete dev
 
 **Proxies.** `HTTP_PROXY`, `HTTPS_PROXY` and `NO_PROXY` (either case) in your environment reach the node, which pulls its own images. A proxy at `127.0.0.1` on the Mac does not work from inside the node. No other variables are passed on.
 
-**Limits.** Single-node clusters only, with host image sharing off. Deleting a cluster deletes its workloads. Ingress controllers, external load balancer addresses, persistent volumes and multi-node clusters are not yet covered by DockAir.
+**Limits.** Single-node clusters only, with host image sharing off. Deleting a cluster deletes its workloads. Ingress controllers, external load balancer addresses, dynamic volume provisioning and multi-node clusters are not yet covered by DockAir.
 
 ## Start a cluster after a reboot
 
@@ -41,6 +41,34 @@ Once Apple's service runs, `dockair k8s list` shows the cluster as `stopped`. `s
 **What it changes in the cluster.** The node can get a new address when it starts. Apple updates the node's files, but not the API server address that kube-proxy keeps in the `kube-proxy` ConfigMap, and without it Services and cluster DNS stay down. `start` sets that address to `127.0.0.1` and restarts kube-proxy once, through the annotation `dockair/api-server` on its DaemonSet's pod template. Later starts need no change. A cluster without that ConfigMap is left alone.
 
 Like `delete`, `start` runs only while the recorded cluster and node still match. Ctrl-C stops the waiting, not the node; run `start` again to finish the repair and the checks. If another program listens on the cluster's API port on all interfaces, `start` fails and leaves the cluster stopped. A program that listens there on `127.0.0.1` only is not detected, and `kubectl` on the Mac then reaches that program instead of the cluster.
+
+## Keep data across pod replacement and node restarts
+
+On a **new single-node development cluster**, use a static volume and claim. [volume.yaml](../examples/kubernetes/volume.yaml) reserves the PV for the `default/dockair-data` claim and binds it without a StorageClass. [client.yaml](../examples/kubernetes/client.yaml) mounts the claim at `/data`. Run from the checkout root with a real `kubectl`:
+
+```sh
+(
+set -eu
+dockair k8s create --name storage
+config="$(dockair k8s kubeconfig storage)"
+test -s "$config"
+export KUBECONFIG="$config"
+kubectl create -f examples/kubernetes/volume.yaml
+kubectl wait --for=jsonpath='{.status.phase}'=Bound pvc/dockair-data --timeout=60s
+kubectl create -f examples/kubernetes/client.yaml
+kubectl wait --for=condition=Ready pod/storage-client --timeout=90s
+kubectl exec storage-client -- sh -c 'echo hello > /data/marker && sync'
+kubectl delete pod/storage-client --grace-period=1
+kubectl create -f examples/kubernetes/client.yaml
+kubectl wait --for=condition=Ready pod/storage-client --timeout=90s
+kubectl exec storage-client -- cat /data/marker   # hello
+kubectl delete pod/storage-client --grace-period=1
+)
+```
+
+`hostPath` points into the Linux **node VM**, not your Mac or a Docker volume. Use this pattern only with trusted pods and a dedicated path. The declared 16 MiB is for claim matching, not a disk quota. `Retain` keeps the files on that node when a claim is released; it does not back them up. After a reboot use `dockair k8s start storage`. When finished, `dockair k8s delete storage` destroys the node and **all** its data.
+
+The opt-in `nativeKubernetesStartAfterPowerLoss` test replaces the writer with a new reader, then repeats the read after each of two forced power losses of a temporary node. It checks both the claim UID and a marker unique to that run.
 
 ## Run a local image
 
@@ -108,4 +136,4 @@ Both commands allocate one temporary 2-CPU, 3-GiB node. Allow network access for
 
 The verifier gives the entire cluster lifecycle a single `KUBECONFIG` path in a private directory under a restrictive umask. It does not pre-create the file. It rejects a missing, empty, non-regular or group/world-accessible config and pins the context, config and cache for every cluster request. The directory is removed on exit. See [1.8.0 fixes](UPSTREAM.md#apple-container-180-adopted-in-source), [migration checks](VERIFICATION.md#apple-container-180-migration) and the [1.7.1 baseline](VERIFICATION.md#december-22-2026--phase-51-local-kubernetes).
 
-Apple's [experimental cluster plugin](https://github.com/apple/container/blob/1.8.0/docs/cluster.md) runs containerd inside a VM **per node**, not per pod. Its optional `--shared-image-store` can expose all host images (including private ones) to node root and can shadow registry images. The verifier and `dockair k8s` leave it off. Multi-node image distribution, persistent storage and a per-pod CRI runtime are separate work.
+Apple's [experimental cluster plugin](https://github.com/apple/container/blob/1.8.0/docs/cluster.md) runs containerd inside a VM **per node**, not per pod. Its optional `--shared-image-store` can expose all host images (including private ones) to node root and can shadow registry images. The verifier and `dockair k8s` leave it off. Multi-node image distribution, dynamic storage provisioning and a per-pod CRI runtime are separate work.

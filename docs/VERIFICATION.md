@@ -1,5 +1,9 @@
 # Swift verification record
 
+## Phase 5.6 static storage on a single Kubernetes node
+
+December 26, 2026, macOS 27.3.1, Apple Container 1.8.0, kubectl 1.38.0. `nativeKubernetesStartAfterPowerLoss` passed in 171.907 s. The test created the [static PV and claim](../examples/kubernetes/volume.yaml), wrote a per-run marker through the claim, synced it and deleted the writer. Three new pods read the original bytes with the same claim UID: before power loss, after the interrupted start and repair, and after a second abrupt power loss and normal start. No pod rewrote the marker. The test deleted its temporary cluster. This is node-local storage, not a dynamic provisioner, a backup or multi-node evidence.
+
 ## Stopped containers after Apple service recovery
 
 December 26, 2026, macOS 27.3.1, Apple Container 1.8.0. `serviceRestartLosesNativeStartDate` replaces a running fixture snapshot with the stopped, undated shape in Apple's `ContainersService.loadAtBoot` (lines 144–151). Before the fix the running gateway returned `created`, and a new gateway reported `restarting` indefinitely. Neither started the `always` container. The test covers all four policies, live and reopened gateways, an interrupted wait on either side of inventory, and policy updates before and after reconciliation. A separate regression covers manual stop, ownership, never-started containers, unknown exit status, wait and removal.

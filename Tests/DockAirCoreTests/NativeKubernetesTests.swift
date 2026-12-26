@@ -198,6 +198,35 @@ func nativeKubernetesStartAfterPowerLoss() async throws {
         ])
         _ = try await kube(["expose", "deployment", "web", "--port=80", "--target-port=8080"])
         _ = try await kube(["rollout", "status", "deployment/web", "--timeout=90s"])
+        let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+            .deletingLastPathComponent()
+        let examples = root.appendingPathComponent("examples/kubernetes")
+        let volume = examples.appendingPathComponent("volume.yaml").path
+        let clientPod = examples.appendingPathComponent("client.yaml").path
+        _ = try await kube(["create", "-f", volume])
+        _ = try await kube(["wait", "--for=jsonpath={.status.phase}=Bound", "pvc/dockair-data", "--timeout=60s"])
+        let claim = ["get", "pvc/dockair-data", "-o", "jsonpath={.metadata.uid}"]
+        let claimID = try await kube(claim)
+        try #require(!claimID.isEmpty)
+        func mountData() async throws {
+            _ = try await kube(["create", "-f", clientPod])
+            _ = try await kube(["wait", "--for=condition=Ready", "pod/storage-client", "--timeout=60s"])
+        }
+        func unmountData() async throws {
+            _ = try await kube(["delete", "pod/storage-client", "--grace-period=1", "--timeout=45s"])
+        }
+        func readData() async throws {
+            try await mountData()
+            #expect(try await kube(claim) == claimID)
+            #expect(try await kube(["exec", "storage-client", "--", "cat", "/data/marker"]) == name + "\n")
+            try await unmountData()
+        }
+        try await mountData()
+        _ = try await kube(["exec", "storage-client", "--", "sh", "-c", "echo \(name) > /data/marker && sync"])
+        try await unmountData()
+        // No pod can recreate the marker: the same claim has to supply it.
+        try await readData()
+
         let before = try await kube(address)
         _ = try await kube(["create", "configmap", "last", "--from-literal=value=written-before-power-loss"])
 
@@ -230,11 +259,13 @@ func nativeKubernetesStartAfterPowerLoss() async throws {
         #expect(after != before, "the node kept its address, so this run did not test the repair")
         #expect(try await kube(["get", "configmap", "last", "--output=jsonpath={.data.value}"]).hasPrefix("written"))
         try await reachService(from: "first")
+        try await readData()
 
         // The repair lasts.
         try await cutPower()
         #expect(try await run(["start", name]) == "Started \(name)")
         try await reachService(from: "second")
+        try await readData()
         _ = try await run(["delete", name])
     } catch {
         // Never fall back to native deletion by name. Leave the private receipt for recovery if needed.
