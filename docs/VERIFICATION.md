@@ -1,5 +1,13 @@
 # Swift verification record
 
+## Recovery after an invalid XPC connection
+
+December 26, 2026, macOS 27.3.1, Apple Container 1.8.0. `make check` passed (1,172 Swift tests including 172 skipped, 183 Node.js, 41 Bun).
+
+In 20 runs with an anonymous XPC listener, closing a peer alone allowed the client to reconnect. After replacing the listener, the retained `XPCClient` repeatedly returned `Connection invalid` while new clients got replies.
+
+`DOCKAIR_TEST_RUNTIME="$(command -v container)" make test-native FILTER=nativeGatewayRecoversAfterInvalidXPCConnections` exercises a private gateway and closes only the test's two client connections. With the old stored clients, the health check succeeded but both `docker ps -q` and `docker network ls -q` failed with `Connection invalid`. With per-call clients both commands passed, including ten repeat runs. Apple's service was not stopped; this tests connection recovery, not container survival or restart policies after a service stop.
+
 ## ORAS 1.5.0 for token logins
 
 December 25, 2026, on the host of the entry [Registry logins for classic builds](#registry-logins-for-classic-builds). `make check` passed (1,171 Swift, 183 Node.js, 41 Bun).

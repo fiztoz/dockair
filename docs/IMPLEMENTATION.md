@@ -274,6 +274,8 @@ The response owns its private staging workspace and calls `ContainerRuntime.load
 
 ## Failure handling
 
+Apple Container 1.8.0’s `ContainerClient` and `NetworkClient` each retain one `XPCClient` (`Services/ContainerAPIService/Client/ContainerClient.swift:32–36` and `NetworkClient.swift:49–56`). A lookup while the service is unregistered can leave that connection permanently invalid (`xpc/connection.h`, `XPC_ERROR_CONNECTION_INVALID`). Even an idle gateway can hit this during its once-per-second inventory. `NativeRuntime` therefore creates a client per call, as `ClientHealthCheck.ping` already does. A failed call may have taken effect, so the adapter does not retry it. Process exit observation still uses its own dedicated connection.
+
 Dockerode's create request repeats query options in its JSON body. Matching string copies of `name`/`platform` are removed before ordinary validation; conflicting copies fail explicitly. Exec start validates its boolean `stdin`/`hijack` client hints while leaving guest attachment fixed by exec creation. Port inspection normalizes empty/omitted `HostIp` to the wildcard address already used by native creation. The pinned Node.js Testcontainers test exercises these boundaries through a real private gateway; its npm dependencies are test-only and do not enter the Swift application.
 
 Runtime errors become Docker JSON errors. Unsupported meaningful options fail before native creation. Container creation records metadata only after the native operation succeeds; ordinary save failures trigger native cleanup before newly allocated volumes are rolled back. A crash between the native and metadata operations can require manual reconciliation. Untracked resources are never deleted automatically.

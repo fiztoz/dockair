@@ -208,8 +208,10 @@ extension ContainerRuntime {
 }
 
 public struct NativeRuntime: ContainerRuntime {
-    let client = ContainerClient()
-    private let networkClient = NetworkClient()
+    // Each Apple 1.8 client holds one XPC connection. After service unregistration
+    // it can become permanently invalid. Connect per call, never replay a mutation.
+    var client: ContainerClient { ContainerClient() }
+    var networkClient: NetworkClient { NetworkClient() }
     let config: ContainerSystemConfig
     private let appRoot: URL
     private let initImage: String?
