@@ -1,5 +1,9 @@
 # Swift verification record
 
+## Detached exec fixture startup ordering
+
+December 27, 2026 (UTC). [CI run 52069921642](https://github.com/fiztoz/dockair/actions/runs/52069921642) observed HTTP 200 before the fixture counted startup. The gateway releases the waiting request inside the runtime's `started` callback; the fixture used to count after that suspension. The original test passed locally while `detachedExecFixtureCountsStartupBeforeNotifyingTheGateway` failed deterministically inside the callback. Counting before notification keeps the pre-start check at zero and makes the count visible when the request returns. No gateway behavior or timeout changed.
+
 ## A dedicated Kubernetes worker
 
 December 27, 2026 (UTC), macOS 27.3.1, Apple Container 1.8.0, Kubernetes v1.35.5, kubectl 1.38.0. `nativeKubernetesDedicatedWorker()` created a cluster with `--workers 1` through a private data directory: one control-plane VM (2 CPUs, 3 GiB) and one worker VM (2 CPUs, 2 GiB). Both nodes became Ready and were the cluster's only nodes. `dockair k8s load` copied a local image into both VMs, and a pod that used it ran on the worker. `dockair k8s start` refused the cluster with 501, naming the dedicated worker. `delete` removed both VMs, the record and the kubeconfig; the host kept only its ordinary containers. The test passed in 83.5 seconds.

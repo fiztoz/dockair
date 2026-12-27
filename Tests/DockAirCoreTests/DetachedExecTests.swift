@@ -74,6 +74,16 @@ extension Gateway {
     }
 }
 
+@Test func detachedExecFixtureCountsStartupBeforeNotifyingTheGateway() async throws {
+    let runtime = FixtureRuntime()
+    _ = try await runtime.execute(
+        "detached", request: ["Cmd": ["true"]], stdin: nil,
+        started: { _ in
+            #expect(await runtime.startedExecutions == 1)
+        },
+        output: { _, _ in })
+}
+
 @Test func detachedExecWaitsForNativeStartupThenReturnsWhileRunning() async throws {
     try await withDetachedExecFixture { fixture in
         await fixture.runtime.probe(code: 23, delay: .seconds(2), startDelay: .milliseconds(20))

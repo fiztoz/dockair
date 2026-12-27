@@ -338,8 +338,9 @@ actor FixtureRuntime: ContainerRuntime {
             do {
                 if holdExecStartup { await withCheckedContinuation { execStartupContinuation = $0 } }
                 try await Task.sleep(for: healthStartDelay)
-                await started(execProcess ?? FixtureProcess())
+                // The callback can release the detached HTTP response before this actor resumes.
                 startedExecutions += 1
+                await started(execProcess ?? FixtureProcess())
                 try await output(1, healthOutput)
                 if !healthErrorOutput.isEmpty { try await output(2, healthErrorOutput) }
                 try await Task.sleep(for: healthDelay)
