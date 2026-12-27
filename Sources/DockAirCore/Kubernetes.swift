@@ -22,6 +22,7 @@ struct KubernetesRuntime: Sendable {
         var address: String?
         /// When the current or last boot began.
         var started: Date?
+        var role: String?
     }
 
     struct Inventory: Sendable {
@@ -31,9 +32,10 @@ struct KubernetesRuntime: Sendable {
 
         // Apple's ClusterDelete also discovers workers by prefix, even if they
         // aren't in the stored configuration (ClusterHelper.swift:211–225).
-        func hasWorkers(_ id: String) -> Bool {
+        func hasWorkers(_ id: String, except worker: String? = nil) -> Bool {
             let prefix = ClusterConfiguration.workerNamePrefix(cluster: id)
-            return nodes.keys.contains { $0.hasPrefix(prefix) } || clusters.keys.contains { $0.hasPrefix(prefix) }
+            return nodes.keys.contains { $0.hasPrefix(prefix) && $0 != worker }
+                || clusters.keys.contains { $0.hasPrefix(prefix) }
         }
 
         func absent(_ id: String) -> Bool { clusters[id] == nil && nodes[id] == nil && !hasWorkers(id) }
@@ -101,7 +103,8 @@ struct KubernetesRuntime: Sendable {
                     result.nodes[item.id] = Node(
                         created: config.creationDate,
                         isCluster: config.labels[ResourceLabelKeys.plugin] == ResourcePluginValues.cluster,
-                        address: item.networks.first?.ipv4Address.address.description, started: item.startedDate)
+                        address: item.networks.first?.ipv4Address.address.description, started: item.startedDate,
+                        role: config.labels[ResourceLabelKeys.role])
                 }
                 return result
             },
@@ -185,7 +188,7 @@ func unlockAndClose(_ fd: Int32) {
 /// provisioning; an ambiguous result must not become permission to delete.
 public struct Kubernetes: Sendable {
     public enum Action: Sendable {
-        case create(String, cpus: Int64, memory: String)
+        case create(String, cpus: Int64, memory: String, workers: Int = 0)
         case list
         case status(String)
         case kubeconfig(String)
@@ -196,6 +199,8 @@ public struct Kubernetes: Sendable {
     struct Identity: Codable, Equatable {
         let cluster: Date
         let node: Date
+        // Older receipts have no worker and can never authorize deleting one.
+        var worker: Date?
     }
 
     struct Record: Codable {
@@ -204,11 +209,24 @@ public struct Kubernetes: Sendable {
         var identity: Identity?
         var id: String { "dockair-k8s-" + uuid.uuidString.lowercased() }
 
+        var workerID: String { ClusterConfiguration.workerName(cluster: id, index: 1) }
+        var nodeIDs: [String] { identity?.worker == nil ? [id] : [id, workerID] }
+
         func current(_ inventory: KubernetesRuntime.Inventory) -> Identity? {
-            guard inventory.root == root, let cluster = inventory.clusters[id], !cluster.shared, cluster.nodes == [id],
-                let node = inventory.nodes[id], node.isCluster, !inventory.hasWorkers(id)
+            guard inventory.root == root, let cluster = inventory.clusters[id], !cluster.shared,
+                let node = inventory.nodes[id], node.isCluster
             else { return nil }
-            return Identity(cluster: cluster.created, node: node.created)
+            if cluster.nodes == [id], !inventory.hasWorkers(id) {
+                return Identity(cluster: cluster.created, node: node.created)
+            }
+            // Apple Container 1.8.0: ClusterConfiguration.make orders the control plane first.
+            // ClusterDelete also finds workers by prefix, so an extra sibling vetoes ownership.
+            guard cluster.nodes == [id, workerID], node.role == ClusterConfiguration.controlPlaneRole,
+                let worker = inventory.nodes[workerID], worker.isCluster,
+                worker.role == ClusterConfiguration.workerRole,
+                !inventory.hasWorkers(id, except: workerID)
+            else { return nil }
+            return Identity(cluster: cluster.created, node: node.created, worker: worker.created)
         }
 
         func state(_ inventory: KubernetesRuntime.Inventory) -> String {
@@ -306,11 +324,13 @@ public struct Kubernetes: Sendable {
     public func run(_ action: Action) async throws -> String {
         try prepare()
         switch action {
-        case .create(let name, let cpus, let memory):
+        case .create(let name, let cpus, let memory, let workers):
             let interrupted = Mutex(false)
             return try await withTaskCancellationHandler {
                 try await exclusive {
-                    try await create(name, cpus: cpus, memory: memory) { interrupted.withLock { $0 } }
+                    try await create(name, cpus: cpus, memory: memory, workers: workers) {
+                        interrupted.withLock { $0 }
+                    }
                 }
             } onCancel: {
                 interrupted.withLock { $0 = true }
@@ -334,6 +354,7 @@ public struct Kubernetes: Sendable {
             let record = try record(name)
             let inventory = try await runtime.inventory()
             let owned = record.owned(inventory)
+            let worker = owned && record.identity?.worker != nil ? "\nWorker: \(record.workerID)" : ""
             let forwards = try activeForwards(record).map { "\nForward: \($0)" }.joined()
             return """
                 Name: \(name)
@@ -341,7 +362,7 @@ public struct Kubernetes: Sendable {
                 State: \(record.state(inventory))
                 Kubernetes: \(owned ? inventory.clusters[record.id]?.version ?? "unknown" : "unknown")
                 Kubeconfig: \(owned && privateFile(config(record)) ? "available" : "unavailable")
-                """ + forwards
+                """ + worker + forwards
         case .kubeconfig(let name):
             let record = try record(name)
             let inventory = try await runtime.inventory()
@@ -358,7 +379,7 @@ public struct Kubernetes: Sendable {
     }
 
     private func create(
-        _ name: String, cpus: Int64, memory: String, interrupted: @Sendable () -> Bool
+        _ name: String, cpus: Int64, memory: String, workers: Int, interrupted: @Sendable () -> Bool
     ) async throws -> String {
         var records = try load()
         guard name.utf8.count <= 63, name.wholeMatch(of: /[a-z0-9](?:[a-z0-9-]*[a-z0-9])?/) != nil else {
@@ -370,6 +391,7 @@ public struct Kubernetes: Sendable {
         guard cpus >= 2, memory.first?.isNumber == true, try Parser.memoryInBytes(memory) >= (2 << 30) else {
             throw invalid("Kubernetes requires at least 2 CPUs and 2 GiB of memory")
         }
+        guard workers == 0 || workers == 1 else { throw invalid("--workers must be 0 or 1") }
         _ = try Parser.cpus(cpus)
         let before = try await runtime.inventory()
         var record = Record(uuid: UUID(), root: before.root)
@@ -381,12 +403,15 @@ public struct Kubernetes: Sendable {
         records[name] = record
         try save(records)
         do {
-            let args = ["create", "--name", record.id, "--cpus", String(cpus), "--memory", memory]
+            var args = ["create", "--name", record.id, "--cpus", String(cpus), "--memory", memory]
+            if workers == 1 { args += ["--workers", "count=1,cpus=2,memory=2g"] }
             try await runtime.invoke(args, path, before.root)
             // A transient inventory failure here must not strand a cluster we just created.
             var identity: Identity?
             for attempt in 0..<3 {
-                if let after = try? await runtime.inventory(), let found = record.current(after) {
+                if let after = try? await runtime.inventory(), let found = record.current(after),
+                    (found.worker != nil) == (workers == 1)
+                {
                     identity = found
                     break
                 }
@@ -423,6 +448,9 @@ public struct Kubernetes: Sendable {
         let state = record.state(inventory)
         guard record.owned(inventory) else {
             throw conflict("refusing to start \(name): \(state); inspect \(record.id) manually")
+        }
+        guard record.identity?.worker == nil else {
+            throw unsupported("starting a Kubernetes cluster with a dedicated worker")
         }
         // Booting needs no CLI, but everything after it does.
         try await runtime.checkCLI(record.root)
@@ -517,6 +545,10 @@ public struct Kubernetes: Sendable {
         }
         try await closeForwards(record)
         if state != "missing" {
+            // Closing forwards can take 20 seconds. Check the entire deletion set again.
+            guard record.owned(try await runtime.inventory()) else {
+                throw conflict("cluster changed while closing forwards; refusing to delete \(name)")
+            }
             // Apple tries to mutate KUBECONFIG during deletion. Use an absent, private path;
             // remove our actual file only after confirming both native objects are gone.
             let scratch = directory.appendingPathComponent(newID()).path

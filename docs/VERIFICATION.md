@@ -1,5 +1,9 @@
 # Swift verification record
 
+## A dedicated Kubernetes worker
+
+December 27, 2026 (UTC), macOS 27.3.1, Apple Container 1.8.0, Kubernetes v1.35.5, kubectl 1.38.0. `nativeKubernetesDedicatedWorker()` created a cluster with `--workers 1` through a private data directory: one control-plane VM (2 CPUs, 3 GiB) and one worker VM (2 CPUs, 2 GiB). Both nodes became Ready and were the cluster's only nodes. `dockair k8s load` copied a local image into both VMs, and a pod that used it ran on the worker. `dockair k8s start` refused the cluster with 501, naming the dedicated worker. `delete` removed both VMs, the record and the kubeconfig; the host kept only its ordinary containers. The test passed in 83.5 seconds.
+
 ## Oversized chunked uploads and the final 413
 
 December 27, 2026, macOS 27.3.1, system curl 8.14.1. A 2 MiB chunked POST to `/v1.45/images/create?fromImage=alpine` exceeds the ordinary 1 MiB cap. The earlier declared-length fix did not cover this race. Twenty isolated runs of `imageCreateStillPullsAndImportNeedsFromSrcAndNoFromImage` passed, but against a private fixture gateway curl reported HTTP 100 and exit 55 (broken pipe) on 2 of 90 uploads at concurrency six and 5 of 128 at concurrency twelve. All 36 serial uploads passed.

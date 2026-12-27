@@ -46,6 +46,16 @@ private struct Command {
 /// One real VM, managed by separate CLI processes with a private ownership store.
 @Test(.enabled(if: enabled))
 func nativeKubernetesLifecycle() async throws {
+    try await verifyClusterLifecycle(dedicatedWorker: false)
+}
+
+/// Two VMs: a tainted control plane and a separate worker with its own image store.
+@Test(.enabled(if: enabled && ProcessInfo.processInfo.environment["DOCKAIR_TEST_K8S_WORKER"] == "1"))
+func nativeKubernetesDedicatedWorker() async throws {
+    try await verifyClusterLifecycle(dedicatedWorker: true)
+}
+
+private func verifyClusterLifecycle(dedicatedWorker: Bool) async throws {
     let env = ProcessInfo.processInfo.environment
     let binary = dockairBinary()
     let kubectl = try executablePath(env["DOCKAIR_TEST_KUBECTL"] ?? "kubectl")
@@ -71,7 +81,9 @@ func nativeKubernetesLifecycle() async throws {
     let local = "localhost/dockair-test/\(name):dev"
 
     do {
-        _ = try await run(["create", "--name", name, "--cpus", "2", "--memory", "3g"])
+        var create = ["create", "--name", name, "--cpus", "2", "--memory", "3g"]
+        if dedicatedWorker { create += ["--workers", "1"] }
+        _ = try await run(create)
         let status = try await run(["status", name])
         #expect(status.contains("State: running"))
         #expect(status.contains("Kubeconfig: available"))
@@ -95,6 +107,19 @@ func nativeKubernetesLifecycle() async throws {
         func fetch(_ port: Int) async throws -> String {
             let args = ["--silent", "--show-error", "--max-time", "10", "http://127.0.0.1:\(port)/pod"]
             return String(decoding: try await curl.checked(args), as: UTF8.self)
+        }
+        var worker = ""
+        if dedicatedWorker {
+            let line = try #require(status.split(separator: "\n").first { $0.hasPrefix("Native name: ") })
+            let native = String(line.dropFirst("Native name: ".count))
+            worker = native + "-worker-1"
+            #expect(status.contains("Worker: " + worker))
+            _ = try await kube(["wait", "--for=condition=Ready", "node", "--all", "--timeout=90s"])
+            let nodes = try await kube(["get", "nodes", "-o", "name"])
+            let expected = ["node/" + native, "node/" + worker].sorted()
+            try #require(nodes.split(separator: "\n").map(String.init).sorted() == expected)
+            let start = try await cli.run(["k8s", "start", name])
+            #expect(start.code != 0 && String(decoding: start.stderr, as: UTF8.self).contains("worker"))
         }
         let twins = ["get", "services", "--selector=app.kubernetes.io/managed-by=dockair", "--output=name"]
         let serve = "hostname > /tmp/pod; exec httpd -f -p 8080 -h /tmp"
@@ -143,6 +168,10 @@ func nativeKubernetesLifecycle() async throws {
             _ = try await kube(pod + ["--command", "--", "sh", "-c", "command -v buildkitd || echo none"])
             _ = try await kube(["wait", "--for=jsonpath={.status.phase}=Succeeded", "pod/local", "--timeout=60s"])
             #expect(try await kube(["logs", "local"]) == expected + "\n")
+            if dedicatedWorker {
+                let placement = try await kube(["get", "pod/local", "-o", "jsonpath={.spec.nodeName}"])
+                #expect(placement == worker)
+            }
             _ = try await kube(["delete", "pod", "local"])
         }
 

@@ -5,7 +5,7 @@ import Foundation
 
 struct KubernetesCommand: AsyncParsableCommand {
     static let configuration = CommandConfiguration(
-        commandName: "k8s", abstract: "Manage single-node Apple Kubernetes clusters owned by this DockAir directory.",
+        commandName: "k8s", abstract: "Manage Apple Kubernetes clusters owned by this DockAir directory.",
         subcommands: [
             Create.self, List.self, Status.self, Kubeconfig.self, Start.self, Load.self, Forward.self, Delete.self,
         ])
@@ -42,15 +42,17 @@ struct KubernetesCommand: AsyncParsableCommand {
 
     struct Create: AsyncParsableCommand {
         static let configuration = CommandConfiguration(
-            abstract: "Create one node with a private kubeconfig. May download images. Host image sharing stays off.")
+            abstract: "Create a cluster with a private kubeconfig. May download images. Host image sharing stays off.")
         @OptionGroup var options: Options
         @Option(help: "Local cluster name (lowercase letters, digits and internal hyphens).") var name: String
-        @Option(help: "Virtual CPUs for the node (minimum 2).") var cpus: Int64 = 2
-        @Option(help: "Memory for the node, e.g. 3g or 4096m (minimum 2 GiB).") var memory: String = "3g"
+        @Option(help: "Virtual CPUs for the control plane (minimum 2).") var cpus: Int64 = 2
+        @Option(help: "Control-plane memory, e.g. 3g or 4096m (minimum 2 GiB).") var memory: String = "3g"
+        @Option(help: "Dedicated workers: 0 or 1. The worker adds 2 CPUs and 2 GiB. No multi-node restart.")
+        var workers: Int = 0
 
         func run() async throws {
             try await options.execute(
-                .create(name, cpus: cpus, memory: memory),
+                .create(name, cpus: cpus, memory: memory, workers: workers),
                 interrupted: "Interrupted. Waiting for Apple's create to finish, then deleting \(name).")
         }
     }
@@ -79,7 +81,7 @@ struct KubernetesCommand: AsyncParsableCommand {
 
     struct Start: AsyncParsableCommand {
         static let configuration = CommandConfiguration(
-            abstract: "Start a stopped cluster, for example after a reboot, and wait for its API server and DNS.")
+            abstract: "Start a stopped single-node cluster after a reboot, and wait for its API server and DNS.")
         @OptionGroup var options: Options
         @Argument var name: String
         func run() async throws {

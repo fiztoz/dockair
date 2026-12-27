@@ -20,7 +20,7 @@ DockAir defaults to stock Apple Container. The Compose command builds and runs s
 
 ## Local Kubernetes
 
-`dockair k8s create --name dev` starts a single-node Apple Kubernetes cluster with a private kubeconfig; `dockair k8s list`, `status`, `kubeconfig` and `delete` manage it, and `dockair k8s start dev` brings it back after a reboot. `dockair k8s load dev myapp:dev` copies a local image into the cluster, so pods run it without a registry, and `dockair k8s forward dev web 8080:80` opens a Service at `http://127.0.0.1:8080`. Clusters created this way belong to one DockAir data directory and are deleted only after an ownership check. See [Local Kubernetes](docs/KUBERNETES.md) for the verifier that runs a DockAir-built image without a registry, [static](docs/KUBERNETES.md#keep-data-across-pod-replacement-and-node-restarts) or [dynamically provisioned](docs/KUBERNETES.md#provision-a-volume-on-demand) node-local volumes, a [Helm chart](docs/KUBERNETES.md#use-helm-with-a-private-kubeconfig) that serves data from the claim, and [local HTTP Ingress](docs/KUBERNETES.md#route-local-http-with-ingress).
+`dockair k8s create --name dev` starts a single-node Apple Kubernetes cluster with a private kubeconfig, and `--workers 1` adds a dedicated worker VM; `dockair k8s list`, `status`, `kubeconfig` and `delete` manage it, and `dockair k8s start dev` brings it back after a reboot. `dockair k8s load dev myapp:dev` copies a local image into the cluster, so pods run it without a registry, and `dockair k8s forward dev web 8080:80` opens a Service at `http://127.0.0.1:8080`. Clusters created this way belong to one DockAir data directory and are deleted only after an ownership check. See [Local Kubernetes](docs/KUBERNETES.md) for the verifier that runs a DockAir-built image without a registry, [static](docs/KUBERNETES.md#keep-data-across-pod-replacement-and-node-restarts) or [dynamically provisioned](docs/KUBERNETES.md#provision-a-volume-on-demand) node-local volumes, a [Helm chart](docs/KUBERNETES.md#use-helm-with-a-private-kubeconfig) that serves data from the claim, and [local HTTP Ingress](docs/KUBERNETES.md#route-local-http-with-ingress).
 
 ## Install for everyday use
 
@@ -104,9 +104,9 @@ DockAir’s executable, gateway, runtime adapter and unit tests are Swift; exist
 | `dockair stop` / `status` | Stop the gateway / inspect readiness |
 | `dockair env` | Print the shell export for this socket |
 | `dockair doctor` | Check the host, runtime and Docker CLI |
-| `dockair k8s create --name NAME` / `list` / `status` / `kubeconfig` / `delete` | Manage single-node Apple Kubernetes clusters with private kubeconfigs. [Local Kubernetes](docs/KUBERNETES.md) |
+| `dockair k8s create --name NAME` / `list` / `status` / `kubeconfig` / `delete` | Manage Apple Kubernetes clusters with private kubeconfigs (one node, or one node plus a dedicated worker). [Local Kubernetes](docs/KUBERNETES.md) |
 | `dockair k8s start NAME` | Start a stopped cluster with its data, for example after a reboot. [Start a cluster](docs/KUBERNETES.md#start-a-cluster-after-a-reboot) |
-| `dockair k8s load NAME IMAGE...` | Copy local ARM64 images into the cluster node, so pods can run them without a registry. [Run a local image](docs/KUBERNETES.md#run-a-local-image) |
+| `dockair k8s load NAME IMAGE...` | Copy local ARM64 images into every node of the cluster, so pods can run them without a registry. [Run a local image](docs/KUBERNETES.md#run-a-local-image) |
 | `dockair k8s forward NAME SERVICE [HOST:]PORT [-n NAMESPACE]` | Open a TCP Service on `127.0.0.1` until interrupted or until the cluster is deleted. [Services from the Mac](docs/KUBERNETES.md#reach-services-from-the-mac) |
 | `dockair compose up -d --wait` / `down` | Build a missing local service image, start the project and wait for health. Use `up -d --wait --build` after changing a Dockerfile or its inputs. [Runnable example](examples/compose-build/compose.yaml) · [Project options](docs/COMPOSE.md) |
 | `dockair compose stop [SERVICE…]` | Stop selected services while retaining their containers, files and volumes. Resume them with `up -d`. [Stop and resume](docs/COMPOSE.md#stop-and-resume-services) |

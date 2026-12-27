@@ -67,19 +67,16 @@ extension Kubernetes {
         defer { try? input.close() }
         // The open descriptor keeps the data. A load killed from here on leaves no archive behind.
         unlink(archive)
-        try Task.checkCancellation()
-        try await runtime.importImages(input, record.id, record.root)
-        for image in images {
-            var found: String?
-            // containerd tells its Kubernetes image store about new images asynchronously.
-            for attempt in 0..<10 where found != image.id {
-                if attempt > 0 { try await Task.sleep(for: .milliseconds(300)) }
-                found = try await runtime.imageID(image.reference, record.id, record.root)
+        for nodeID in record.nodeIDs {
+            try Task.checkCancellation()
+            // Export and each import can be slow. Never hand a host archive to a replacement node.
+            let live = try await runtime.inventory()
+            guard record.owned(live), live.clusters[record.id]?.state == "running" else {
+                throw conflict("cluster changed while loading images into \(name)")
             }
-            guard found == image.id else {
-                throw conflict(
-                    "\(name) does not have the expected \(image.reference); it may have changed. Load it again")
-            }
+            try input.seek(toOffset: 0)
+            try await runtime.importImages(input, nodeID, record.root)
+            try await verifyImages(images, nodeID: nodeID, root: record.root)
         }
         var lines = images.map { "Loaded \($0.reference) into \(name)" }
         if images.contains(where: { $0.reference.hasSuffix(":latest") }) {
@@ -88,5 +85,20 @@ extension Kubernetes {
             )
         }
         return lines.joined(separator: "\n")
+    }
+
+    private func verifyImages(_ images: [KubernetesRuntime.Image], nodeID: String, root: String) async throws {
+        for image in images {
+            var found: String?
+            // containerd tells its Kubernetes image store about new images asynchronously.
+            for attempt in 0..<10 where found != image.id {
+                if attempt > 0 { try await Task.sleep(for: .milliseconds(300)) }
+                found = try await runtime.imageID(image.reference, nodeID, root)
+            }
+            guard found == image.id else {
+                throw conflict(
+                    "\(nodeID) does not have the expected \(image.reference); it may have changed. Load it again")
+            }
+        }
     }
 }

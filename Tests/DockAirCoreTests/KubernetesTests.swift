@@ -43,6 +43,8 @@ actor ClusterFixture {
     var local: [String: KubernetesRuntime.Image] = [:]
     var node: [String: String] = [:]
     var imports: [Data] = []
+    var importNodes: [String] = []
+    var checkedNodes: [String] = []
     /// Lookups that still miss a new image, as containerd announces it asynchronously.
     var announceAfter = 0
 
@@ -118,12 +120,14 @@ actor ClusterFixture {
             fstat(archive.fileDescriptor, &info) == 0 && info.st_nlink == 0, "a killed load would leave its archive")
         let data = try #require(try archive.readToEnd())
         imports.append(data)
+        importNodes.append(id)
         for name in String(decoding: data, as: UTF8.self).split(separator: " ") {
             if let image = local[String(name)] { node[image.reference] = image.id }
         }
     }
     func imageID(_ reference: String, _ id: String, _ root: String) throws -> String? {
         #expect(root == live.root && live.nodes[id] != nil)
+        checkedNodes.append(id)
         announceAfter -= 1
         return announceAfter >= 0 ? nil : node[reference]
     }
@@ -211,10 +215,17 @@ actor ClusterFixture {
             if let gate { for await _ in gate {} }
             #expect(!Task.isCancelled)
             let created = Date(timeIntervalSinceReferenceDate: 1234.125)
+            var nodes = [name]
+            if args.contains("--workers") {
+                let worker = name + "-worker-1"
+                nodes.append(worker)
+                live.nodes[worker] = .init(created: created.addingTimeInterval(2), isCluster: true, role: "worker")
+            }
             live.clusters[name] = .init(
-                created: created, version: "v1.35.5", state: "running", nodes: [name], shared: false)
+                created: created, version: "v1.35.5", state: "running", nodes: nodes, shared: false)
             live.nodes[name] = .init(
-                created: created.addingTimeInterval(1), isCluster: true, address: "127.0.0.1", started: nodeBoot)
+                created: created.addingTimeInterval(1), isCluster: true, address: "127.0.0.1", started: nodeBoot,
+                role: nodes.count == 1 ? "control-plane,worker" : "control-plane")
             if fault == .create { throw APIError(502, "ambiguous create") }
             if fault != .noConfig {
                 let data = Data("private fixture data".utf8)
@@ -225,7 +236,10 @@ actor ClusterFixture {
             #expect(args == ["delete", "--name", id])
             if fault == .delete { throw APIError(502, "failed delete") }
             live.clusters[name] = nil
-            if fault != .orphan { live.nodes[name] = nil }
+            if fault != .orphan {
+                live.nodes[name] = nil
+                live.nodes[name + "-worker-1"] = nil
+            }
         }
     }
 }
@@ -314,6 +328,65 @@ private func proxyConfig(_ address: String) -> String {
     }
     defer { close(copy) }
     try await client.exclusive {}
+}
+
+@Test func kubernetesWorkerReceiptCoversBothVMsAndTheEntireDeletePrefix() async throws {
+    let root = try temporaryDirectory()
+    defer { try? FileManager.default.removeItem(atPath: root) }
+    let fixture = ClusterFixture()
+    let client = fixture.client(root)
+    for count in [-1, 2] {
+        await #expect(throws: APIError.self) {
+            try await client.run(.create("dev", cpus: 2, memory: "3g", workers: count))
+        }
+    }
+    #expect(await fixture.calls.isEmpty)
+    _ = try await client.run(.create("dev", cpus: 2, memory: "3g", workers: 1))
+    let id = await fixture.id
+    let worker = id + "-worker-1"
+    let original = try await fixture.inventory()
+    let cluster = try #require(original.clusters[id])
+    #expect(await fixture.calls.first?.suffix(2) == ["--workers", "count=1,cpus=2,memory=2g"])
+    #expect(try await client.run(.status("dev")).contains("Worker: " + worker))
+    _ = try await client.run(.kubeconfig("dev"))
+    await #expect(throws: APIError.self) { try await client.run(.start("dev")) }
+    #expect(await fixture.starts.isEmpty)
+
+    var gone = original
+    gone.nodes[worker] = nil
+    var replaced = original
+    replaced.nodes[worker] = .init(created: Date(), isCluster: true, role: "worker")
+    var extra = original
+    extra.nodes[id + "-worker-unlisted"] = original.nodes[worker]
+    var nested = original
+    nested.clusters[worker] = cluster
+    var role = original
+    role.nodes[worker]?.role = "control-plane"
+    var foreign = original
+    foreign.nodes[worker] = .init(
+        created: try #require(original.nodes[worker]?.created), isCluster: false, role: "worker")
+    var detached = original
+    detached.clusters[id] = .init(
+        created: cluster.created, version: cluster.version, state: "running", nodes: [id], shared: false)
+    detached.nodes[worker] = nil
+    for changed in [gone, replaced, extra, nested, role, foreign, detached] {
+        await fixture.replace(changed)
+        #expect(try await client.run(.status("dev")).contains("State: changed"))
+        await #expect(throws: APIError.self) { try await client.run(.delete("dev")) }
+        await #expect(throws: APIError.self) { try await client.run(.kubeconfig("dev")) }
+        await #expect(throws: APIError.self) { try await client.load("dev", images: ["app:dev"]) }
+    }
+    #expect(await fixture.calls.count == 1)
+    await fixture.replace(original)
+    let app = KubernetesRuntime.Image(reference: "docker.io/lab/app:dev", id: "sha256:a")
+    await fixture.stock(["lab/app:dev": app])
+    _ = try await client.load("dev", images: ["lab/app:dev"])
+    let payload = Data("lab/app:dev".utf8)
+    #expect(await fixture.imports == [payload, payload])
+    #expect(await fixture.importNodes == [id, worker])
+    #expect(await fixture.checkedNodes == [id, worker])
+    _ = try await client.run(.delete("dev"))
+    #expect(try await fixture.inventory().absent(id))
 }
 
 @Test func kubernetesRefusesReplacementOrUnexpectedWorkers() async throws {

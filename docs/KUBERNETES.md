@@ -1,12 +1,13 @@
 # Local Kubernetes with DockAir
 
-Apple Container can run a single-node Kubernetes cluster alongside DockAir. The `dockair k8s` command creates, lists and deletes such clusters, each with a private kubeconfig (Phase 5.2), opens their Services on `127.0.0.1` (Phase 5.3), copies local images into them (Phase 5.4) and starts them again after a reboot (Phase 5.5). A pod can run an image built through DockAir **without publishing it or sharing the host image store**. Kubernetes is not part of the Docker API gateway.
+Apple Container can run a single-node Kubernetes cluster alongside DockAir, or one with a dedicated worker. The `dockair k8s` command creates, lists and deletes such clusters, each with a private kubeconfig (Phase 5.2), opens their Services on `127.0.0.1` (Phase 5.3), copies local images into them (Phase 5.4) and starts them again after a reboot (Phase 5.5). A pod can run an image built through DockAir **without publishing it or sharing the host image store**. Kubernetes is not part of the Docker API gateway.
 
 ## Manage clusters
 
 ```sh
 dockair k8s create --name dev              # one node, 2 CPUs and 3 GiB
 dockair k8s create --name big --cpus 4 --memory 8g
+dockair k8s create --name dev --workers 1    # plus one worker VM with 2 CPUs and 2 GiB
 dockair k8s list
 dockair k8s status dev
 export KUBECONFIG="$(dockair k8s kubeconfig dev)"
@@ -17,19 +18,19 @@ dockair k8s start dev                      # after a reboot
 dockair k8s delete dev
 ```
 
-`create` may download Apple's node image and takes about a minute on a cached host. Each cluster is one microVM; set `--cpus` and `--memory` for real workloads (minimum 2 CPUs and 2 GiB). Names use 1–63 lowercase letters, digits and internal hyphens. The gateway does not need to run.
+`create` may download Apple's node image and takes about a minute on a cached host. Each cluster is one microVM, or two with `--workers 1`; set `--cpus` and `--memory` for the control plane (minimum 2 CPUs and 2 GiB). The worker gets 2 CPUs and 2 GiB of its own. Names use 1–63 lowercase letters, digits and internal hyphens. The gateway does not need to run.
 
-**Ownership.** Records live in `DATA_DIR/k8s/clusters.json`, so a cluster belongs to one DockAir data directory; `--data-dir` selects another. DockAir never adopts a cluster created by the `container` CLI or by another data directory. A record stores the native cluster and node creation times. `delete` runs only while both still match, with no unexpected worker nodes; `status` reports `changed`, `unconfirmed`, `missing` or `different-runtime` otherwise. Ctrl-C during `create` (or closing the terminal) waits for Apple's command to finish and then deletes the new cluster. If DockAir itself is killed, inspect `dockair k8s status NAME` and `container cluster list` before retrying or removing anything by hand. `list`, `status` and `kubeconfig` work while a `create` is running.
+**Ownership.** Records live in `DATA_DIR/k8s/clusters.json`, so a cluster belongs to one DockAir data directory; `--data-dir` selects another. DockAir never adopts a cluster created by the `container` CLI or by another data directory. A record stores the native cluster and node creation times, and the worker's when there is one. `delete` runs only while they all still match, with no unexpected worker nodes; `status` reports `changed`, `unconfirmed`, `missing` or `different-runtime` otherwise. Ctrl-C during `create` (or closing the terminal) waits for Apple's command to finish and then deletes the new cluster. If DockAir itself is killed, inspect `dockair k8s status NAME` and `container cluster list` before retrying or removing anything by hand. `list`, `status` and `kubeconfig` work while a `create` is running.
 
 **Kubeconfig.** Each cluster's administrator credentials are written to `DATA_DIR/k8s/<native name>.yaml` with owner-only permissions. `dockair k8s kubeconfig` prints that path; your `~/.kube/config` and current context are never modified. Treat the file like a password: anyone who can read it controls the cluster. Apple publishes the API server on all of the Mac's interfaces (`0.0.0.0`, first free port from 6445), so other machines on your network can reach that port. They still need these credentials.
 
 **Proxies.** `HTTP_PROXY`, `HTTPS_PROXY` and `NO_PROXY` (either case) in your environment reach the node, which pulls its own images. A proxy at `127.0.0.1` on the Mac does not work from inside the node. No other variables are passed on.
 
-**Limits.** Single-node clusters only, with host image sharing off. Deleting a cluster deletes its workloads. [Local HTTP Ingress](#route-local-http-with-ingress) is opt-in. External load balancer addresses and multi-node clusters are not covered.
+**Limits.** One node, or one node with a single dedicated worker (`--workers 1`); host image sharing stays off. A cluster with a dedicated worker cannot be started again after a reboot, so delete and recreate it. Deleting a cluster deletes its workloads. [Local HTTP Ingress](#route-local-http-with-ingress) is opt-in. External load balancer addresses and clusters with several workers are not covered.
 
 ## Start a cluster after a reboot
 
-A cluster runs until it is deleted or Apple's service stops, for example when the Mac restarts. `dockair stop` does not affect it. `container start` cannot start it again, because Apple Container 1.8.0 hides cluster nodes from that command.
+A cluster runs until it is deleted or Apple's service stops, for example when the Mac restarts. `dockair stop` does not affect it. `container start` cannot start it again, because Apple Container 1.8.0 hides cluster nodes from that command. A cluster created with `--workers 1` cannot be started at all: `start` refuses it. See [Add a dedicated worker](#add-a-dedicated-worker).
 
 ```sh
 container system start --disable-kernel-install --timeout 30
@@ -41,6 +42,18 @@ Once Apple's service runs, `dockair k8s list` shows the cluster as `stopped`. `s
 **What it changes in the cluster.** The node can get a new address when it starts. Apple updates the node's files, but not the API server address that kube-proxy keeps in the `kube-proxy` ConfigMap, and without it Services and cluster DNS stay down. `start` sets that address to `127.0.0.1` and restarts kube-proxy once, through the annotation `dockair/api-server` on its DaemonSet's pod template. Later starts need no change. A cluster without that ConfigMap is left alone.
 
 Like `delete`, `start` runs only while the recorded cluster and node still match. Ctrl-C stops the waiting, not the node; run `start` again to finish the repair and the checks. If another program listens on the cluster's API port on all interfaces, `start` fails and leaves the cluster stopped. A program that listens there on `127.0.0.1` only is not detected, and `kubectl` on the Mac then reaches that program instead of the cluster.
+
+## Add a dedicated worker
+
+`--workers 1` creates a second microVM next to the control plane: 2 CPUs, 2 GiB of memory and its own image store. Apple Container then taints the control plane, so ordinary pods run on the worker, and `kubectl get nodes` lists both. The cluster keeps one private kubeconfig.
+
+```sh
+dockair k8s create --name dev --workers 1   # control plane (2 CPUs, 3 GiB) and one worker (2 CPUs, 2 GiB)
+dockair k8s status dev                      # names the worker too: "Worker: <native name>-worker-1"
+dockair k8s load dev myapp:dev              # copies the image into both VMs
+```
+
+`load` and `forward` work as on a single node. `dockair k8s start` refuses a cluster with a dedicated worker, so after a reboot or whenever Apple's service has stopped, delete the cluster and create it again. Other worker counts are refused. [Node-local volumes](#keep-data-across-pod-replacement-and-node-restarts) and the [provisioner](#provision-a-volume-on-demand) assume a single node; with a dedicated worker they stay on the node that runs the pod.
 
 ## Keep data across pod replacement and node restarts
 
@@ -164,7 +177,7 @@ docker build -t myapp:dev . && dockair k8s load dev myapp:dev
 kubectl rollout restart deployment/myapp
 ```
 
-`load` copies images from the local store, the one `docker images` lists, into the cluster node. It then checks that Kubernetes resolves each name to the same image. Running pods keep the image they started with until they are replaced. The gateway does not need to run.
+`load` copies images from the local store, the one `docker images` lists, into the cluster node and into the dedicated worker when there is one, so a pod can run on either. It then checks that Kubernetes resolves each name to the same image. Running pods keep the image they started with until they are replaced. The gateway does not need to run.
 
 **Tags.** Kubernetes pulls `:latest`, or an image with no tag, from a registry every time and ignores the loaded copy. Use another tag, or set `imagePullPolicy: IfNotPresent` or `Never` on the container.
 
