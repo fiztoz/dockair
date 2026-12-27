@@ -36,7 +36,9 @@ container system start --disable-kernel-install --timeout 30
 dockair k8s start dev
 ```
 
-Once Apple's service runs, `dockair k8s list` shows the cluster as `stopped`. `start` keeps the node's disk, so Kubernetes objects and images in the node are still there, and the same kubeconfig works. It returns when the API server and cluster DNS answer, about 40 seconds after the boot. On a running cluster it only makes the same checks and repair. Clusters do not start on their own, and open forwards must be started again. Power loss was simulated inside the test VMs with Apple's service running. A real Mac reboot has not been tested.
+Once Apple's service runs, `dockair k8s list` shows the cluster as `stopped`. `start` reuses each node's disk and the same kubeconfig. It returns when the API server and cluster DNS answer, about 40 seconds after the boot. On a running cluster it only makes the same checks and repair. Clusters do not start on their own, and open forwards must be started again. We tested both forced guest shutdowns and abrupt termination of disposable VMs with Apple's service running. A real Mac reboot has not been tested.
+
+**What survives a power loss.** Recent writes can still be in memory when a VM stops. `create`, `load` and `start` flush each node's disk before they report success. DockAir does not control later image pulls by Kubernetes: if power fails soon after a pull, the image can stay listed while its files are empty, and its pods fail with `exec format error`. Prefer `load`, or run `container exec NATIVE_NAME sync` after a pull that matters; `dockair k8s status` prints the native names. Applications must sync their own data, as databases do. DockAir 0.22.2 and older did not request these node flushes.
 
 **Single-node repair.** The node can get a new address when it starts. Apple updates the node's files, but not the API server address that kube-proxy keeps in the `kube-proxy` ConfigMap, and without it Services and cluster DNS stay down. `start` sets that address to `127.0.0.1` and restarts kube-proxy once, through the annotation `dockair/api-server` on its DaemonSet's pod template. Later starts need no change. A cluster without that ConfigMap is left alone.
 
@@ -58,7 +60,7 @@ dockair k8s load dev myapp:dev              # copies the image into both VMs
 
 **Recover both nodes.** When both VMs are stopped, use the same `dockair k8s start dev` command. DockAir starts the control plane first and verifies its API at the current address. If that address changed, it updates the shared kube-proxy endpoint and rolls its DaemonSet. It boots the worker, updates only the server address in the worker's `/etc/kubernetes/kubelet.conf` and restarts kubelet when needed. The Mac's private kubeconfig stays the same. Repeat `start` to finish an interrupted recovery.
 
-This requires a cluster created with a DockAir build that records the control-plane address. Do not manage the same data directory with DockAir 0.22.2 or older while it holds a two-node cluster: when an older version creates or deletes any cluster, it drops the worker from the ownership record, and the newer one then reports `changed` and refuses to start or delete that cluster. DockAir refuses to guess that address for older clusters, overwrite an unexpected endpoint, or boot only the control plane while its worker is still running. Both-node recovery was tested by cutting power to both VMs, not by rebooting the Mac or stopping Apple's service.
+This requires a cluster created with a DockAir build that records the control-plane address. Do not manage the same data directory with DockAir 0.22.2 or older while it holds a two-node cluster: when an older version creates or deletes any cluster, it drops the worker from the ownership record, and the newer one then reports `changed` and refuses to start or delete that cluster. DockAir refuses to guess that address for older clusters, overwrite an unexpected endpoint, or boot only the control plane while its worker is still running. Both-node recovery was tested by killing both VM processes, not by rebooting the Mac or stopping Apple's service.
 
 ## Keep data across pod replacement and node restarts
 
@@ -86,7 +88,7 @@ kubectl delete pod/storage-client --grace-period=1
 
 `hostPath` points into the Linux **node VM**, not your Mac or a Docker volume. Use this pattern only with trusted pods and a dedicated path. The declared 16 MiB is for claim matching, not a disk quota. `Retain` keeps the files on that node when a claim is released; it does not back them up. After a reboot use `dockair k8s start storage`. When finished, `dockair k8s delete storage` destroys the node and **all** its data.
 
-The opt-in `nativeKubernetesStartAfterPowerLoss` test replaces the writer with a new reader, then repeats the read after each of two forced power losses of a temporary node. It checks both the claim UID and a marker unique to that run.
+The opt-in `nativeKubernetesStartAfterPowerLoss` test replaces the writer with a new reader, then repeats the read after each of two forced shutdowns of a temporary node. It checks both the claim UID and a marker unique to that run.
 
 ## Provision a volume on demand
 

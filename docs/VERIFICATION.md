@@ -1,11 +1,22 @@
 # Swift verification record
 
+## Unflushed node files after a power loss
+
+December 27, 2026 (UTC), macOS 27.3.1, Apple Container 1.8.0, Kubernetes v1.35.5. The routine native tests use `systemctl poweroff --force --force` inside the VM. That is gentler than a power loss: in one trial, and in three with a raw `reboot` system call, writes that were never synced survived. For this experiment only, the test harness sent SIGKILL to the VM process holding the disposable node's files. The checked-in tests do not signal host VM processes: process lookup and signalling are not atomic.
+
+- In three SIGKILL trials on a single node, a synced file and rename survived each time. An unsynced new file was missing and an unsynced rename reverted to the old content.
+- With the previous code, killing both VMs right after `create --workers 1` left the worker's `kubelet.conf`, `ca.crt` and kubelet `config.yaml` at 0 bytes, and `start` failed with `unexpected worker kubelet API endpoint`. After a 45-second wait the same files survived. With the flush in `create`, an immediate kill left them intact and `start` succeeded.
+- An image pulled by the worker's kubelet shortly before the kill stayed listed, but its `busybox` binary was empty and pods failed with `exec format error`. Running `sync` in both nodes first prevented it. DockAir cannot flush pulls it does not perform, so the SIGKILL runs included an explicit sync after test image pulls.
+- These losses were observed on workers. The control plane started in those runs; a single-node cluster losing files this way was not reproduced.
+- Offline tests require a flush of every node after `create`, `load` and `start`, and an error when it fails. They failed before the change.
+- With the experimental SIGKILL harness: `nativeKubernetesTwoNodeRecovery` passed in 123.770 s, `nativeKubernetesTwoNodeStorage` in 237.883 s, `nativeKubernetesStartAfterPowerLoss` in 235.407 s, `nativeKubernetesDynamicStorage` in 272.096 s and `nativeKubernetesDedicatedWorker` in 108.449 s.
+
 ## Worker-local dynamic storage through a two-node restart
 
 December 27, 2026 (UTC), Apple Container 1.8.0, Kubernetes v1.35.5, kubectl 1.38.0, Helm 4.3.3. Both `helm template` renders (first and second prefixes) mounted the external `dockair-data` claim read-only. `nativeKubernetesTwoNodeStorage` passed in 248.115 s with the opt-in Rancher Local Path Provisioner v0.0.39 and the local reader chart.
 
 - A fresh two-node cluster had no PV for the claim until a consumer ran on the worker. The writer synced a unique marker, then a second pod read it back.
-- Helm installed the reader **before** both private VMs lost power. After `dockair k8s start`, both boot IDs changed, but the private kubeconfig path, PVC UID, bound PV name and UID, and reader Deployment UID stayed the same. The recovered container read the file and served it by name. After deliberate pod deletion the replacement had a different UID, was the sole ready Service endpoint on the worker, and also read and served the marker.
+- Helm installed the reader **before** both private VMs shut down. After `dockair k8s start`, both boot IDs changed, but the private kubeconfig path, PVC UID, bound PV name and UID, and reader Deployment UID stayed the same. The recovered container read the file and served it by name. After deliberate pod deletion the replacement had a different UID, was the sole ready Service endpoint on the worker, and also read and served the marker.
 - Upgrade, rollback and uninstall preserved the data. The PV selected the worker's hostname. The backing directory was present on that VM, not on the control plane. Deleting the claim removed the PV and directory; a new claim got a different volume without the marker. The volume was neither a Mac bind mount nor replicated storage.
 
 ## Recovering both Kubernetes VMs

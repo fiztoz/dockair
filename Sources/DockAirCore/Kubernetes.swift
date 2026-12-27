@@ -50,6 +50,8 @@ struct KubernetesRuntime: Sendable {
     var start: @Sendable (String) async throws -> Void
     /// The running Linux guest's kernel boot identifier, not the sticky Kubernetes Node identity.
     var bootID: @Sendable (String, String) async throws -> UUID?
+    /// Writes a node's cached file changes to its disk: native name, runtime root.
+    var sync: @Sendable (String, String) async throws -> Void
     /// Repair just the worker kubelet's API endpoint: VM, runtime root, old server, new server.
     var updateWorker: @Sendable (String, String, [String], String) async throws -> Void
     /// IPv4 routes in the VM, never the Mac's routing table.
@@ -144,6 +146,10 @@ struct KubernetesRuntime: Sendable {
                 let boot = String(decoding: result.stdout, as: UTF8.self).trimmingCharacters(in: .newlines)
                 return UUID(uuidString: boot)
             },
+            sync: { id, root in
+                let result = try await runner(root).run(["exec", id, "sync"], timeout: .seconds(60))
+                guard result.code == 0 else { throw APIError(502, "sync failed in \(id) (exit \(result.code))") }
+            },
             updateWorker: { id, root, allowed, server in
                 let command = [
                     "exec", id, "sh", "-c", Self.updateWorkerServer, "dockair", allowed.joined(separator: " "), server,
@@ -153,6 +159,8 @@ struct KubernetesRuntime: Sendable {
                 case 0: return
                 case 45...47:
                     throw conflict("unexpected worker kubelet API endpoint; refusing to overwrite it")
+                case 48:
+                    throw APIError(502, "could not save the worker kubelet endpoint; retry start")
                 case 49, 50:
                     throw APIError(502, "worker kubelet restart failed; retry start")
                 default:
@@ -380,6 +388,8 @@ public struct Kubernetes: Sendable {
             // Outside the lock and cancellable: an interrupted wait leaves the node starting.
             if record.recoveryAddresses != nil { try await resumeWorker(name, record) }
             try await waitUntilReady(name, record)
+            // Apple's entrypoint and the repairs rewrote certificates and configuration during this boot.
+            for node in record.nodeIDs { try await runtime.sync(node, record.root) }
             return booted ? "Started \(name)" : "\(name) is already running"
         case .delete(let name):
             return try await exclusive { try await delete(name) }
@@ -480,6 +490,16 @@ public struct Kubernetes: Sendable {
         guard privateFile(path) else {
             throw invalid(
                 "cluster \(name) lacks a private kubeconfig; run dockair k8s delete \(name) before recreating it")
+        }
+        // Apple's create returns with the kubelet configuration and certificates still in each guest's page
+        // cache. Without this, a power loss in the next half minute leaves them empty for good.
+        do {
+            for node in record.nodeIDs { try await runtime.sync(node, record.root) }
+        } catch {
+            throw APIError(
+                502,
+                "cluster \(name) runs, but its files may not survive a power loss (\(error)); "
+                    + "run dockair k8s delete \(name) and create it again")
         }
         return "Created \(name) (\(record.id))\nKubeconfig: \(path)"
     }

@@ -10,7 +10,7 @@ actor ClusterFixture {
     var calls: [[String]] = []
     var lastConfig = ""
     var id = ""
-    enum Fault { case none, create, noConfig, delete, orphan, offline, cli, start, workerUpdate }
+    enum Fault { case none, create, noConfig, delete, orphan, offline, cli, start, workerUpdate, sync }
     var fault = Fault.none
     /// When set, the first inventory after a successful create or start fails once.
     var outageAfterCreate = false
@@ -19,6 +19,12 @@ actor ClusterFixture {
     nonisolated let workerBoot = UUID()
     var reportedBoot = UUID()
     var freshProxy = false
+    var synced: [String] = []
+    func sync(_ node: String) throws {
+        #expect(live.nodes[node] != nil)
+        if fault == .sync { throw APIError(502, "sync failed") }
+        synced.append(node)
+    }
     var endpointChanges: [[String]] = []
     var nextControlIP: String?
     func changeControlIP(_ value: String) { nextControlIP = value }
@@ -78,6 +84,7 @@ actor ClusterFixture {
             checkCLI: { root in try await self.checkCLI(root) },
             start: { id in try await self.start(id) },
             bootID: { _, _ in self.workerBoot },
+            sync: { id, _ in try await self.sync(id) },
             updateWorker: { id, _, old, new in try await self.updateWorker(id, old, new) },
             routes: { id, _ in await self.routes(id) },
             kubectl: { args, input, id, root in try await self.kubectl(args, input, id, root) },
@@ -407,8 +414,16 @@ private func proxyConfig(_ address: String) -> String {
                 *) return 1 ;;
             esac
         }
+        # Record what each flush could see: the new file before the rename, its directory after.
+        sync() {
+            test "$#" = 1 || return 1
+            if test -d "$1"; then grep -c 192.0.2.2 "$1/kubelet.conf" >> "$log"; else echo file >> "$log"; fi
+            test ! -e "$log.fail"
+        }
         """
-    let runner = ProcessRunner(binary: "/bin/sh")
+    let log = root + "-sync"
+    defer { for path in [log, log + ".fail"] { try? FileManager.default.removeItem(atPath: path) } }
+    let runner = ProcessRunner(binary: "/bin/sh", environment: ["PATH": "/usr/bin:/bin", "log": log])
     let old = "https://192.0.2.1:6443"
     let new = "https://192.0.2.2:6443"
     func update() async throws -> Int32 {
@@ -420,8 +435,13 @@ private func proxyConfig(_ address: String) -> String {
     let original = proxyConfig("192.0.2.1") + "other: keep-me\n"
     try Data(original.utf8).write(to: url)
     #expect(try await update() == 0)
+    // DockAir forgets the old address after this script succeeds, so the edit must already be on disk.
+    #expect(try String(contentsOfFile: log, encoding: .utf8) == "file\n1\n")
     #expect(try await update() == 0)
     #expect(try String(contentsOf: url, encoding: .utf8) == original.replacingOccurrences(of: old, with: new))
+    try Data().write(to: URL(fileURLWithPath: log + ".fail"))
+    #expect(try await update() == 48)
+    try FileManager.default.removeItem(atPath: log + ".fail")
     for invalid in ["no server", original + original, proxyConfig("192.0.2.9")] {
         try Data(invalid.utf8).write(to: url)
         #expect(try await update() != 0)
@@ -583,6 +603,43 @@ func kubernetesResumesBothBootsWithoutReplayingThem(secondOutage: Bool) async th
     #expect(await fixture.starts == [worker])
     let commands = await fixture.kubectlCalls
     #expect(commands.allSatisfy { $0.first == "get" })
+}
+
+/// Apple's create leaves the kubelet configuration and certificates in the guest's page cache. Losing
+/// power within about 30 seconds left them empty, and the node could never join again.
+@Test(arguments: [0, 1]) func kubernetesSyncsEveryNodeBeforeReportingSuccess(workers: Int) async throws {
+    let root = try temporaryDirectory()
+    defer { try? FileManager.default.removeItem(atPath: root) }
+    let fixture = ClusterFixture()
+    let client = fixture.client(root)
+    _ = try await client.run(.create("dev", cpus: 2, memory: "3g", workers: workers))
+    let id = await fixture.id
+    let nodes = workers == 0 ? [id] : [id, id + "-worker-1"]
+    #expect(await fixture.synced == nodes)
+    // An image import and the repairs of a restart are lost in the same way.
+    let app = KubernetesRuntime.Image(reference: "docker.io/lab/app:dev", id: "sha256:a")
+    await fixture.stock(["lab/app:dev": app])
+    _ = try await client.load("dev", images: ["lab/app:dev"])
+    #expect(await fixture.synced == nodes + nodes)
+    await fixture.reportWorkerBoot(freshProxy: true)
+    await fixture.setRoutes(
+        worker: [["dst": "10.244.0.0/24", "gateway": "127.0.0.1"]],
+        control: [["dst": "10.244.1.0/24", "gateway": "192.0.2.2"]])
+    _ = try await client.run(.start("dev"))
+    #expect(await fixture.synced == nodes + nodes + nodes)
+    await fixture.fail(.sync)
+    await #expect(throws: APIError.self) { try await client.load("dev", images: ["lab/app:dev"]) }
+    await #expect(throws: APIError.self) { try await client.run(.start("dev")) }
+    await fixture.fail(.none)
+    _ = try await client.run(.delete("dev"))
+
+    await fixture.fail(.sync)
+    let error = await #expect(throws: APIError.self) {
+        try await client.run(.create("dev", cpus: 2, memory: "3g", workers: workers))
+    }
+    #expect(error?.message.contains("dockair k8s delete dev") == true)
+    // The cluster is confirmed as ours, so the advice in the error works.
+    _ = try await client.run(.delete("dev"))
 }
 
 @Test func kubernetesWorkerReceiptCoversBothVMsAndTheEntireDeletePrefix() async throws {

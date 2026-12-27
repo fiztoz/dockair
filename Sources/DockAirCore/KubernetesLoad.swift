@@ -77,6 +77,9 @@ extension Kubernetes {
             try input.seek(toOffset: 0)
             try await runtime.importImages(input, nodeID, record.root)
             try await verifyImages(images, nodeID: nodeID, root: record.root)
+            // containerd does not flush unpacked layers. After a power loss it would still list the image,
+            // but run its empty files.
+            try await runtime.sync(nodeID, record.root)
         }
         var lines = images.map { "Loaded \($0.reference) into \(name)" }
         if images.contains(where: { $0.reference.hasSuffix(":latest") }) {

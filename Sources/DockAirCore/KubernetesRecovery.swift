@@ -23,7 +23,11 @@ extension KubernetesRuntime {
             { print }
             END { if (count != 1) exit 47 }
         ' "$file" > "$tmp"
+        # The receipt forgets the old address once this script succeeds. A power loss must not bring
+        # that address back, so flush the new file before the rename and its directory after.
+        sync "$tmp" || exit 48
         mv -f "$tmp" "$file" || exit 48
+        sync /etc/kubernetes/ || exit 48
         # A previous attempt may have completed the rename but not the restart.
         # Apple allows exec before systemd's bus is available. Wait for the unit, not a fixed delay.
         attempts=0
