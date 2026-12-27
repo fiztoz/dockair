@@ -55,7 +55,13 @@ func nativeKubernetesDedicatedWorker() async throws {
     try await verifyClusterLifecycle(dedicatedWorker: true)
 }
 
-private func verifyClusterLifecycle(dedicatedWorker: Bool) async throws {
+/// Simulate a host outage using only the two VMs belonging to this test.
+@Test(.enabled(if: enabled && ProcessInfo.processInfo.environment["DOCKAIR_TEST_K8S_RECOVERY"] == "1"))
+func nativeKubernetesTwoNodeRecovery() async throws {
+    try await verifyClusterLifecycle(dedicatedWorker: true, wholeCluster: true)
+}
+
+private func verifyClusterLifecycle(dedicatedWorker: Bool, wholeCluster: Bool = false) async throws {
     let env = ProcessInfo.processInfo.environment
     let binary = dockairBinary()
     let kubectl = try executablePath(env["DOCKAIR_TEST_KUBECTL"] ?? "kubectl")
@@ -108,10 +114,11 @@ private func verifyClusterLifecycle(dedicatedWorker: Bool) async throws {
             let args = ["--silent", "--show-error", "--max-time", "10", "http://127.0.0.1:\(port)/pod"]
             return String(decoding: try await curl.checked(args), as: UTF8.self)
         }
+        var native = ""
         var worker = ""
         if dedicatedWorker {
             let line = try #require(status.split(separator: "\n").first { $0.hasPrefix("Native name: ") })
-            let native = String(line.dropFirst("Native name: ".count))
+            native = String(line.dropFirst("Native name: ".count))
             worker = native + "-worker-1"
             try #require(status.contains("Worker: " + worker))
             _ = try await kube(["wait", "--for=condition=Ready", "node", "--all", "--timeout=90s"])
@@ -139,12 +146,32 @@ private func verifyClusterLifecycle(dedicatedWorker: Bool) async throws {
             ]
             let revision = try await kube(proxy)
             let runtime = ProcessRunner(binary: try executablePath(try #require(env["DOCKAIR_TEST_RUNTIME"])))
-            // Only the verified worker in this test's private cluster. The API server stays up.
-            _ = try await run(["kubeconfig", name])
-            _ = try? await runtime.run(
-                ["exec", worker, "systemctl", "poweroff", "--force", "--force"], timeout: .seconds(10))
-            try await eventually(timeout: .seconds(20)) { try await run(["status", name]).contains("State: degraded") }
+            let controlBoot = ["get", "node", native, "-o", "jsonpath={.status.nodeInfo.bootID}"]
+            let originalBoot = try await kube(controlBoot)
+            try #require(!originalBoot.isEmpty)
+            let address = ["get", "node", native, "-o", "jsonpath={.status.addresses[0].address}"]
+            let oldAddress = try await kube(address)
+            func powerOff(_ node: String, state: String) async throws {
+                // Reconfirm ownership of both VMs immediately before each simulated power loss.
+                _ = try await run(["kubeconfig", name])
+                _ = try? await runtime.run(
+                    ["exec", node, "systemctl", "poweroff", "--force", "--force"], timeout: .seconds(10))
+                try await eventually(timeout: .seconds(20)) {
+                    try await run(["status", name]).contains("State: " + state)
+                }
+            }
+            try await powerOff(worker, state: "degraded")
             #expect(try await kube(["get", "--raw=/readyz"]) == "ok")
+            if wholeCluster {
+                try await powerOff(native, state: "stopped")
+                // Interrupt the API wait between VM boots. A new process must resume using the receipt.
+                let interrupted = try Command(binary, ["k8s", "start", name], environment)
+                try await eventually(timeout: .seconds(30)) {
+                    try await run(["status", name]).contains("State: degraded")
+                }
+                interrupted.process.interrupt()
+                #expect(try await interrupted.exit(.seconds(20)) == 130)
+            }
             // The first pod after start must reach a Service by name without a retry or a second start.
             let probe = [
                 "run", "worker-client", "--image=docker.io/library/busybox:1.37.0", "--restart=Never",
@@ -159,7 +186,11 @@ private func verifyClusterLifecycle(dedicatedWorker: Bool) async throws {
             ])
             #expect(try await kube(["logs", "worker-client"]).hasPrefix("web-"))
             #expect(try await run(["start", name]) == "\(name) is already running")
-            #expect(try await kube(proxy) == revision)
+            let currentBoot = try await kube(controlBoot)
+            #expect(!currentBoot.isEmpty && (currentBoot != originalBoot) == wholeCluster)
+            let changedAddress = try await kube(address) != oldAddress
+            #expect((try await kube(proxy) != revision) == changedAddress)
+            if wholeCluster { print("Control-plane address changed:", changedAddress) }
         }
 
         if env["DOCKAIR_TEST_INGRESS"] == "1" {

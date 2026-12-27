@@ -1,5 +1,16 @@
 # Swift verification record
 
+## Recovering both Kubernetes VMs
+
+December 27, 2026 (UTC), macOS 27.3.1, Apple Container 1.8.0, Kubernetes v1.35.5. `nativeKubernetesTwoNodeRecovery` uses a fresh control plane and one dedicated worker. It verifies ownership and powers off the worker and then the control plane from inside their VMs. The old CLI refused to start this cluster. Apple’s service and the Mac stayed up throughout, so this tests simultaneous loss of both VMs, not a real Mac reboot.
+
+The first implementation rewrote the kubelet endpoint but returned an error restarting the unit. A diagnostic run isolated the failure to systemd: immediately after VM bootstrap, `container exec` could edit the file but `systemctl` could not reach the manager. Three seconds later the unit was active. Waiting for the unit's LoadState to become `loaded` before requesting the restart fixed the race.
+
+- Full restart passed in 131.472 s. Both boot IDs changed and the control plane had a new IPv4 address.
+- Interrupting `start` when the control plane was up and the worker still stopped returned 130. A new CLI process resumed recovery; the full test passed in 132.521 s, again with a new control-plane address. The same private kubeconfig worked, the pre-outage Deployment and Service survived, and a new pod reached the Service by DNS on the first attempt. Service forwarding and local image imports also passed.
+- Worker-only recovery passed in 108.385 s and single-node power-loss recovery in 159.445 s. No native test cluster or temporary image tag remained.
+- Offline coverage exercises the guest script on a synthetic config with a stubbed systemctl. It checks repeat updates, unchanged unrelated fields, no stdout and refusal of missing, duplicate or foreign servers. Receipt tests simulate failed API readiness, an interrupted proxy rollout, a failed kubelet update, and another address change during unfinished recovery.
+
 ## Recovering a dedicated worker after power loss
 
 December 27, 2026 (UTC), macOS 27.3.1, Apple Container 1.8.0, Kubernetes v1.35.5. In a fresh two-VM cluster, `nativeKubernetesDedicatedWorker` powered off **only** its worker with `systemctl poweroff --force --force`. The cluster became `degraded`, the API server still answered `/readyz`, and the previous CLI refused to start the worker. No Mac reboot or Apple service restart was involved.

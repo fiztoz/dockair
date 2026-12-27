@@ -50,6 +50,8 @@ struct KubernetesRuntime: Sendable {
     var start: @Sendable (String) async throws -> Void
     /// The running Linux guest's kernel boot identifier, not the sticky Kubernetes Node identity.
     var bootID: @Sendable (String, String) async throws -> UUID?
+    /// Repair just the worker kubelet's API endpoint: VM, runtime root, old server, new server.
+    var updateWorker: @Sendable (String, String, [String], String) async throws -> Void
     /// IPv4 routes in the VM, never the Mac's routing table.
     var routes: @Sendable (String, String) async throws -> [JSON]
     /// Runs the node's own kubectl as cluster administrator: arguments, input, native name, runtime root.
@@ -142,6 +144,21 @@ struct KubernetesRuntime: Sendable {
                 let boot = String(decoding: result.stdout, as: UTF8.self).trimmingCharacters(in: .newlines)
                 return UUID(uuidString: boot)
             },
+            updateWorker: { id, root, allowed, server in
+                let command = [
+                    "exec", id, "sh", "-c", Self.updateWorkerServer, "dockair", allowed.joined(separator: " "), server,
+                ]
+                let result = try await runner(root).run(command, timeout: .seconds(60))
+                switch result.code {
+                case 0: return
+                case 45...47:
+                    throw conflict("unexpected worker kubelet API endpoint; refusing to overwrite it")
+                case 49, 50:
+                    throw APIError(502, "worker kubelet restart failed; retry start")
+                default:
+                    throw APIError(502, "worker kubelet update failed (exit \(result.code)); check the guest")
+                }
+            },
             routes: { id, root in
                 let command = ["exec", id, "ip", "-j", "-4", "route", "show"]
                 let result = try await runner(root).run(command, timeout: .seconds(10))
@@ -225,6 +242,11 @@ public struct Kubernetes: Sendable {
         let uuid: UUID
         let root: String
         var identity: Identity?
+        /// Last verified worker API destination. Older receipts cannot authorize rewriting it.
+        var controlAddress: String?
+        /// Set before the first boot. Every API address verified during an unfinished recovery
+        /// remains eligible if another power loss interrupts an endpoint update.
+        var recoveryAddresses: [String]?
         var id: String { "dockair-k8s-" + uuid.uuidString.lowercased() }
 
         var workerID: String { ClusterConfiguration.workerName(cluster: id, index: 1) }
@@ -294,7 +316,7 @@ public struct Kubernetes: Sendable {
         return try JSONDecoder().decode([String: Record].self, from: Data(contentsOf: database))
     }
 
-    private func save(_ records: [String: Record]) throws {
+    func save(_ records: [String: Record]) throws {
         let temporary = directory.appendingPathComponent(newID())
         let fd = open(temporary.path, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0o600)
         guard fd >= 0 else { throw POSIXError(.EIO) }
@@ -356,6 +378,7 @@ public struct Kubernetes: Sendable {
         case .start(let name):
             let (record, booted) = try await exclusive { try await start(name) }
             // Outside the lock and cancellable: an interrupted wait leaves the node starting.
+            if record.recoveryAddresses != nil { try await resumeWorker(name, record) }
             try await waitUntilReady(name, record)
             return booted ? "Started \(name)" : "\(name) is already running"
         case .delete(let name):
@@ -431,6 +454,7 @@ public struct Kubernetes: Sendable {
                     (found.worker != nil) == (workers == 1)
                 {
                     identity = found
+                    if workers == 1 { record.controlAddress = after.nodes[record.id]?.address }
                     break
                 }
                 if attempt < 2 { try await Task.sleep(for: .seconds(2)) }
@@ -461,7 +485,8 @@ public struct Kubernetes: Sendable {
     }
 
     private func start(_ name: String) async throws -> (Record, Bool) {
-        let record = try record(name)
+        var records = try load()
+        guard var record = records[name] else { throw missing("DockAir Kubernetes cluster", name) }
         let inventory = try await runtime.inventory()
         let state = record.state(inventory)
         guard record.owned(inventory) else {
@@ -469,8 +494,24 @@ public struct Kubernetes: Sendable {
         }
         try await runtime.checkCLI(record.root)
         if record.identity?.worker != nil {
+            if state == "stopped", inventory.nodes[record.id]?.status == .stopped,
+                inventory.nodes[record.workerID]?.status == .stopped
+            {
+                guard let originalIP = record.controlAddress else {
+                    throw unsupported("two-node restart without a recorded control-plane address")
+                }
+                // Persist intent before booting. A retry can finish either side of the API wait.
+                if record.recoveryAddresses == nil { record.recoveryAddresses = [originalIP] }
+                records[name] = record
+                try save(records)
+                try await runtime.start(record.id)
+                return (record, true)
+            }
             guard inventory.nodes[record.id]?.status == .running else {
-                throw unsupported("restarting the control plane of a cluster with a dedicated worker")
+                throw unsupported("restarting only a stopped control plane while its worker is running")
+            }
+            if record.recoveryAddresses != nil {
+                return (record, inventory.nodes[record.workerID]?.status == .stopped)
             }
             if state == "running", inventory.nodes[record.workerID]?.status == .running {
                 return (record, false)
@@ -537,9 +578,10 @@ public struct Kubernetes: Sendable {
 
     /// The node's address can change at each boot. Apple's entrypoint updates the node's files (upstream
     /// ClusterHelper.swift:131–163), but kube-proxy reads the API address from a ConfigMap, so Services
-    /// and DNS would stay down. This is the only node and it runs the API server: loopback always works.
-    private func repairServiceProxy(_ record: Record) async throws {
-        let server = "https://127.0.0.1:6443"
+    /// and DNS would stay down. Only single-node clusters can use loopback.
+    func repairServiceProxy(
+        _ record: Record, server: String = "https://127.0.0.1:6443", allowedServers: [String]? = nil
+    ) async throws {
         func kubectl(_ verb: String, _ kind: String, _ options: [String]) async throws -> Data {
             let object = [verb, kind, "kube-proxy", "--namespace=kube-system"]
             return try await runtime.kubectl(object + options, nil, record.id, record.root)
@@ -551,12 +593,27 @@ public struct Kubernetes: Sendable {
         let stored: Data
         do {
             stored = try await kubectl("get", "configmap", ["--output=json"])
-        } catch let error as APIError where error.status == 404 {
-            return  // The cluster uses another Service proxy.
+        } catch let error as APIError where error.status == 404 && allowedServers == nil {
+            return  // The single-node cluster uses another Service proxy.
         }
-        let config = try JSON.decode(stored)["data"]["kubeconfig.conf"].string
+        let map = try JSON.decode(stored)
+        let config = map["data"]["kubeconfig.conf"].string
+        if let allowedServers {
+            let entries = config.matches(of: /server: https:\/\/\S+/)
+            guard entries.count == 1, let value = entries.first?.output,
+                allowedServers.contains(where: { value == "server: " + $0 })
+            else { throw conflict("unexpected kube-proxy API endpoint; refusing to overwrite it") }
+        }
         let fixed = config.replacing(/server: https:\/\/\S+/, with: "server: " + server)
-        if fixed != config { try await patch("configmap", ["data": ["kubeconfig.conf": .string(fixed)]]) }
+        if fixed != config {
+            var change: JSON = ["data": ["kubeconfig.conf": .string(fixed)]]
+            if allowedServers != nil {
+                let version = map["metadata"]["resourceVersion"].string
+                guard !version.isEmpty else { throw conflict("missing kube-proxy ConfigMap version") }
+                change["metadata"]["resourceVersion"] = .string(version)
+            }
+            try await patch("configmap", change)
+        }
         // Replaces the running pod the first time and changes nothing later, as `kubectl rollout restart`
         // would with a fixed time. So this call or the next `start` can repeat a restart that failed.
         let annotations: JSON = ["dockair/api-server": .string(server)]

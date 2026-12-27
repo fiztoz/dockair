@@ -10,7 +10,7 @@ actor ClusterFixture {
     var calls: [[String]] = []
     var lastConfig = ""
     var id = ""
-    enum Fault { case none, create, noConfig, delete, orphan, offline, cli, start }
+    enum Fault { case none, create, noConfig, delete, orphan, offline, cli, start, workerUpdate }
     var fault = Fault.none
     /// When set, the first inventory after a successful create or start fails once.
     var outageAfterCreate = false
@@ -19,6 +19,15 @@ actor ClusterFixture {
     nonisolated let workerBoot = UUID()
     var reportedBoot = UUID()
     var freshProxy = false
+    var endpointChanges: [[String]] = []
+    var nextControlIP: String?
+    func changeControlIP(_ value: String) { nextControlIP = value }
+    func updateWorker(_ node: String, _ allowed: [String], _ new: String) throws {
+        #expect(node == id + "-worker-1")
+        #expect(allowed.contains(new))
+        endpointChanges.append(allowed)
+        if fault == .workerUpdate { throw APIError(502, "kubelet update failed") }
+    }
     var workerRoutes: [JSON] = []
     var controlRoutes: [JSON] = []
     func setRoutes(worker: [JSON], control: [JSON]) {
@@ -69,6 +78,7 @@ actor ClusterFixture {
             checkCLI: { root in try await self.checkCLI(root) },
             start: { id in try await self.start(id) },
             bootID: { _, _ in self.workerBoot },
+            updateWorker: { id, _, old, new in try await self.updateWorker(id, old, new) },
             routes: { id, _ in await self.routes(id) },
             kubectl: { args, input, id, root in try await self.kubectl(args, input, id, root) },
             exportImages: { names, archive in try await self.export(names, archive) },
@@ -105,7 +115,12 @@ actor ClusterFixture {
     func start(_ id: String) throws {
         starts.append(id)
         if fault == .start { throw APIError(502, "port in use") }
-        setState("running")
+        if id == self.id, live.nodes[id + "-worker-1"]?.status == .stopped {
+            setState("degraded")
+            if let nextControlIP { live.nodes[id]?.address = nextControlIP }
+        } else {
+            setState("running")
+        }
         live.nodes[id]?.status = .running
         live.nodes[id]?.started = nodeBoot
         outageAfterCreate = outageAfterStart
@@ -153,7 +168,7 @@ actor ClusterFixture {
         #expect(root == live.root)
         guard live.nodes[id] != nil else { throw APIError(502, "no node") }
         kubectlCalls.append(args)
-        if args == ["get", "--raw=/readyz"] {
+        if args.starts(with: ["get", "--raw=/readyz"]) {
             unreadyChecks -= 1
             diesAfter -= 1
             if diesAfter == 0 { setState("stopped") }
@@ -191,7 +206,9 @@ actor ClusterFixture {
                 self.proxyConfig = patch["data"]["kubeconfig.conf"].string
                 return Data()
             }
-            let config: JSON = ["data": ["kubeconfig.conf": .string(proxyConfig)]]
+            let config: JSON = [
+                "metadata": ["resourceVersion": "5"], "data": ["kubeconfig.conf": .string(proxyConfig)],
+            ]
             return try config.data()
         }
         if args[1] == "daemonset" {
@@ -373,6 +390,148 @@ private func proxyConfig(_ address: String) -> String {
     try await client.exclusive {}
 }
 
+@Test func kubernetesWorkerEndpointEditIsLocalAndRejectsUnknownServers() async throws {
+    let root = try temporaryDirectory()
+    defer { try? FileManager.default.removeItem(atPath: root) }
+    let file = root + "/kubelet.conf"
+    let url = URL(fileURLWithPath: file)
+    let script = KubernetesRuntime.updateWorkerServer.replacingOccurrences(of: "/etc/kubernetes/", with: "$root/")
+    try #require(!script.contains("/etc/"))
+    // No system services: the guest's systemctl is a shell function and the file uses synthetic data.
+    let stub = """
+        root=$1; shift
+        systemctl() {
+            case "$1" in
+                show) echo loaded ;;
+                restart) test "$2" = kubelet ;;
+                *) return 1 ;;
+            esac
+        }
+        """
+    let runner = ProcessRunner(binary: "/bin/sh")
+    let old = "https://192.0.2.1:6443"
+    let new = "https://192.0.2.2:6443"
+    func update() async throws -> Int32 {
+        let command = ["-c", stub + "\n" + script, "test", root, old + " " + new, new]
+        let result = try await runner.run(command)
+        #expect(result.stdout.isEmpty)
+        return result.code
+    }
+    let original = proxyConfig("192.0.2.1") + "other: keep-me\n"
+    try Data(original.utf8).write(to: url)
+    #expect(try await update() == 0)
+    #expect(try await update() == 0)
+    #expect(try String(contentsOf: url, encoding: .utf8) == original.replacingOccurrences(of: old, with: new))
+    for invalid in ["no server", original + original, proxyConfig("192.0.2.9")] {
+        try Data(invalid.utf8).write(to: url)
+        #expect(try await update() != 0)
+        #expect(try String(contentsOf: url, encoding: .utf8) == invalid)
+    }
+    #expect(try FileManager.default.contentsOfDirectory(atPath: root) == ["kubelet.conf"])
+}
+
+@Test func kubernetesTwoNodeRecoveryNeedsAReceiptAndSkipsUnchangedEndpoints() async throws {
+    let root = try temporaryDirectory()
+    defer { try? FileManager.default.removeItem(atPath: root) }
+    let fixture = ClusterFixture()
+    var client = fixture.client(root)
+    client.readyTimeout = .zero
+    _ = try await client.run(.create("dev", cpus: 2, memory: "3g", workers: 1))
+    let receipt = try client.load()
+    var legacy = receipt
+    legacy["dev"]?.controlAddress = nil
+    try client.save(legacy)
+    let id = await fixture.id
+    let worker = id + "-worker-1"
+    var inventory = try await fixture.inventory()
+    inventory.nodes[id]?.status = .stopped
+    inventory.nodes[worker]?.status = .stopped
+    await fixture.replace(inventory)
+    await fixture.setState("stopped")
+    let refused = await #expect(throws: APIError.self) { try await client.run(.start("dev")) }
+    #expect(refused?.status == 501)
+    #expect(await fixture.starts.isEmpty)
+
+    try client.save(receipt)
+    await fixture.reportWorkerBoot(freshProxy: true)
+    await fixture.setRoutes(
+        worker: [["dst": "10.244.0.0/24", "gateway": "127.0.0.1"]],
+        control: [["dst": "10.244.1.0/24", "gateway": "192.0.2.2"]])
+    #expect(try await client.run(.start("dev")) == "Started dev")
+    #expect(await fixture.starts == [id, worker])
+    #expect(await fixture.endpointChanges.isEmpty)
+    #expect(await fixture.kubectlCalls.allSatisfy { $0.first == "get" })
+}
+
+@Test(arguments: [false, true])
+func kubernetesResumesBothBootsWithoutReplayingThem(secondOutage: Bool) async throws {
+    let root = try temporaryDirectory()
+    defer { try? FileManager.default.removeItem(atPath: root) }
+    let fixture = ClusterFixture()
+    var client = fixture.client(root)
+    client.readyTimeout = .zero
+    _ = try await client.run(.create("dev", cpus: 2, memory: "3g", workers: 1))
+    let id = await fixture.id
+    let worker = id + "-worker-1"
+    var inventory = try await fixture.inventory()
+    inventory.nodes[id]?.status = .stopped
+    inventory.nodes[worker]?.status = .stopped
+    await fixture.replace(inventory)
+    await fixture.setState("stopped")
+    await fixture.changeControlIP("192.0.2.1")
+    await fixture.network(proxyConfig: proxyConfig("127.0.0.1"), dnsPods: [])
+    await fixture.boot(unreadyChecks: 1)
+    let waiting = await #expect(throws: APIError.self) { try await client.run(.start("dev")) }
+    #expect(waiting?.status == 504)
+    #expect(await fixture.starts == [id])
+    #expect(try client.record("dev").recoveryAddresses == ["127.0.0.1"])
+    #expect(await fixture.endpointChanges.isEmpty)
+    #expect(await fixture.proxyRestarts == 0)
+
+    // A custom endpoint must not be rewritten, even after a verified control-plane boot.
+    await fixture.network(proxyConfig: proxyConfig("192.0.2.9"), dnsPods: [])
+    let custom = await #expect(throws: APIError.self) { try await client.run(.start("dev")) }
+    #expect(custom?.status == 409)
+    #expect(await fixture.starts == [id])
+    #expect(await fixture.proxyRestarts == 0)
+    await fixture.network(proxyConfig: proxyConfig("127.0.0.1"), dnsPods: [])
+    await fixture.failRestarts(1)
+    await #expect(throws: APIError.self) { try await client.run(.start("dev")) }
+    #expect(await fixture.proxyConfig == proxyConfig("192.0.2.1"))
+    #expect(await fixture.starts == [id])
+
+    // The DaemonSet, VM and kubelet restarts are independent failure boundaries.
+    await fixture.fail(.workerUpdate)
+    await #expect(throws: APIError.self) { try await client.run(.start("dev")) }
+    #expect(await fixture.starts == [id, worker])
+    #expect(try client.record("dev").controlAddress == "127.0.0.1")
+    #expect(try client.record("dev").recoveryAddresses == ["127.0.0.1", "192.0.2.1"])
+    let finalIP = secondOutage ? "192.0.2.3" : "192.0.2.1"
+    if secondOutage {
+        // The shared ConfigMap has already moved but the worker hasn't acknowledged that change.
+        await fixture.replace(inventory)
+        await fixture.setState("stopped")
+        await fixture.changeControlIP(finalIP)
+    }
+    await fixture.fail(.none)
+    await fixture.reportWorkerBoot(freshProxy: true)
+    await fixture.setRoutes(
+        worker: [["dst": "10.244.0.0/24", "gateway": .string(finalIP)]],
+        control: [["dst": "10.244.1.0/24", "gateway": "192.0.2.2"]])
+    _ = try await client.run(.start("dev"))
+    #expect(try client.record("dev").recoveryAddresses == nil)
+    #expect(try client.record("dev").controlAddress == finalIP)
+    _ = try await client.run(.start("dev"))
+    let boots = secondOutage ? [id, worker, id, worker] : [id, worker]
+    #expect(await fixture.starts == boots)
+    #expect(await fixture.proxyRestarts == (secondOutage ? 2 : 1))
+    let change = ["https://127.0.0.1:6443", "https://192.0.2.1:6443"]
+    let retry = secondOutage ? change + ["https://192.0.2.3:6443"] : change
+    #expect(await fixture.endpointChanges == [change, retry])
+    let calls = await fixture.kubectlCalls
+    #expect(calls.contains(["get", "--raw=/readyz", "--server=https://192.0.2.1:6443"]))
+}
+
 @Test func kubernetesRestartsOnlyTheLostWorkerAndWaitsForThisBoot() async throws {
     let root = try temporaryDirectory()
     defer { try? FileManager.default.removeItem(atPath: root) }
@@ -388,10 +547,6 @@ private func proxyConfig(_ address: String) -> String {
     await fixture.setState("degraded")
     await #expect(throws: APIError.self) { try await client.run(.start("dev")) }
     inventory.nodes[worker]?.status = .stopped
-    await fixture.replace(inventory)
-    await fixture.setState("stopped")
-    let stopped = await #expect(throws: APIError.self) { try await client.run(.start("dev")) }
-    #expect(stopped?.status == 501)
     #expect(await fixture.starts.isEmpty)
 
     inventory.nodes[id]?.status = .running

@@ -1,6 +1,6 @@
 # Local Kubernetes with DockAir
 
-Apple Container can run a single-node Kubernetes cluster alongside DockAir, or one with a dedicated worker. The `dockair k8s` command creates, lists and deletes such clusters, each with a private kubeconfig (Phase 5.2), opens their Services on `127.0.0.1` (Phase 5.3), copies local images into them (Phase 5.4) and restarts single-node clusters after a reboot (Phase 5.5). A pod can run an image built through DockAir **without publishing it or sharing the host image store**. Kubernetes is not part of the Docker API gateway.
+Apple Container can run a single-node Kubernetes cluster alongside DockAir, or one with a dedicated worker. The `dockair k8s` command creates, lists and deletes such clusters, each with a private kubeconfig (Phase 5.2), opens their Services on `127.0.0.1` (Phase 5.3), copies local images into them (Phase 5.4) and restarts stopped clusters (Phase 5.5). A pod can run an image built through DockAir **without publishing it or sharing the host image store**. Kubernetes is not part of the Docker API gateway.
 
 ## Manage clusters
 
@@ -25,22 +25,22 @@ dockair k8s delete dev
 
 **Proxies.** `HTTP_PROXY`, `HTTPS_PROXY` and `NO_PROXY` (either case) in your environment reach the node, which pulls its own images. A proxy at `127.0.0.1` on the Mac does not work from inside the node. No other variables are passed on.
 
-**Limits.** One node, or one node with a single dedicated worker (`--workers 1`); host image sharing stays off. [Worker-only recovery](#add-a-dedicated-worker) requires the control plane to stay up. Deleting a cluster deletes its workloads. [Local HTTP Ingress](#route-local-http-with-ingress) is opt-in. External load balancer addresses and clusters with several workers are not covered.
+**Limits.** One node, or one node with a single dedicated worker (`--workers 1`); host image sharing stays off. [Two-node recovery](#add-a-dedicated-worker) supports a stopped worker or both nodes stopped. Deleting a cluster deletes its workloads. [Local HTTP Ingress](#route-local-http-with-ingress) is opt-in. External load balancer addresses and clusters with several workers are not covered.
 
 ## Start a cluster after a reboot
 
-A cluster runs until it is deleted or Apple's service stops, for example when the Mac restarts. `dockair stop` does not affect it. `container start` cannot start it again, because Apple Container 1.8.0 hides cluster nodes from that command. This reboot procedure only works for a single-node cluster. See [Add a dedicated worker](#add-a-dedicated-worker) for worker-only recovery.
+A cluster runs until it is deleted or Apple's service stops, for example when the Mac restarts. `dockair stop` does not affect it. `container start` cannot start it again, because Apple Container 1.8.0 hides cluster nodes from that command. For a two-node cluster, see [dedicated worker recovery](#add-a-dedicated-worker) below.
 
 ```sh
 container system start --disable-kernel-install --timeout 30
 dockair k8s start dev
 ```
 
-Once Apple's service runs, `dockair k8s list` shows the cluster as `stopped`. `start` keeps the node's disk, so Kubernetes objects and images in the node are still there, and the same kubeconfig works. It returns when the API server and cluster DNS answer, about 40 seconds after the boot. On a running cluster it only makes the same checks and repair. Clusters do not start on their own, and open forwards must be started again. This is tested by cutting the node's power while Apple's service keeps running, not yet with a real restart of the Mac.
+Once Apple's service runs, `dockair k8s list` shows the cluster as `stopped`. `start` keeps the node's disk, so Kubernetes objects and images in the node are still there, and the same kubeconfig works. It returns when the API server and cluster DNS answer, about 40 seconds after the boot. On a running cluster it only makes the same checks and repair. Clusters do not start on their own, and open forwards must be started again. Power loss was simulated inside the test VMs with Apple's service running. A real Mac reboot has not been tested.
 
-**What it changes in the cluster.** The node can get a new address when it starts. Apple updates the node's files, but not the API server address that kube-proxy keeps in the `kube-proxy` ConfigMap, and without it Services and cluster DNS stay down. `start` sets that address to `127.0.0.1` and restarts kube-proxy once, through the annotation `dockair/api-server` on its DaemonSet's pod template. Later starts need no change. A cluster without that ConfigMap is left alone.
+**Single-node repair.** The node can get a new address when it starts. Apple updates the node's files, but not the API server address that kube-proxy keeps in the `kube-proxy` ConfigMap, and without it Services and cluster DNS stay down. `start` sets that address to `127.0.0.1` and restarts kube-proxy once, through the annotation `dockair/api-server` on its DaemonSet's pod template. Later starts need no change. A cluster without that ConfigMap is left alone.
 
-Like `delete`, `start` runs only while the recorded cluster and node still match. Ctrl-C stops the waiting, not the node; run `start` again to finish the repair and the checks. If another program listens on the cluster's API port on all interfaces, `start` fails and leaves the cluster stopped. A program that listens there on `127.0.0.1` only is not detected, and `kubectl` on the Mac then reaches that program instead of the cluster.
+Like `delete`, `start` runs only while the recorded cluster and its nodes still match. Ctrl-C stops the waiting, not the node; run `start` again to finish the repair and the checks. If another program listens on the cluster's API port on all interfaces, `start` fails and leaves the cluster stopped. A program that listens there on `127.0.0.1` only is not detected, and `kubectl` on the Mac then reaches that program instead of the cluster.
 
 ## Add a dedicated worker
 
@@ -56,7 +56,9 @@ dockair k8s load dev myapp:dev              # copies the image into both VMs
 
 **Recover a stopped worker.** If `dockair k8s status dev` says `degraded` and only the worker has stopped, run `dockair k8s start dev`. The control plane and API server must still be running. DockAir boots the existing worker disk and checks that Kubernetes reports the current boot and address. It waits for pod routes in both directions, kube-proxy on the worker and cluster DNS. These checks assume the default kindnet, kube-proxy and CoreDNS supplied by Apple Container. You can repeat `start` after an interrupted wait. It does not restart a running VM or change the proxy configuration.
 
-If the **control plane** has stopped (including after a Mac reboot), `start` refuses the two-node cluster. Recreating the cluster destroys node-local data; use this mode for disposable workloads.
+**Recover both nodes.** When both VMs are stopped, use the same `dockair k8s start dev` command. DockAir starts the control plane first and verifies its API at the current address. If that address changed, it updates the shared kube-proxy endpoint and rolls its DaemonSet. It boots the worker, updates only the server address in the worker's `/etc/kubernetes/kubelet.conf` and restarts kubelet when needed. The Mac's private kubeconfig stays the same. Repeat `start` to finish an interrupted recovery.
+
+This requires a cluster created with a DockAir build that records the control-plane address. DockAir refuses to guess that address for older clusters, overwrite an unexpected endpoint, or boot only the control plane while its worker is still running. Both-node recovery was tested by cutting power to both VMs, not by rebooting the Mac or stopping Apple's service.
 
 ## Keep data across pod replacement and node restarts
 
