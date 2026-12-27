@@ -1,5 +1,13 @@
 # Swift verification record
 
+## Oversized chunked uploads and the final 413
+
+December 27, 2026, macOS 27.3.1, system curl 8.14.1. A 2 MiB chunked POST to `/v1.45/images/create?fromImage=alpine` exceeds the ordinary 1 MiB cap. The earlier declared-length fix did not cover this race. Twenty isolated runs of `imageCreateStillPullsAndImportNeedsFromSrcAndNoFromImage` passed, but against a private fixture gateway curl reported HTTP 100 and exit 55 (broken pipe) on 2 of 90 uploads at concurrency six and 5 of 128 at concurrency twelve. All 36 serial uploads passed.
+
+LLDB stopped in `HTTPHandler.fail` with status 413 during body decoding. In eight raw-socket runs the next write failed but the complete JSON 413 was still readable. Skipping `Expect` did not prevent the broken pipe. The gateway had closed both directions before the uploader checked for a final response.
+
+After half-closing the response side first, the same 254 curl uploads plus another 540 concurrent uploads all returned 413 with exit 0. All eight eager socket writers completed and read the rejection. `oversizedChunkedUploadCanReadTheFinalResponseWhileStillWriting` failed with EPIPE before the fix and now passes: the response ends without waiting for the upload, a trailing write succeeds and a client that keeps writing is cut off. The image-create test also checks zero bytes uploaded for a rejected declared length with `Expect: 100-continue` and a successful 2 MiB `fromSrc=-` import.
+
 ## Local HTTP Ingress through a LoadBalancer Service
 
 December 27, 2026 (UTC), Apple Container 1.8.0, kubectl 1.38.0. `nativeKubernetesLifecycle` with `DOCKAIR_TEST_INGRESS=1` passed in 103.077 s. The [example](KUBERNETES.md#route-local-http-with-ingress) ran Traefik v3.8.3 on a disposable node. The Service had no external IP. Through a loopback forward, `demo.test/` returned `site`, `demo.test/api/version` returned `v1` and an unrelated hostname returned HTTP 404.

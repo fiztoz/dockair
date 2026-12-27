@@ -328,7 +328,21 @@ private final class HTTPHandler: ChannelInboundHandler, RemovableChannelHandler,
         context.write(wrapOutboundOut(.head(head)), promise: nil)
         context.write(wrapOutboundOut(.body(.byteBuffer(buffer))), promise: nil)
         let channel = context.channel
-        context.writeAndFlush(wrapOutboundOut(.end(nil))).whenComplete { _ in channel.close(promise: nil) }
+        let status = error.status
+        context.writeAndFlush(wrapOutboundOut(.end(nil))).whenComplete { result in
+            guard status == 413, case .success = result else {
+                channel.close(promise: nil)
+                return
+            }
+            // Like Go's net/http closeWriteAndWait (go1.27.5 server.go:1819–1870, 2171–2173),
+            // signal EOF without breaking the client's in-flight write before it reads the 413.
+            // "handling" discards further body parts; peer EOF or shutdown can close us sooner.
+            channel.close(mode: .output, promise: nil)
+            let deadline = channel.eventLoop.scheduleTask(in: .milliseconds(500)) {
+                channel.close(promise: nil)
+            }
+            channel.closeFuture.whenComplete { _ in deadline.cancel() }
+        }
     }
     func channelInactive(context: ChannelHandlerContext) {
         task?.cancel()

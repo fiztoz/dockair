@@ -3,6 +3,50 @@ import Testing
 
 @testable import DockAirCore
 
+/// A chunked sender may already be committing another write when the server sends 413.
+/// Make that race deterministic by delaying the write until the response side reaches EOF.
+@Test func oversizedChunkedUploadCanReadTheFinalResponseWhileStillWriting() async throws {
+    let directory = try temporaryDirectory()
+    defer { try? FileManager.default.removeItem(atPath: directory) }
+    let gateway = Gateway(store: try Store(directory: directory + "/state"), runtime: FixtureRuntime())
+    let server = try await GatewayServer.start(gateway: gateway, socket: directory + "/docker.sock")
+    let script = #"""
+        import json, socket, sys, time
+        with socket.socket(socket.AF_UNIX) as s:
+            s.settimeout(3)
+            s.connect(sys.argv[1])
+            s.sendall(b'POST /v1.45/images/create?fromImage=alpine HTTP/1.1\r\n'
+                      b'Host: localhost\r\nExpect: 100-continue\r\nTransfer-Encoding: chunked\r\n\r\n')
+            wire = s.makefile('rb')
+            assert wire.readline().startswith(b'HTTP/1.1 100 ')
+            assert wire.readline() == b'\r\n'
+            # One unfinished 2 MiB chunk. Do not finish the body or close the sending side.
+            s.sendall(b'200000\r\n' + b'x' * ((1 << 20) + 1))
+            head, body = wire.read().split(b'\r\n\r\n', 1)
+            assert head.startswith(b'HTTP/1.1 413 '), head
+            assert json.loads(body)['message'] == 'request body exceeds 1048576 bytes'
+            s.sendall(b'x' * 1024)  # A full close here gives curl EPIPE instead of the 413.
+            # A sender that ignores the response must not keep the connection indefinitely.
+            deadline = time.monotonic() + 3
+            while time.monotonic() < deadline:
+                time.sleep(0.05)
+                try:
+                    s.sendall(b'x')
+                except (BrokenPipeError, ConnectionResetError):
+                    break
+            else:
+                raise AssertionError('rejected request was never closed')
+        """#
+    do {
+        _ = try await ProcessRunner(binary: "/usr/bin/python3").checked(
+            ["-c", script, server.socket], timeout: .seconds(10))
+        await server.stop()
+    } catch {
+        await server.stop()
+        throw error
+    }
+}
+
 /// Go's server, and so Moby, chunks an HTTP/1.1 response of unknown length. docker-py reads a
 /// stream piece by piece only when it is chunked (`_stream_helper`); otherwise it waits for the
 /// end of the body and parses all of it as one JSON value, so `events(decode=True)` never
