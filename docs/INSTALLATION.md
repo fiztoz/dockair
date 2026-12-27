@@ -83,9 +83,13 @@ Each action needs its own **Yes**. Native dialogs default to **No**; Cancel, clo
 
 Declining runtime/Docker prerequisites still permits installing the binary for later use, with an explicit incomplete-setup message. An unusable source-build toolchain blocks compilation before the install prefix is written; a trusted prebuilt binary is the alternative. Uninstall never invokes guided setup. Keep `scripts/install-setup.sh` beside the root installer at that relative path.
 
+## Upgrading DockAir on Apple Container 1.8.x
+
+DockAir 0.23.0 keeps existing single-node Kubernetes clusters. If you create a [two-node cluster](KUBERNETES.md#add-a-dedicated-worker), do not use DockAir 0.22.2 or older to manage clusters in the same data directory. Creating or deleting a cluster with the older CLI can erase the worker's ownership record and prevent the newer CLI from starting or deleting the two-node cluster.
+
 ## Upgrading from Apple Container 1.7.x
 
-Get the new DockAir first: download the 0.22.2 installer or archive, or run `make build` in an updated checkout. Keep the old DockAir binary and signed 1.7.1 installer available for rollback. Schedule downtime: stopping Apple's service stops running workloads. After checking for active containers, clusters and builds, stop DockAir and then Apple Container. Install the signed 1.8.0 package using macOS Installer and authenticate there. Do not reset the runtime or replace the kernel. Then start the new service:
+Get the new DockAir first: download the 0.23.0 installer or archive, or run `make build` in an updated checkout. Keep the old DockAir binary and signed 1.7.1 installer available for rollback. Schedule downtime: stopping Apple's service stops running workloads. After checking for active containers, clusters and builds, stop DockAir and then Apple Container. Install the signed 1.8.0 package using macOS Installer and authenticate there. Do not reset the runtime or replace the kernel. Then start the new service:
 
 ```sh
 container system start --disable-kernel-install --timeout 30
