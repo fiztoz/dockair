@@ -1,13 +1,12 @@
 # Local Kubernetes with DockAir
 
-Apple Container can run a single-node Kubernetes cluster alongside DockAir, or one with a dedicated worker. The `dockair k8s` command creates, lists and deletes such clusters, each with a private kubeconfig (Phase 5.2), opens their Services on `127.0.0.1` (Phase 5.3), copies local images into them (Phase 5.4) and starts them again after a reboot (Phase 5.5). A pod can run an image built through DockAir **without publishing it or sharing the host image store**. Kubernetes is not part of the Docker API gateway.
+Apple Container can run a single-node Kubernetes cluster alongside DockAir, or one with a dedicated worker. The `dockair k8s` command creates, lists and deletes such clusters, each with a private kubeconfig (Phase 5.2), opens their Services on `127.0.0.1` (Phase 5.3), copies local images into them (Phase 5.4) and restarts single-node clusters after a reboot (Phase 5.5). A pod can run an image built through DockAir **without publishing it or sharing the host image store**. Kubernetes is not part of the Docker API gateway.
 
 ## Manage clusters
 
 ```sh
 dockair k8s create --name dev              # one node, 2 CPUs and 3 GiB
 dockair k8s create --name big --cpus 4 --memory 8g
-dockair k8s create --name dev --workers 1    # plus one worker VM with 2 CPUs and 2 GiB
 dockair k8s list
 dockair k8s status dev
 export KUBECONFIG="$(dockair k8s kubeconfig dev)"
@@ -26,11 +25,11 @@ dockair k8s delete dev
 
 **Proxies.** `HTTP_PROXY`, `HTTPS_PROXY` and `NO_PROXY` (either case) in your environment reach the node, which pulls its own images. A proxy at `127.0.0.1` on the Mac does not work from inside the node. No other variables are passed on.
 
-**Limits.** One node, or one node with a single dedicated worker (`--workers 1`); host image sharing stays off. A cluster with a dedicated worker cannot be started again after a reboot, so delete and recreate it. Deleting a cluster deletes its workloads. [Local HTTP Ingress](#route-local-http-with-ingress) is opt-in. External load balancer addresses and clusters with several workers are not covered.
+**Limits.** One node, or one node with a single dedicated worker (`--workers 1`); host image sharing stays off. [Worker-only recovery](#add-a-dedicated-worker) requires the control plane to stay up. Deleting a cluster deletes its workloads. [Local HTTP Ingress](#route-local-http-with-ingress) is opt-in. External load balancer addresses and clusters with several workers are not covered.
 
 ## Start a cluster after a reboot
 
-A cluster runs until it is deleted or Apple's service stops, for example when the Mac restarts. `dockair stop` does not affect it. `container start` cannot start it again, because Apple Container 1.8.0 hides cluster nodes from that command. A cluster created with `--workers 1` cannot be started at all: `start` refuses it. See [Add a dedicated worker](#add-a-dedicated-worker).
+A cluster runs until it is deleted or Apple's service stops, for example when the Mac restarts. `dockair stop` does not affect it. `container start` cannot start it again, because Apple Container 1.8.0 hides cluster nodes from that command. This reboot procedure only works for a single-node cluster. See [Add a dedicated worker](#add-a-dedicated-worker) for worker-only recovery.
 
 ```sh
 container system start --disable-kernel-install --timeout 30
@@ -53,7 +52,11 @@ dockair k8s status dev                      # names the worker too: "Worker: <na
 dockair k8s load dev myapp:dev              # copies the image into both VMs
 ```
 
-`load` and `forward` work as on a single node. `dockair k8s start` refuses a cluster with a dedicated worker, so after a reboot or whenever Apple's service has stopped, delete the cluster and create it again. Other worker counts are refused. [Node-local volumes](#keep-data-across-pod-replacement-and-node-restarts) and the [provisioner](#provision-a-volume-on-demand) assume a single node; with a dedicated worker they stay on the node that runs the pod.
+`load` and `forward` work as on a single node. Other worker counts are refused. [Node-local volumes](#keep-data-across-pod-replacement-and-node-restarts) and the [provisioner](#provision-a-volume-on-demand) assume a single node; with a dedicated worker they stay on the node that runs the pod.
+
+**Recover a stopped worker.** If `dockair k8s status dev` says `degraded` and only the worker has stopped, run `dockair k8s start dev`. The control plane and API server must still be running. DockAir boots the existing worker disk and checks that Kubernetes reports the current boot and address. It waits for pod routes in both directions, kube-proxy on the worker and cluster DNS. These checks assume the default kindnet, kube-proxy and CoreDNS supplied by Apple Container. You can repeat `start` after an interrupted wait. It does not restart a running VM or change the proxy configuration.
+
+If the **control plane** has stopped (including after a Mac reboot), `start` refuses the two-node cluster. Recreating the cluster destroys node-local data; use this mode for disposable workloads.
 
 ## Keep data across pod replacement and node restarts
 

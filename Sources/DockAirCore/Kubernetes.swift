@@ -23,6 +23,7 @@ struct KubernetesRuntime: Sendable {
         /// When the current or last boot began.
         var started: Date?
         var role: String?
+        var status: RuntimeStatus = .running
     }
 
     struct Inventory: Sendable {
@@ -47,6 +48,10 @@ struct KubernetesRuntime: Sendable {
     var checkCLI: @Sendable (String) async throws -> Void
     /// Boots a stopped node with its existing disk: native name.
     var start: @Sendable (String) async throws -> Void
+    /// The running Linux guest's kernel boot identifier, not the sticky Kubernetes Node identity.
+    var bootID: @Sendable (String, String) async throws -> UUID?
+    /// IPv4 routes in the VM, never the Mac's routing table.
+    var routes: @Sendable (String, String) async throws -> [JSON]
     /// Runs the node's own kubectl as cluster administrator: arguments, input, native name, runtime root.
     var kubectl: @Sendable ([String], Data?, String, String) async throws -> Data
     /// Writes local images to an archive: names, archive path.
@@ -104,7 +109,7 @@ struct KubernetesRuntime: Sendable {
                         created: config.creationDate,
                         isCluster: config.labels[ResourceLabelKeys.plugin] == ResourcePluginValues.cluster,
                         address: item.networks.first?.ipv4Address.address.description, started: item.startedDate,
-                        role: config.labels[ResourceLabelKeys.role])
+                        role: config.labels[ResourceLabelKeys.role], status: item.status)
                 }
                 return result
             },
@@ -129,6 +134,19 @@ struct KubernetesRuntime: Sendable {
                     try? await client.stop(id: id)
                     throw APIError(502, "could not start the cluster node: \(error)")
                 }
+            },
+            bootID: { id, root in
+                let command = ["exec", id, "head", "-n", "1", "/proc/sys/kernel/random/boot_id"]
+                let result = try await runner(root).run(command, timeout: .seconds(10))
+                guard result.code == 0 else { return nil }
+                let boot = String(decoding: result.stdout, as: UTF8.self).trimmingCharacters(in: .newlines)
+                return UUID(uuidString: boot)
+            },
+            routes: { id, root in
+                let command = ["exec", id, "ip", "-j", "-4", "route", "show"]
+                let result = try await runner(root).run(command, timeout: .seconds(10))
+                guard result.code == 0 else { throw APIError(502, "could not read Kubernetes node routes") }
+                return try JSON.decode(result.stdout).array
             },
             kubectl: { args, input, id, root in
                 let runner = try await runner(root)
@@ -449,11 +467,28 @@ public struct Kubernetes: Sendable {
         guard record.owned(inventory) else {
             throw conflict("refusing to start \(name): \(state); inspect \(record.id) manually")
         }
-        guard record.identity?.worker == nil else {
-            throw unsupported("starting a Kubernetes cluster with a dedicated worker")
-        }
-        // Booting needs no CLI, but everything after it does.
         try await runtime.checkCLI(record.root)
+        if record.identity?.worker != nil {
+            guard inventory.nodes[record.id]?.status == .running else {
+                throw unsupported("restarting the control plane of a cluster with a dedicated worker")
+            }
+            if state == "running", inventory.nodes[record.workerID]?.status == .running {
+                return (record, false)
+            }
+            guard state == "degraded", inventory.nodes[record.workerID]?.status == .stopped else {
+                throw conflict("the worker is not safely stopped; check dockair k8s status \(name)")
+            }
+            // Only recover a lost worker, never bootstrap it against an unavailable API server.
+            let ready = try await runtime.kubectl(["get", "--raw=/readyz"], nil, record.id, record.root)
+            let live = try await runtime.inventory()
+            guard ready == Data("ok".utf8), record.owned(live), live.nodes[record.id]?.status == .running,
+                live.nodes[record.workerID]?.status == .stopped
+            else {
+                throw conflict("control plane unavailable or cluster changed before worker startup")
+            }
+            try await runtime.start(record.workerID)
+            return (record, true)
+        }
         guard state != "running" else { return (record, false) }
         try await runtime.start(record.id)
         return (record, true)
@@ -474,11 +509,18 @@ public struct Kubernetes: Sendable {
                 if state == "running", let boot = inventory.nodes[record.id]?.started,
                     try await runtime.kubectl(ready, nil, record.id, record.root) == Data("ok".utf8)
                 {
-                    pending = "cluster DNS"
-                    if !repaired { try await repairServiceProxy(record) }
-                    repaired = true
-                    // The node's clock has a precision of one second. The other one is margin.
-                    if try await answersDNS(record, since: boot - 2) { return }
+                    if record.identity?.worker != nil {
+                        // The single-node fix below would send each worker to its own loopback.
+                        pending = "worker"
+                        guard let reason = try await workerPending(record, inventory) else { return }
+                        pending = reason
+                    } else {
+                        pending = "cluster DNS"
+                        if !repaired { try await repairServiceProxy(record) }
+                        repaired = true
+                        // The node's clock has a precision of one second. The other one is margin.
+                        if try await answersDNS(record, since: boot - 2) { return }
+                    }
                 }
             } catch {
                 // Requests fail while the node boots, and a busy service can miss one.
@@ -521,18 +563,71 @@ public struct Kubernetes: Sendable {
         try await patch("daemonset", ["spec": ["template": ["metadata": ["annotations": annotations]]]])
     }
 
+    /// A Node can stay Ready through a short outage. Require this boot, not just the old Ready bit.
+    private func workerPending(_ record: Record, _ inventory: KubernetesRuntime.Inventory) async throws -> String? {
+        let id = record.workerID
+        guard let worker = inventory.nodes[id], worker.status == .running,
+            let address = worker.address, let controlAddress = inventory.nodes[record.id]?.address
+        else { return "worker network" }
+        let query = ["get", "nodes", record.id, id, "--output=json"]
+        let nodes = try JSON.decode(try await runtime.kubectl(query, nil, record.id, record.root))["items"].array
+        guard let control = nodes.first(where: { $0["metadata"]["name"].string == record.id }),
+            let node = nodes.first(where: { $0["metadata"]["name"].string == id })
+        else { return "node registration" }
+        let status = node["status"]
+        guard status["conditions"].array.contains(where: { $0["type"] == "Ready" && $0["status"] == "True" }),
+            status["addresses"].array.contains(where: {
+                $0["type"] == "InternalIP" && $0["address"].string == address
+            }),
+            let reported = UUID(uuidString: status["nodeInfo"]["bootID"].string),
+            try await runtime.bootID(id, record.root) == reported
+        else { return "worker registration" }
+
+        // Apple's stock kindnet installs these routes asynchronously. CoreDNS on the control
+        // plane can be Ready long before a new worker pod can reach it (docs/VERIFICATION.md).
+        func routed(from source: String, to peer: JSON, via gateway: String) async throws -> Bool {
+            let subnet = peer["spec"]["podCIDR"].string
+            guard !subnet.isEmpty else { return false }
+            let routes = try await runtime.routes(source, record.root)
+            return routes.contains { $0["dst"].string == subnet && $0["gateway"].string == gateway }
+        }
+        guard try await routed(from: id, to: control, via: controlAddress),
+            try await routed(from: record.id, to: node, via: address)
+        else { return "cross-node pod routing" }
+
+        let pods = [
+            "get", "pods", "--namespace=kube-system", "--selector=k8s-app in (kube-proxy,kube-dns)", "--output=json",
+        ]
+        let items = try JSON.decode(try await runtime.kubectl(pods, nil, record.id, record.root))["items"].array
+        func ready(_ pod: JSON) -> Bool {
+            let node = pod["spec"]["nodeName"].string
+            guard record.nodeIDs.contains(node), let started = inventory.nodes[node]?.started else { return false }
+            return readyPod(pod, since: started - 2)
+        }
+        let proxy = items.contains { pod in
+            pod["metadata"]["labels"]["k8s-app"] == "kube-proxy" && pod["spec"]["nodeName"].string == id
+                && ready(pod)
+        }
+        guard proxy else { return "worker Service proxy" }
+        let dns = items.contains { $0["metadata"]["labels"]["k8s-app"] == "kube-dns" && ready($0) }
+        return dns ? nil : "cluster DNS"
+    }
+
     /// Until the kubelet reports, pods keep the status they had before the node stopped.
     private func answersDNS(_ record: Record, since boot: Date) async throws -> Bool {
         let query = ["get", "pods", "--namespace=kube-system", "--selector=k8s-app=kube-dns", "--output=json"]
         let pods = try JSON.decode(try await runtime.kubectl(query, nil, record.id, record.root))["items"].array
-        return pods.isEmpty
-            || pods.contains { pod in
-                let status = pod["status"]
-                let ready = status["conditions"].array.contains { $0["type"] == "Ready" && $0["status"] == "True" }
-                let started = status["containerStatuses"].array.first?["state"]["running"]["startedAt"].string ?? ""
-                guard ready, let date = try? Date(started, strategy: .iso8601) else { return false }
-                return date >= boot
-            }
+        return pods.isEmpty || pods.contains { readyPod($0, since: boot) }
+    }
+
+    private func readyPod(_ pod: JSON, since boot: Date) -> Bool {
+        let status = pod["status"]
+        let ready = status["conditions"].array.contains { $0["type"] == "Ready" && $0["status"] == "True" }
+        let started = status["containerStatuses"].array.first?["state"]["running"]["startedAt"].string ?? ""
+        guard pod["metadata"]["deletionTimestamp"] == .null, ready,
+            let date = try? Date(started, strategy: .iso8601)
+        else { return false }
+        return date >= boot
     }
 
     private func delete(_ name: String) async throws -> String {

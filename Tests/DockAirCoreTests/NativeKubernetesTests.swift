@@ -113,13 +113,11 @@ private func verifyClusterLifecycle(dedicatedWorker: Bool) async throws {
             let line = try #require(status.split(separator: "\n").first { $0.hasPrefix("Native name: ") })
             let native = String(line.dropFirst("Native name: ".count))
             worker = native + "-worker-1"
-            #expect(status.contains("Worker: " + worker))
+            try #require(status.contains("Worker: " + worker))
             _ = try await kube(["wait", "--for=condition=Ready", "node", "--all", "--timeout=90s"])
             let nodes = try await kube(["get", "nodes", "-o", "name"])
             let expected = ["node/" + native, "node/" + worker].sorted()
             try #require(nodes.split(separator: "\n").map(String.init).sorted() == expected)
-            let start = try await cli.run(["k8s", "start", name])
-            #expect(start.code != 0 && String(decoding: start.stderr, as: UTF8.self).contains("worker"))
         }
         let twins = ["get", "services", "--selector=app.kubernetes.io/managed-by=dockair", "--output=name"]
         let serve = "hostname > /tmp/pod; exec httpd -f -p 8080 -h /tmp"
@@ -131,6 +129,38 @@ private func verifyClusterLifecycle(dedicatedWorker: Bool) async throws {
         _ = try await kube(expose)
         _ = try await kube(expose + ["--name=web-node", "--type=NodePort"])
         _ = try await kube(["rollout", "status", "deployment/web", "--timeout=90s"])
+
+        if dedicatedWorker {
+            let boot = ["get", "node", worker, "-o", "jsonpath={.status.nodeInfo.bootID}"]
+            let before = try await kube(boot)
+            try #require(!before.isEmpty)
+            let proxy = [
+                "get", "configmap/kube-proxy", "-n", "kube-system", "-o", "jsonpath={.metadata.resourceVersion}",
+            ]
+            let revision = try await kube(proxy)
+            let runtime = ProcessRunner(binary: try executablePath(try #require(env["DOCKAIR_TEST_RUNTIME"])))
+            // Only the verified worker in this test's private cluster. The API server stays up.
+            _ = try await run(["kubeconfig", name])
+            _ = try? await runtime.run(
+                ["exec", worker, "systemctl", "poweroff", "--force", "--force"], timeout: .seconds(10))
+            try await eventually(timeout: .seconds(20)) { try await run(["status", name]).contains("State: degraded") }
+            #expect(try await kube(["get", "--raw=/readyz"]) == "ok")
+            // The first pod after start must reach a Service by name without a retry or a second start.
+            let probe = [
+                "run", "worker-client", "--image=docker.io/library/busybox:1.37.0", "--restart=Never",
+                "--image-pull-policy=Never", "--command", "--", "wget", "-qO-", "-T", "10", "http://web/pod",
+            ]
+            #expect(try await run(["start", name]) == "Started \(name)")
+            _ = try await kube(probe)
+            let after = try await kube(boot)
+            try #require(!after.isEmpty && after != before)
+            _ = try await kube([
+                "wait", "--for=jsonpath={.status.phase}=Succeeded", "pod/worker-client", "--timeout=60s",
+            ])
+            #expect(try await kube(["logs", "worker-client"]).hasPrefix("web-"))
+            #expect(try await run(["start", name]) == "\(name) is already running")
+            #expect(try await kube(proxy) == revision)
+        }
 
         if env["DOCKAIR_TEST_INGRESS"] == "1" {
             try await verifyIngress(binary: binary, name: name, environment: environment, kube: kube)

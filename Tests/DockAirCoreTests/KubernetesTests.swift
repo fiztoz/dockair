@@ -16,6 +16,20 @@ actor ClusterFixture {
     var outageAfterCreate = false
     var outageAfterStart = false
     var starts: [String] = []
+    nonisolated let workerBoot = UUID()
+    var reportedBoot = UUID()
+    var freshProxy = false
+    var workerRoutes: [JSON] = []
+    var controlRoutes: [JSON] = []
+    func setRoutes(worker: [JSON], control: [JSON]) {
+        workerRoutes = worker
+        controlRoutes = control
+    }
+    func routes(_ node: String) -> [JSON] { node == id ? controlRoutes : workerRoutes }
+    func reportWorkerBoot(freshProxy: Bool = false) {
+        reportedBoot = workerBoot
+        self.freshProxy = freshProxy
+    }
     /// Readiness checks that fail after a start. The node stops at `diesAfter` of them.
     var unreadyChecks = 0
     var diesAfter = Int.max
@@ -54,6 +68,8 @@ actor ClusterFixture {
             invoke: { args, config, root in try await self.invoke(args, config, root) },
             checkCLI: { root in try await self.checkCLI(root) },
             start: { id in try await self.start(id) },
+            bootID: { _, _ in self.workerBoot },
+            routes: { id, _ in await self.routes(id) },
             kubectl: { args, input, id, root in try await self.kubectl(args, input, id, root) },
             exportImages: { names, archive in try await self.export(names, archive) },
             importImages: { archive, id, root in try await self.load(archive, id, root) },
@@ -90,6 +106,7 @@ actor ClusterFixture {
         starts.append(id)
         if fault == .start { throw APIError(502, "port in use") }
         setState("running")
+        live.nodes[id]?.status = .running
         live.nodes[id]?.started = nodeBoot
         outageAfterCreate = outageAfterStart
         outageAfterStart = false
@@ -142,6 +159,30 @@ actor ClusterFixture {
             if diesAfter == 0 { setState("stopped") }
             guard unreadyChecks < 0 else { throw APIError(502, "not ready") }
             return Data("ok".utf8)
+        }
+        if args[1] == "nodes" {
+            #expect(args[2] == id && args[3] == id + "-worker-1")
+            let status: JSON = [
+                "addresses": [["type": "InternalIP", "address": "192.0.2.2"]],
+                "conditions": [["type": "Ready", "status": "True"]],
+                "nodeInfo": ["bootID": .string(reportedBoot.uuidString)],
+            ]
+            let control: JSON = ["metadata": ["name": .string(id)], "spec": ["podCIDR": "10.244.0.0/24"]]
+            let worker: JSON = [
+                "metadata": ["name": .string(id + "-worker-1")], "spec": ["podCIDR": "10.244.1.0/24"], "status": status,
+            ]
+            let list: JSON = ["items": [worker, control]]
+            return try list.data()
+        }
+        if args.contains("--selector=k8s-app in (kube-proxy,kube-dns)") {
+            var proxy = dnsPod(after: freshProxy ? 2 : -60)
+            proxy["metadata"]["labels"]["k8s-app"] = "kube-proxy"
+            proxy["spec"]["nodeName"] = .string(id + "-worker-1")
+            var dns = dnsPod(after: 1)
+            dns["metadata"]["labels"]["k8s-app"] = "kube-dns"
+            dns["spec"]["nodeName"] = .string(id)
+            let list: JSON = ["items": [proxy, dns]]
+            return try list.data()
         }
         if args[1] == "configmap" {
             guard let proxyConfig else { throw APIError(404, "not found") }
@@ -219,7 +260,9 @@ actor ClusterFixture {
             if args.contains("--workers") {
                 let worker = name + "-worker-1"
                 nodes.append(worker)
-                live.nodes[worker] = .init(created: created.addingTimeInterval(2), isCluster: true, role: "worker")
+                live.nodes[worker] = .init(
+                    created: created.addingTimeInterval(2), isCluster: true, address: "192.0.2.2",
+                    started: nodeBoot, role: "worker")
             }
             live.clusters[name] = .init(
                 created: created, version: "v1.35.5", state: "running", nodes: nodes, shared: false)
@@ -330,6 +373,63 @@ private func proxyConfig(_ address: String) -> String {
     try await client.exclusive {}
 }
 
+@Test func kubernetesRestartsOnlyTheLostWorkerAndWaitsForThisBoot() async throws {
+    let root = try temporaryDirectory()
+    defer { try? FileManager.default.removeItem(atPath: root) }
+    let fixture = ClusterFixture()
+    var client = fixture.client(root)
+    client.readyTimeout = .zero
+    _ = try await client.run(.create("dev", cpus: 2, memory: "3g", workers: 1))
+    let id = await fixture.id
+    let worker = id + "-worker-1"
+    var inventory = try await fixture.inventory()
+    inventory.nodes[id]?.status = .stopped
+    await fixture.replace(inventory)
+    await fixture.setState("degraded")
+    await #expect(throws: APIError.self) { try await client.run(.start("dev")) }
+    inventory.nodes[worker]?.status = .stopped
+    await fixture.replace(inventory)
+    await fixture.setState("stopped")
+    let stopped = await #expect(throws: APIError.self) { try await client.run(.start("dev")) }
+    #expect(stopped?.status == 501)
+    #expect(await fixture.starts.isEmpty)
+
+    inventory.nodes[id]?.status = .running
+    await fixture.replace(inventory)
+    await fixture.setState("degraded")
+    await fixture.boot(unreadyChecks: 1)
+    await #expect(throws: APIError.self) { try await client.run(.start("dev")) }
+    #expect(await fixture.starts.isEmpty)
+    // Even a Ready Node can describe the previous boot. A retry waits without booting twice.
+    let stale = await #expect(throws: APIError.self) { try await client.run(.start("dev")) }
+    #expect(stale?.status == 504)
+    #expect(await fixture.starts == [worker])
+    await fixture.reportWorkerBoot()
+    let toControl: JSON = ["dst": "10.244.0.0/24", "gateway": "127.0.0.1"]
+    let toWorker: JSON = ["dst": "10.244.1.0/24", "gateway": "192.0.2.2"]
+    let staleRoute: JSON = ["dst": "10.244.1.0/24", "gateway": "192.0.2.1"]
+    for (workerRoutes, controlRoutes) in [([], [toWorker]), ([toControl], [staleRoute])] {
+        await fixture.setRoutes(worker: workerRoutes, control: controlRoutes)
+        let error = await #expect(throws: APIError.self) { try await client.run(.start("dev")) }
+        #expect(error?.message.contains("cross-node pod routing") == true)
+    }
+    await fixture.setRoutes(worker: [toControl], control: [toWorker])
+    let oldProxy = await #expect(throws: APIError.self) { try await client.run(.start("dev")) }
+    #expect(oldProxy?.message.contains("worker Service proxy") == true)
+    await fixture.reportWorkerBoot(freshProxy: true)
+    let current = try await fixture.inventory()
+    var changed = current
+    changed.nodes[worker]?.address = "192.0.2.3"
+    await fixture.replace(changed)
+    let staleAddress = await #expect(throws: APIError.self) { try await client.run(.start("dev")) }
+    #expect(staleAddress?.status == 504)
+    await fixture.replace(current)
+    #expect(try await client.run(.start("dev")) == "dev is already running")
+    #expect(await fixture.starts == [worker])
+    let commands = await fixture.kubectlCalls
+    #expect(commands.allSatisfy { $0.first == "get" })
+}
+
 @Test func kubernetesWorkerReceiptCoversBothVMsAndTheEntireDeletePrefix() async throws {
     let root = try temporaryDirectory()
     defer { try? FileManager.default.removeItem(atPath: root) }
@@ -349,8 +449,6 @@ private func proxyConfig(_ address: String) -> String {
     #expect(await fixture.calls.first?.suffix(2) == ["--workers", "count=1,cpus=2,memory=2g"])
     #expect(try await client.run(.status("dev")).contains("Worker: " + worker))
     _ = try await client.run(.kubeconfig("dev"))
-    await #expect(throws: APIError.self) { try await client.run(.start("dev")) }
-    #expect(await fixture.starts.isEmpty)
 
     var gone = original
     gone.nodes[worker] = nil
@@ -371,6 +469,7 @@ private func proxyConfig(_ address: String) -> String {
     detached.nodes[worker] = nil
     for changed in [gone, replaced, extra, nested, role, foreign, detached] {
         await fixture.replace(changed)
+        await #expect(throws: APIError.self) { try await client.run(.start("dev")) }
         #expect(try await client.run(.status("dev")).contains("State: changed"))
         await #expect(throws: APIError.self) { try await client.run(.delete("dev")) }
         await #expect(throws: APIError.self) { try await client.run(.kubeconfig("dev")) }

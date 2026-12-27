@@ -1,5 +1,17 @@
 # Swift verification record
 
+## Recovering a dedicated worker after power loss
+
+December 27, 2026 (UTC), macOS 27.3.1, Apple Container 1.8.0, Kubernetes v1.35.5. In a fresh two-VM cluster, `nativeKubernetesDedicatedWorker` powered off **only** its worker with `systemctl poweroff --force --force`. The cluster became `degraded`, the API server still answered `/readyz`, and the previous CLI refused to start the worker. No Mac reboot or Apple service restart was involved.
+
+After booting the worker, waiting for a new kubelet boot ID, the current address and Ready system pods was insufficient. A new BusyBox pod failed to resolve `web`. In two diagnostic runs, the same pod could reach the Service IP immediately but the first name lookup failed. Both CoreDNS pods were on the control plane. On the instrumented run:
+
+- The control plane already routed the worker pod subnet via the worker's **new** VM address. The worker had no route to the control-plane pod subnet (`10.244.0.0/24`) at 07:15:11 or 07:15:19 UTC.
+- The request by name failed at 07:15:12, succeeded on the next attempt at 07:15:25, and the route via the control plane was present at 07:15:27. The diagnostic loop was removed.
+- Waiting for both kindnet routes before returning from `start` let the original single-attempt `wget -T 10` succeed without any change to its timeout. The first complete run passed in 107.722 s. Moving the client launch immediately after `start`, ahead of the boot ID check and idempotent second `start`, passed in 112.029 s on a fresh cluster. The kube-proxy ConfigMap revision did not change. The separate single-node `nativeKubernetesStartAfterPowerLoss` regression passed in 183.727 s.
+
+Offline tests cover stale boot IDs, stale addresses, absent and old routes, stale proxy pods, an unready API server and refusal to boot a stopped control plane. These probes target Apple's default networking, not arbitrary CNI replacements.
+
 ## Detached exec fixture startup ordering
 
 December 27, 2026 (UTC). [CI run 52069921642](https://github.com/fiztoz/dockair/actions/runs/52069921642) observed HTTP 200 before the fixture counted startup. The gateway releases the waiting request inside the runtime's `started` callback; the fixture used to count after that suspension. The original test passed locally while `detachedExecFixtureCountsStartupBeforeNotifyingTheGateway` failed deterministically inside the callback. Counting before notification keeps the pre-start check at zero and makes the count visible when the request returns. No gateway behavior or timeout changed.

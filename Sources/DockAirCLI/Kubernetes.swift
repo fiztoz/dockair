@@ -47,7 +47,7 @@ struct KubernetesCommand: AsyncParsableCommand {
         @Option(help: "Local cluster name (lowercase letters, digits and internal hyphens).") var name: String
         @Option(help: "Virtual CPUs for the control plane (minimum 2).") var cpus: Int64 = 2
         @Option(help: "Control-plane memory, e.g. 3g or 4096m (minimum 2 GiB).") var memory: String = "3g"
-        @Option(help: "Dedicated workers: 0 or 1. The worker adds 2 CPUs and 2 GiB. No multi-node restart.")
+        @Option(help: "Dedicated workers: 0 or 1. The worker adds 2 CPUs and 2 GiB. No control-plane restart.")
         var workers: Int = 0
 
         func run() async throws {
@@ -81,7 +81,7 @@ struct KubernetesCommand: AsyncParsableCommand {
 
     struct Start: AsyncParsableCommand {
         static let configuration = CommandConfiguration(
-            abstract: "Start a stopped single-node cluster after a reboot, and wait for its API server and DNS.")
+            abstract: "Start a single-node cluster or recover a stopped worker while its control plane is running.")
         @OptionGroup var options: Options
         @Argument var name: String
         func run() async throws {
