@@ -1,4 +1,4 @@
-# Optional add-on for a dedicated single-node development cluster.
+# Optional add-on for a trusted development cluster. Volumes stay on the selected node.
 # Controller and helper protocol: rancher/local-path-provisioner v0.0.39.
 apiVersion: v1
 kind: Namespace

@@ -52,13 +52,13 @@ dockair k8s status dev                      # names the worker too: "Worker: <na
 dockair k8s load dev myapp:dev              # copies the image into both VMs
 ```
 
-`load` and `forward` work as on a single node. Other worker counts are refused. [Node-local volumes](#keep-data-across-pod-replacement-and-node-restarts) and the [provisioner](#provision-a-volume-on-demand) assume a single node; with a dedicated worker they stay on the node that runs the pod.
+`load` and `forward` work as on a single node. Other worker counts are refused. Use the [dynamic provisioner](#provision-a-volume-on-demand) for a volume pinned to the worker. The static example is for single-node clusters only.
 
 **Recover a stopped worker.** If `dockair k8s status dev` says `degraded` and only the worker has stopped, run `dockair k8s start dev`. The control plane and API server must still be running. DockAir boots the existing worker disk and checks that Kubernetes reports the current boot and address. It waits for pod routes in both directions, kube-proxy on the worker and cluster DNS. These checks assume the default kindnet, kube-proxy and CoreDNS supplied by Apple Container. You can repeat `start` after an interrupted wait. It does not restart a running VM or change the proxy configuration.
 
 **Recover both nodes.** When both VMs are stopped, use the same `dockair k8s start dev` command. DockAir starts the control plane first and verifies its API at the current address. If that address changed, it updates the shared kube-proxy endpoint and rolls its DaemonSet. It boots the worker, updates only the server address in the worker's `/etc/kubernetes/kubelet.conf` and restarts kubelet when needed. The Mac's private kubeconfig stays the same. Repeat `start` to finish an interrupted recovery.
 
-This requires a cluster created with a DockAir build that records the control-plane address. DockAir refuses to guess that address for older clusters, overwrite an unexpected endpoint, or boot only the control plane while its worker is still running. Both-node recovery was tested by cutting power to both VMs, not by rebooting the Mac or stopping Apple's service.
+This requires a cluster created with a DockAir build that records the control-plane address. Do not manage the same data directory with DockAir 0.22.2 or older while it holds a two-node cluster: when an older version creates or deletes any cluster, it drops the worker from the ownership record, and the newer one then reports `changed` and refuses to start or delete that cluster. DockAir refuses to guess that address for older clusters, overwrite an unexpected endpoint, or boot only the control plane while its worker is still running. Both-node recovery was tested by cutting power to both VMs, not by rebooting the Mac or stopping Apple's service.
 
 ## Keep data across pod replacement and node restarts
 
@@ -90,9 +90,11 @@ The opt-in `nativeKubernetesStartAfterPowerLoss` test replaces the writer with a
 
 ## Provision a volume on demand
 
-A new Apple Container 1.8.0 node has no StorageClass. To provision a directory for each claim instead of writing a PV manifest, use the optional [controller and StorageClass](../examples/kubernetes/dynamic/provisioner.yaml) on a **fresh, trusted single-node development cluster**. This is an alternative to the static example, not an upgrade to its claim. Both examples use the name `default/dockair-data`.
+A new Apple Container 1.8.0 node has no StorageClass. To provision a directory for each claim instead of writing a PV manifest, use the optional [controller and StorageClass](../examples/kubernetes/dynamic/provisioner.yaml) on a **fresh, trusted development cluster** with one node or a dedicated worker. This is an alternative to the static example, not an upgrade to its claim. Both examples use the name `default/dockair-data`.
 
 The manifest runs [Rancher Local Path Provisioner v0.0.39](https://github.com/rancher/local-path-provisioner/releases/tag/v0.0.39) and BusyBox 1.37.0, pinned by image digest. It can manage PVs cluster-wide and create helper pods in `dockair-storage`. Helpers run as root to create and remove directories under `/var/lib/dockair/dynamic` **inside the node VM**, without a service account token. Use only trusted workloads; this isn't tenant isolation, a disk quota, a backup or storage shared between nodes.
+
+For a two-node cluster, add `--workers 1` to the create command below. The first consumer runs on the worker. The provisioner creates the directory on that VM and sets node affinity on the PV, so later consumers must run there too. The same disk survives a restart of both VMs. Losing the worker disk loses the data; the control plane has no replica.
 
 From the checkout root, with a real `kubectl`:
 
@@ -157,7 +159,7 @@ helm uninstall reader -n default --wait
 
 Uninstall removes the Deployment and Service but leaves the claim and data intact. Delete the disposable cluster with `dockair k8s delete storage` (or `dockair k8s delete dynamic`) when you no longer need it. The chart does not request its own volume or test ingress or cloud load balancers.
 
-To run the power-loss and Helm checks together, supply paths to real client binaries, not shell wrappers. The test creates and deletes its own node, and uses private kubectl and Helm directories:
+To run the power-loss and Helm checks together, supply paths to real client binaries, not shell wrappers. Each test creates and deletes its own cluster and uses private kubectl and Helm directories:
 
 ```sh
 DOCKAIR_TEST_RUNTIME="$(command -v container)" DOCKAIR_TEST_K8S=1 \
@@ -168,6 +170,11 @@ DOCKAIR_TEST_RUNTIME="$(command -v container)" DOCKAIR_TEST_K8S=1 \
 DOCKAIR_TEST_RUNTIME="$(command -v container)" DOCKAIR_TEST_K8S=1 DOCKAIR_TEST_DYNAMIC_STORAGE=1 \
   DOCKAIR_TEST_KUBECTL=/opt/homebrew/bin/kubectl DOCKAIR_TEST_HELM=/opt/homebrew/bin/helm \
   make test-native FILTER=nativeKubernetesDynamicStorage
+
+# Keep the Helm reader installed while both VMs lose power. Requires Helm.
+DOCKAIR_TEST_RUNTIME="$(command -v container)" DOCKAIR_TEST_K8S=1 DOCKAIR_TEST_K8S_STORAGE=1 \
+  DOCKAIR_TEST_KUBECTL=/opt/homebrew/bin/kubectl DOCKAIR_TEST_HELM=/opt/homebrew/bin/helm \
+  make test-native FILTER=nativeKubernetesTwoNodeStorage
 ```
 
 ## Run a local image

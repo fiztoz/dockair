@@ -1,5 +1,13 @@
 # Swift verification record
 
+## Worker-local dynamic storage through a two-node restart
+
+December 27, 2026 (UTC), Apple Container 1.8.0, Kubernetes v1.35.5, kubectl 1.38.0, Helm 4.3.3. Both `helm template` renders (first and second prefixes) mounted the external `dockair-data` claim read-only. `nativeKubernetesTwoNodeStorage` passed in 248.115 s with the opt-in Rancher Local Path Provisioner v0.0.39 and the local reader chart.
+
+- A fresh two-node cluster had no PV for the claim until a consumer ran on the worker. The writer synced a unique marker, then a second pod read it back.
+- Helm installed the reader **before** both private VMs lost power. After `dockair k8s start`, both boot IDs changed, but the private kubeconfig path, PVC UID, bound PV name and UID, and reader Deployment UID stayed the same. The recovered container read the file and served it by name. After deliberate pod deletion the replacement had a different UID, was the sole ready Service endpoint on the worker, and also read and served the marker.
+- Upgrade, rollback and uninstall preserved the data. The PV selected the worker's hostname. The backing directory was present on that VM, not on the control plane. Deleting the claim removed the PV and directory; a new claim got a different volume without the marker. The volume was neither a Mac bind mount nor replicated storage.
+
 ## Recovering both Kubernetes VMs
 
 December 27, 2026 (UTC), macOS 27.3.1, Apple Container 1.8.0, Kubernetes v1.35.5. `nativeKubernetesTwoNodeRecovery` uses a fresh control plane and one dedicated worker. It verifies ownership and powers off the worker and then the control plane from inside their VMs. The old CLI refused to start this cluster. Apple’s service and the Mac stayed up throughout, so this tests simultaneous loss of both VMs, not a real Mac reboot.

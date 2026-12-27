@@ -330,11 +330,43 @@ private func verifyIngress(
     #expect(try await kube(nodePort).isEmpty)
 }
 
-/// Opt-in Helm client check against the same private node and claim. Never
+/// Pod status and EndpointSlices can both describe the previous boot briefly.
+private func readyReader(
+    _ worker: String, marker: String, previousContainer: String = "",
+    kube: ([String]) async throws -> String
+) async throws -> (name: String, uid: String, container: String) {
+    let pods = ["get", "pods", "-l", "app.kubernetes.io/instance=reader", "-o", "json"]
+    let endpoints = ["get", "endpointslices", "-l", "kubernetes.io/service-name=reader", "-o", "json"]
+    let deadline = ContinuousClock.now + .seconds(60)
+    repeat {
+        let list = try JSON.decode(Data(try await kube(pods).utf8))["items"].array
+        if list.count == 1, let pod = list.first, pod["metadata"]["deletionTimestamp"] == .null,
+            let status = pod["status"]["containerStatuses"].array.first, status["ready"].bool
+        {
+            let container = status["containerID"].string
+            let uid = pod["metadata"]["uid"].string
+            let name = pod["metadata"]["name"].string
+            try #require(pod["spec"]["nodeName"].string == worker)
+            let slices = try JSON.decode(Data(try await kube(endpoints).utf8))["items"].array
+            let ready = slices.flatMap { $0["endpoints"].array }.filter { $0["conditions"]["ready"].bool }
+            if !container.isEmpty, container != previousContainer, !uid.isEmpty,
+                ready.map({ $0["targetRef"]["uid"].string }) == [uid]
+            {
+                let contents = try await kube(["exec", name, "--", "cat", "/data/marker"])
+                try #require(contents == marker + "\n")
+                return (name, uid, container)
+            }
+        }
+        try await Task.sleep(for: .milliseconds(500))
+    } while ContinuousClock.now < deadline
+    throw APIError(504, "reader did not get a fresh, ready container and matching Service endpoint on the worker")
+}
+
+/// Opt-in Helm client check against the same private cluster and claim. Never
 /// inherit the active context, plugins, or a user's Helm release storage driver.
 private func verifyVolumeChart(
     binary: String, directory: String, config: String, chart: String, marker: String,
-    kube: ([String]) async throws -> String
+    kube: ([String]) async throws -> String, worker: String?, recover: () async throws -> Void
 ) async throws {
     let environment: [String: String] = [
         "HOME": directory, "KUBECONFIG": config, "HELM_CACHE_HOME": directory + "/cache/helm",
@@ -346,18 +378,41 @@ private func verifyVolumeChart(
         let flags = ["--kubeconfig", config, "--namespace", "default", "--wait", "--timeout", "90s"]
         _ = try await runner.checked(args + flags, timeout: .seconds(120))
     }
-    func check(_ prefix: String) async throws {
-        _ = try await kube(["rollout", "status", "deployment/reader", "--timeout=60s"])
-        let fetch = ["wget", "-qO-", "-T", "10", "http://reader/"]
-        let response = try await kube(["exec", "deployment/reader", "--"] + fetch)
-        #expect(response == "\(prefix) \(marker)\n")
+    func check(_ prefix: String, stage: String) async throws {
+        do {
+            _ = try await kube(["rollout", "status", "deployment/reader", "--timeout=60s"])
+            let fetch = ["wget", "-qO-", "-T", "10", "http://reader/"]
+            let response = try await kube(["exec", "deployment/reader", "--"] + fetch)
+            #expect(response == "\(prefix) \(marker)\n")
+        } catch {
+            Issue.record("Helm reader rollout or Service request failed after \(stage)")
+            throw error
+        }
     }
     try await helm(["install", "reader", chart])
-    try await check("first")
+    try await check("first", stage: "install")
+    if let worker {
+        let deployment = ["get", "deployment/reader", "-o", "jsonpath={.metadata.uid}"]
+        let uid = try await kube(deployment)
+        try #require(!uid.isEmpty)
+        let original = try await readyReader(worker, marker: marker, kube: kube)
+        try await recover()
+        try #require(try await kube(deployment) == uid)
+        let restored = try await readyReader(worker, marker: marker, previousContainer: original.container, kube: kube)
+        try await check("first", stage: "two-node recovery")
+
+        // The chart copies the marker into an emptyDir at startup. Require a new Pod and
+        // a new Service endpoint, so a surviving HTTP document cannot satisfy the check.
+        _ = try await kube(["delete", "pod/" + restored.name, "--grace-period=1", "--timeout=45s"])
+        let replacement = try await readyReader(
+            worker, marker: marker, previousContainer: restored.container, kube: kube)
+        try #require(replacement.uid != restored.uid)
+        try await check("first", stage: "pod replacement")
+    }
     try await helm(["upgrade", "reader", chart, "--set-string", "prefix=second"])
-    try await check("second")
+    try await check("second", stage: "upgrade")
     try await helm(["rollback", "reader", "1"])
-    try await check("first")
+    try await check("first", stage: "rollback")
     try await helm(["uninstall", "reader"])
     let objects = ["get", "deployment/reader", "service/reader", "--ignore-not-found", "-o", "name"]
     #expect(try await kube(objects).isEmpty)
@@ -375,8 +430,16 @@ func nativeKubernetesDynamicStorage() async throws {
     try await verifyNodeRecovery(dynamicStorage: true)
 }
 
-private func verifyNodeRecovery(dynamicStorage: Bool) async throws {
+/// Separate opt-in: installs the controller and a Helm workload, then powers off both private VMs.
+@Test(.enabled(if: enabled && ProcessInfo.processInfo.environment["DOCKAIR_TEST_K8S_STORAGE"] == "1"))
+func nativeKubernetesTwoNodeStorage() async throws {
+    try await verifyNodeRecovery(dynamicStorage: true, dedicatedWorker: true)
+}
+
+private func verifyNodeRecovery(dynamicStorage: Bool, dedicatedWorker: Bool = false) async throws {
     let env = ProcessInfo.processInfo.environment
+    let helm = env["DOCKAIR_TEST_HELM"]
+    if dedicatedWorker { _ = try executablePath(try #require(helm)) }
     let binary = dockairBinary()
     let kubectl = try executablePath(env["DOCKAIR_TEST_KUBECTL"] ?? "kubectl")
     let runtime = ProcessRunner(binary: try executablePath(try #require(env["DOCKAIR_TEST_RUNTIME"])))
@@ -393,8 +456,15 @@ private func verifyNodeRecovery(dynamicStorage: Bool) async throws {
         return String(decoding: output, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
     }
     do {
-        _ = try await run(["create", "--name", name])
+        var create = ["create", "--name", name]
+        if dedicatedWorker { create += ["--workers", "1"] }
+        _ = try await run(create)
         let path = try await run(["kubeconfig", name])
+        let status = try await run(["status", name]).split(separator: "\n")
+        let line = try #require(status.first { $0.hasPrefix("Native name: ") })
+        let native = String(line.dropFirst("Native name: ".count))
+        let worker = dedicatedWorker ? native + "-worker-1" : nil
+        if let worker { try #require(status.contains(Substring("Worker: " + worker))) }
         func kube(_ args: [String]) async throws -> String {
             let options = ["--kubeconfig=" + path, "--cache-dir=" + directory + "/cache", "--request-timeout=15s"]
             return String(decoding: try await client.checked(options + args, timeout: .seconds(120)), as: UTF8.self)
@@ -430,6 +500,10 @@ private func verifyNodeRecovery(dynamicStorage: Bool) async throws {
         func mountData() async throws {
             _ = try await kube(["create", "-f", clientPod])
             _ = try await kube(["wait", "--for=condition=Ready", "pod/storage-client", "--timeout=60s"])
+            if let worker {
+                let node = try await kube(["get", "pod/storage-client", "-o", "jsonpath={.spec.nodeName}"])
+                try #require(node == worker)
+            }
         }
         func unmountData() async throws {
             _ = try await kube(["delete", "pod/storage-client", "--grace-period=1", "--timeout=45s"])
@@ -437,10 +511,14 @@ private func verifyNodeRecovery(dynamicStorage: Bool) async throws {
         try await mountData()
         let pv = try await kube(boundVolume)
         try #require(!pv.isEmpty)
+        let volumeUID = ["get", "pv/" + pv, "-o", "jsonpath={.metadata.uid}"]
+        let originalPV = try await kube(volumeUID)
+        try #require(!originalPV.isEmpty)
         func readData() async throws {
             try await mountData()
-            #expect(try await kube(claim) == claimID)
-            #expect(try await kube(boundVolume) == pv)
+            try #require(try await kube(claim) == claimID)
+            try #require(try await kube(boundVolume) == pv)
+            try #require(try await kube(volumeUID) == originalPV)
             #expect(try await kube(["exec", "storage-client", "--", "cat", "/data/marker"]) == name + "\n")
             try await unmountData()
         }
@@ -452,13 +530,17 @@ private func verifyNodeRecovery(dynamicStorage: Bool) async throws {
         let before = try await kube(address)
         _ = try await kube(["create", "configmap", "last", "--from-literal=value=written-before-power-loss"])
 
-        let status = try await run(["status", name]).split(separator: "\n")
-        let native = try #require(status.first { $0.hasPrefix("Native name: ") }).dropFirst("Native name: ".count)
         func cutPower() async throws {
-            // The node ends before this command can report a result.
-            _ = try? await runtime.run(
-                ["exec", String(native), "systemctl", "poweroff", "--force", "--force"], timeout: .seconds(10))
-            try await eventually(timeout: .seconds(20)) { try await run(["status", name]).contains("State: stopped") }
+            func stop(_ node: String, state: String) async throws {
+                try #require(try await run(["kubeconfig", name]) == path)
+                _ = try? await runtime.run(
+                    ["exec", node, "systemctl", "poweroff", "--force", "--force"], timeout: .seconds(10))
+                try await eventually(timeout: .seconds(20)) {
+                    try await run(["status", name]).contains("State: " + state)
+                }
+            }
+            if let worker { try await stop(worker, state: "degraded") }
+            try await stop(native, state: "stopped")
         }
         // A new pod reaches the Service by name, which needs both cluster DNS and kube-proxy.
         func reachService(from pod: String) async throws {
@@ -469,29 +551,42 @@ private func verifyNodeRecovery(dynamicStorage: Bool) async throws {
             #expect(try await kube(["logs", pod]) == "served\n")
         }
 
-        // The second start finds the node running and must still finish the repair and the checks.
-        try await cutPower()
-        let interrupted = try Command(binary, ["k8s", "start", name], environment)
-        try await eventually(timeout: .seconds(30)) { try await run(["status", name]).contains("State: running") }
-        interrupted.process.interrupt()
-        #expect(try await interrupted.exit(.seconds(10)) == 130)
-        #expect(try await run(["start", name]) == "\(name) is already running")
-        #expect(try await run(["kubeconfig", name]) == path)
-        let after = try await kube(address)
-        #expect(after != before, "the node kept its address, so this run did not test the repair")
-        #expect(try await kube(["get", "configmap", "last", "--output=jsonpath={.data.value}"]).hasPrefix("written"))
-        try await reachService(from: "first")
-        try await readData()
-
-        // The repair lasts.
-        try await cutPower()
-        #expect(try await run(["start", name]) == "Started \(name)")
-        try await reachService(from: "second")
-        try await readData()
-        if let helm = env["DOCKAIR_TEST_HELM"] {
+        if worker == nil {
+            // The second start finds the node running and must still finish the repair and the checks.
+            try await cutPower()
+            let interrupted = try Command(binary, ["k8s", "start", name], environment)
+            try await eventually(timeout: .seconds(30)) { try await run(["status", name]).contains("State: running") }
+            interrupted.process.interrupt()
+            #expect(try await interrupted.exit(.seconds(10)) == 130)
+            #expect(try await run(["start", name]) == "\(name) is already running")
+            #expect(try await run(["kubeconfig", name]) == path)
+            let after = try await kube(address)
+            #expect(after != before, "the node kept its address, so this run did not test the repair")
+            let saved = try await kube(["get", "configmap", "last", "--output=jsonpath={.data.value}"])
+            #expect(saved == "written-before-power-loss")
+            try await reachService(from: "first")
+            try await readData()
+        }
+        func recover() async throws {
+            let boots = ["get", "nodes", "-o", "jsonpath={.items[*].status.nodeInfo.bootID}"]
+            let old = Set(try await kube(boots).split(separator: " "))
+            try #require(old.count == (dedicatedWorker ? 2 : 1))
+            try await cutPower()
+            #expect(try await run(["start", name]) == "Started \(name)")
+            try #require(try await run(["kubeconfig", name]) == path)
+            let current = Set(try await kube(boots).split(separator: " "))
+            try #require(current.count == old.count && current.isDisjoint(with: old))
+            let saved = try await kube(["get", "configmap", "last", "--output=jsonpath={.data.value}"])
+            #expect(saved == "written-before-power-loss")
+            try await reachService(from: "second")
+            try await readData()
+        }
+        if worker == nil { try await recover() }
+        if let helm {
             try await verifyVolumeChart(
                 binary: helm, directory: directory, config: path,
-                chart: examples.appendingPathComponent("volume-reader").path, marker: name, kube: kube)
+                chart: examples.appendingPathComponent("volume-reader").path, marker: name, kube: kube,
+                worker: worker, recover: recover)
             // Helm owns the reader, not the claim or its contents.
             try await readData()
         }
@@ -505,7 +600,18 @@ private func verifyNodeRecovery(dynamicStorage: Bool) async throws {
             let data = "/var/lib/dockair/dynamic/pvc-\(claimID)_default_dockair-data"
             try #require(provisioned["spec"]["hostPath"]["path"].string == data)
             // A deleted PV object alone does not prove reclamation on the node.
-            let probe = ["exec", String(native), "test"]
+            if let worker {
+                let affinity = provisioned["spec"]["nodeAffinity"]["required"]["nodeSelectorTerms"].array
+                let terms = try #require(affinity.first)["matchExpressions"].array
+                try #require(affinity.count == 1)
+                let pinned = terms.contains {
+                    $0["key"] == "kubernetes.io/hostname" && $0["operator"] == "In"
+                        && $0["values"].strings == [worker]
+                }
+                try #require(pinned)
+                _ = try await runtime.checked(["exec", native, "test", "!", "-e", data])
+            }
+            let probe = ["exec", worker ?? native, "test"]
             _ = try await runtime.checked(probe + ["-f", data + "/marker"])
             _ = try await kube(["delete", "pvc/dockair-data", "--timeout=60s"])
             _ = try await kube(["wait", "--for=delete", resource, "--timeout=60s"])
