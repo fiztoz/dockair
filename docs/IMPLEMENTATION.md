@@ -140,7 +140,9 @@ Apple's CLI runs in its own process group and keeps provisioning if DockAir exit
 - Renamed to `*.closing`: a request to close. The forwarder sees the vnode event and closes its port; `delete` waits up to 20 seconds for the lock before it touches the cluster, and unlinks the file only after confirming the deletion. If the deletion fails, the file still names the twin.
 - Unlocked: a killed process or a failed deletion. The next forward removes the recorded twin, then the file.
 
-After a refused connection the forwarder checks, at most once a second, that the cluster, node address and node port are still the ones it started with, and ends with an error if not. Before binding a chosen port it tries to connect to it, because macOS lets a loopback listener with `SO_REUSEADDR` silently shadow another process's wildcard listener, such as a cluster's published API port.
+The API can return a new node port before kube-proxy has installed it. For a temporary twin only, the relay retries `ECONNREFUSED` at 100 ms intervals during a single two-second startup window. NIO does not read the client until the upstream connection succeeds. There is no probe connection to the application and no replay of an established connection. Closing the relay cancels scheduled retries.
+
+After a final connection failure the forwarder checks, at most once a second, that the cluster, node address and node port are still the ones it started with, and ends with an error if not. Before binding a chosen port it tries to connect to it, because macOS lets a loopback listener with `SO_REUSEADDR` silently shadow another process's wildcard listener, such as a cluster's published API port.
 
 ## Ownership and concurrency
 

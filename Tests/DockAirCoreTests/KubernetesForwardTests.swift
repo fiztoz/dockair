@@ -26,14 +26,14 @@ private struct Backend {
     let listener: any Channel
     let port: Int
 
-    static func start(host: String = "127.0.0.1") async throws -> Backend {
+    static func start(host: String = "127.0.0.1", port: Int = 0) async throws -> Backend {
         let listener = try await ServerBootstrap(group: .singletonMultiThreadedEventLoopGroup)
             .childChannelOption(ChannelOptions.allowRemoteHalfClosure, value: true)
             .childChannelInitializer { channel in
                 channel.eventLoop.makeCompletedFuture {
                     try channel.pipeline.syncOperations.addHandler(ReplyAfterEOF())
                 }
-            }.bind(host: host, port: 0).get()
+            }.bind(host: host, port: port).get()
         return Backend(listener: listener, port: try #require(listener.localAddress?.port))
     }
 }
@@ -128,6 +128,27 @@ private func refuses(_ port: Int) -> Bool {
     await relay.stop()
 }
 
+@Test func loopbackRelayReportsPersistentRefusalButCanStopDuringTheGracePeriod() async throws {
+    let backend = try await Backend.start()
+    let (failures, report) = AsyncStream.makeStream(of: Void.self)
+    let short = try await LoopbackRelay.start(
+        port: 0, host: "127.0.0.1", targetPort: backend.port, retryRefusedFor: .milliseconds(350)
+    ) { report.yield() }
+    let long = try await LoopbackRelay.start(
+        port: 0, host: "127.0.0.1", targetPort: backend.port, retryRefusedFor: .seconds(10)
+    ) { report.yield() }
+    try await backend.listener.close()
+    let fd = try connected(long.port)
+    defer { close(fd) }
+    #expect(try await exchange(short.port, Data("no backend".utf8)).isEmpty)
+    await short.stop()
+    await long.stop()
+    report.finish()
+    var count = 0
+    for await _ in failures { count += 1 }
+    #expect(count == 1, "Stopping the second relay must cancel its pending retry, not report a refusal")
+}
+
 private let clusterService: JSON = [
     "metadata": ["uid": "u-web"],
     "spec": [
@@ -194,6 +215,28 @@ private struct ForwardSetup {
     #expect(try await !setup.client.run(.status("dev")).contains("Forward:"))
     #expect(await setup.fixture.kubectlCalls.allSatisfy { $0[0] == "get" })
     try await setup.finish()
+}
+
+/// The API allocates the NodePort before the node starts accepting connections.
+@Test func kubernetesForwardKeepsTheFirstClientWhileTheTemporaryNodePortComesUp() async throws {
+    let setup = try await ForwardSetup()
+    let (task, port) = try await setup.open("web", "apps")
+    try await setup.backend.listener.close()
+    let fd = try connected(port)
+    defer { close(fd) }
+    let handle = FileHandle(fileDescriptor: fd, closeOnDealloc: false)
+    let request = Data("first request".utf8)
+    try handle.write(contentsOf: request)
+    shutdown(fd, SHUT_WR)
+    try await Task.sleep(for: .milliseconds(250))
+    let backend = try await Backend.start(port: setup.backend.port)
+    // This backend replies only after EOF. The original request must arrive exactly once.
+    let reply = try? handle.readToEnd()
+    task.cancel()
+    try await task.value
+    try await backend.listener.close()
+    try await setup.finish()
+    #expect(reply == request)
 }
 
 @Test func kubernetesForwardGivesAClusterIPServiceATemporaryNodePortTwin() async throws {

@@ -20,9 +20,10 @@ final class LoopbackRelay: Sendable {
         self.connections = connections
     }
 
-    /// Port 0 picks a free port. `unreachable` runs on the event loop for each connection the target refused.
+    /// Port 0 picks a free port. The refusal grace period is shared by all clients, not renewed per connection.
     static func start(
-        port: Int, host: String, targetPort: Int, unreachable: @escaping @Sendable () -> Void = {}
+        port: Int, host: String, targetPort: Int, retryRefusedFor: TimeAmount = .seconds(0),
+        unreachable: @escaping @Sendable () -> Void = {}
     ) async throws -> LoopbackRelay {
         guard (0...65535).contains(port), (1...65535).contains(targetPort) else { throw invalid("invalid relay port") }
         let target = try SocketAddress(ipAddress: host, port: targetPort)
@@ -33,6 +34,7 @@ final class LoopbackRelay: Sendable {
             // macOS lets a loopback listener with SO_REUSEADDR shadow another process's wildcard one, such
             // as a cluster's own API port. Without the option, a recently closed forward blocks its port.
             if port != 0, await accepts(port, group: group) { throw inUse(port) }
+            let deadline = NIODeadline.now() + retryRefusedFor
             let listener = try await ServerBootstrap(group: group)
                 .serverChannelOption(ChannelOptions.socketOption(.so_reuseaddr), value: 1)
                 .serverChannelOption(ChannelOptions.backlog, value: 128)
@@ -41,12 +43,11 @@ final class LoopbackRelay: Sendable {
                     guard connections.register(client) else {
                         return client.eventLoop.makeFailedFuture(ChannelError.ioOnClosedChannel)
                     }
-                    let connected: EventLoopFuture<any Channel> = ClientBootstrap(group: client.eventLoop)
-                        .connectTimeout(.seconds(10))
-                        .channelOption(ChannelOptions.autoRead, value: false)
-                        .channelOption(ChannelOptions.allowRemoteHalfClosure, value: true)
-                        .connect(to: target)
-                    connected.whenFailure { _ in unreachable() }
+                    let connected = connect(from: client, to: target, retryUntil: deadline)
+                    connected.whenFailure { error in
+                        if case EventLoopError.cancelled = error { return }
+                        unreachable()
+                    }
                     // NIO starts reading from the client only after this future succeeds.
                     return connected.flatMapThrowing { server in
                         do {
@@ -71,6 +72,32 @@ final class LoopbackRelay: Sendable {
             }
             throw error
         }
+    }
+
+    // Retry only a refused TCP handshake, never an established connection or its payload.
+    private static func connect(
+        from client: any Channel, to target: SocketAddress, retryUntil deadline: NIODeadline,
+        timeout: TimeAmount = .seconds(10)
+    ) -> EventLoopFuture<any Channel> {
+        let loop = client.eventLoop
+        return ClientBootstrap(group: loop)
+            .connectTimeout(timeout)
+            .channelOption(ChannelOptions.autoRead, value: false)
+            .channelOption(ChannelOptions.allowRemoteHalfClosure, value: true)
+            .connect(to: target)
+            .flatMapError { error in
+                let delay = TimeAmount.milliseconds(100)
+                guard (error as? IOError)?.errnoCode == ECONNREFUSED, NIODeadline.now() + delay <= deadline else {
+                    return loop.makeFailedFuture(error)
+                }
+                let retry = loop.flatScheduleTask(in: delay) { () -> EventLoopFuture<any Channel> in
+                    let remaining = deadline - NIODeadline.now()
+                    guard remaining.nanoseconds > 0 else { return loop.makeFailedFuture(error) }
+                    return connect(from: client, to: target, retryUntil: deadline, timeout: remaining)
+                }
+                client.closeFuture.whenComplete { _ in retry.cancel() }
+                return retry.futureResult
+            }
     }
 
     private static func inUse(_ port: Int) -> APIError { conflict("127.0.0.1:\(port) is already in use") }

@@ -1,5 +1,11 @@
 # Swift verification record
 
+## First connection to a temporary Kubernetes NodePort
+
+December 27, 2026 (UTC), Apple Container 1.8.0. With a ready controller behind a Service without a node port, all three immediate first requests through fresh forwards reset. In three paired probes, the new NodePort itself refused TCP while the Mac listener reset the connection. Both began serving HTTP 200 within 0.2–0.9 s without replacing a pod. After adding a startup retry for refused handshakes, all six first requests succeeded with the expected body even though the simultaneous direct probes still saw refusal. Stopping each forward removed its temporary Service.
+
+`kubernetesForwardKeepsTheFirstClientWhileTheTemporaryNodePortComesUp` failed before the change. With a listener delayed by 250 ms it now receives the original half-closed request once. Separate relay checks cover permanent refusal and shutdown during a pending retry.
+
 ## Dynamic storage on a single Kubernetes node
 
 December 26, 2026 (UTC), Apple Container 1.8.0, Kubernetes v1.35.5 arm64, kubectl 1.38.0 and Helm 4.3.3. On a fresh test node with no StorageClasses or PVs, the [claim](../examples/kubernetes/dynamic/claim.yaml) and its consumer stayed Pending until the [provisioner](../examples/kubernetes/dynamic/provisioner.yaml) was installed. The resulting PV listed `dockair.local/node-path` as its provisioner. The class was not marked default. Kubernetes denied the controller permission to create pods in `default` and denied the helper permission to create pods in `dockair-storage`.

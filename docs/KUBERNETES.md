@@ -180,7 +180,7 @@ dockair k8s forward dev api 9000 -n backend    # port 9000 on both sides, namesp
 
 The command prints `Forwarding 127.0.0.1:8080 -> default/web:80` once the port is open and runs until you press Ctrl-C. Run several for several ports. `dockair k8s status` lists the open ones, and `dockair k8s delete` closes them before it deletes the cluster.
 
-Unlike `kubectl port-forward`, which stays on one pod and ends with it, connections go through the Service: they reach any ready pod and survive restarts and rollouts. While no pod is ready, connections are accepted and then closed. If the Service is deleted, its port changes or the cluster stops, the command ends with an error at the next connection attempt.
+Unlike `kubectl port-forward`, which stays on one pod and ends with it, connections go through the Service: they reach any ready pod and survive restarts and rollouts. Kubernetes may take a moment to activate a new temporary node port. For the first two seconds after opening the forward, DockAir retries refused TCP handshakes to that port without replaying any client data. If no pod is ready, connections can still close without a response. If the Service is deleted, its port changes or the cluster stops, the command ends with an error at the next connection attempt.
 
 **What it changes in the cluster.** The Mac can reach a node's own address but has no route to cluster addresses; adding one needs root.
 

@@ -262,8 +262,10 @@ extension Kubernetes {
             if let companion = contents.companion {
                 nodePort = try await createCompanion(companion, for: service, port, request, record)
             }
+            // kube-proxy can take a sync cycle to install a just-created NodePort.
             let relay = try await LoopbackRelay.start(
-                port: request.hostPort, host: address, targetPort: nodePort, unreachable: unreachable)
+                port: request.hostPort, host: address, targetPort: nodePort,
+                retryRefusedFor: contents.companion == nil ? .seconds(0) : .seconds(2), unreachable: unreachable)
             contents.hostPort = relay.port
             do { try lease.update(contents) } catch {
                 await relay.stop()
