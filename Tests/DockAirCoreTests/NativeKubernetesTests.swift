@@ -107,6 +107,10 @@ func nativeKubernetesLifecycle() async throws {
         _ = try await kube(expose + ["--name=web-node", "--type=NodePort"])
         _ = try await kube(["rollout", "status", "deployment/web", "--timeout=90s"])
 
+        if env["DOCKAIR_TEST_INGRESS"] == "1" {
+            try await verifyIngress(binary: binary, name: name, environment: environment, kube: kube)
+        }
+
         let node = try await forward("web-node")
         #expect(try await fetch(node.port).hasPrefix("web-"))
         #expect(try await kube(twins).isEmpty)
@@ -163,6 +167,77 @@ func nativeKubernetesLifecycle() async throws {
         throw error
     }
     try FileManager.default.removeItem(atPath: directory)
+}
+
+/// Optional HTTP routing on the lifecycle test's private node. Neither this
+/// controller nor a cloud load balancer is part of cluster creation.
+private func verifyIngress(
+    binary: String, name: String, environment: [String: String],
+    kube: ([String]) async throws -> String
+) async throws {
+    let ns = "dockair-ingress"
+    let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+        .deletingLastPathComponent().appendingPathComponent("examples/kubernetes/ingress")
+    for file in ["controller.yaml", "demo.yaml"] {
+        _ = try await kube(["create", "-f", root.appendingPathComponent(file).path])
+    }
+    for deployment in ["traefik", "demo"] {
+        _ = try await kube(["-n", ns, "rollout", "status", "deployment/" + deployment, "--timeout=90s"])
+    }
+    let service = ["-n", ns, "get", "service/traefik", "-o"]
+    let nodePort = service + ["jsonpath={.spec.ports[0].nodePort}"]
+    let companions = ["-n", ns, "get", "services", "-l", "app.kubernetes.io/managed-by=dockair", "-o", "name"]
+    try #require(try await kube(service + ["jsonpath={.spec.type}"]) == "LoadBalancer")
+    try #require(try await kube(service + ["jsonpath={.status.loadBalancer.ingress}"]).isEmpty)
+    try #require(try await !kube(nodePort).isEmpty)
+
+    func checkRoutes(temporary: Bool) async throws {
+        let command = try Command(binary, ["k8s", "forward", name, "traefik", ":80", "-n", ns], environment)
+        defer { if command.process.isRunning { command.process.interrupt() } }
+        let port = try await command.port()
+        let curl = ProcessRunner(binary: "/usr/bin/curl")
+        func fetch(_ path: String, host: String = "demo.test") async throws -> String {
+            let args = [
+                "-q", "--noproxy", "*", "--silent", "--show-error", "--max-time", "5", "-H", "Host: " + host,
+                "-w", "%{http_code}", "http://127.0.0.1:\(port)" + path,
+            ]
+            return String(decoding: try await curl.checked(args), as: UTF8.self)
+        }
+        if !temporary {
+            // Readiness of the proxy does not imply it has observed the new Ingress yet.
+            try await eventually {
+                try await Task.sleep(for: .milliseconds(250))
+                return (try? await fetch("/")) == "site\n200"
+            }
+        }
+        // On the temporary NodePort, check the very first request without a client retry.
+        #expect(try await fetch("/api/version") == "v1\n200")
+        #expect(try await fetch("/") == "site\n200")
+        #expect(try await fetch("/", host: "other.test").hasSuffix("404"))
+        let count = try await kube(companions).split(separator: "\n").count
+        #expect(count == (temporary ? 1 : 0))
+        if temporary {
+            _ = try await kube(["-n", ns, "delete", "ingress/demo"])
+            try await eventually {
+                try await Task.sleep(for: .milliseconds(250))
+                return try await fetch("/api/version").hasSuffix("404")
+            }
+        }
+        command.process.interrupt()
+        #expect(try await command.exit(.seconds(20)) == 0)
+        #expect(try await kube(companions).isEmpty)
+    }
+
+    try await checkRoutes(temporary: false)
+    // Disabling allocation alone does not remove an already assigned node port.
+    let patch = """
+        [{"op":"add","path":"/spec/allocateLoadBalancerNodePorts","value":false},
+         {"op":"remove","path":"/spec/ports/0/nodePort"}]
+        """
+    _ = try await kube(["-n", ns, "patch", "service/traefik", "--type=json", "-p", patch])
+    try #require(try await kube(nodePort).isEmpty)
+    try await checkRoutes(temporary: true)
+    #expect(try await kube(nodePort).isEmpty)
 }
 
 /// Opt-in Helm client check against the same private node and claim. Never

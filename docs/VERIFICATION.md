@@ -1,5 +1,11 @@
 # Swift verification record
 
+## Local HTTP Ingress through a LoadBalancer Service
+
+December 27, 2026 (UTC), Apple Container 1.8.0, kubectl 1.38.0. `nativeKubernetesLifecycle` with `DOCKAIR_TEST_INGRESS=1` passed in 103.077 s. The [example](KUBERNETES.md#route-local-http-with-ingress) ran Traefik v3.8.3 on a disposable node. The Service had no external IP. Through a loopback forward, `demo.test/` returned `site`, `demo.test/api/version` returned `v1` and an unrelated hostname returned HTTP 404.
+
+The first pass used the Service's node port directly. After disabling allocation and removing that port, the second forward created one temporary Service, served its first request without a client retry and returned 404 after the Ingress was deleted. Ctrl-C removed the temporary Service without adding a port to the original. On a separate test node, `kubectl auth can-i` confirmed the controller could list Secrets in `dockair-ingress`, not in `default`, and could not update Services in its own namespace. Both nodes were deleted.
+
 ## First connection to a temporary Kubernetes NodePort
 
 December 27, 2026 (UTC), Apple Container 1.8.0. With a ready controller behind a Service without a node port, all three immediate first requests through fresh forwards reset. In three paired probes, the new NodePort itself refused TCP while the Mac listener reset the connection. Both began serving HTTP 200 within 0.2–0.9 s without replacing a pod. After adding a startup retry for refused handshakes, all six first requests succeeded with the expected body even though the simultaneous direct probes still saw refusal. Stopping each forward removed its temporary Service.

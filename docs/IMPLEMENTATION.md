@@ -144,6 +144,8 @@ The API can return a new node port before kube-proxy has installed it. For a tem
 
 After a final connection failure the forwarder checks, at most once a second, that the cluster, node address and node port are still the ones it started with, and ends with an error if not. Before binding a chosen port it tries to connect to it, because macOS lets a loopback listener with `SO_REUSEADDR` silently shadow another process's wildcard listener, such as a cluster's published API port.
 
+The optional `examples/kubernetes/ingress` manifests keep HTTP routing inside the VM. Traefik watches the `dockair-http` class in one namespace. A `LoadBalancer` Service with no external address takes the same TCP path as any other Service: its own node port if allocated, otherwise the temporary twin. The Mac listener does not inspect HTTP, resolve hostnames, or publish an Ingress address.
+
 ## Ownership and concurrency
 
 Docker IDs are random 64-character identifiers mapped to native container names. Only owned containers are exposed for Docker lifecycle operations. Image storage is shared with Apple's service. The existing schema-1 metadata format remains readable, including the prototype's null mount arrays.

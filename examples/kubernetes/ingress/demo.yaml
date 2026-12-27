@@ -1,0 +1,74 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: demo
+  namespace: dockair-ingress
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: demo
+  template:
+    metadata:
+      labels:
+        app: demo
+    spec:
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65534
+      containers:
+        - name: site
+          image: docker.io/library/busybox:1.37.0@sha256:5b0da975d434fb4475a57a353c505122dffbe8b066b7414a3a4391e20bc41028
+          command: ["sh", "-ec", "echo site > /tmp/index.html; exec httpd -f -p 8080 -h /tmp"]
+          ports:
+            - name: site
+              containerPort: 8080
+        - name: api
+          image: docker.io/library/busybox:1.37.0@sha256:5b0da975d434fb4475a57a353c505122dffbe8b066b7414a3a4391e20bc41028
+          command: ["sh", "-ec", "mkdir -p /tmp/api; echo v1 > /tmp/api/version; exec httpd -f -p 8081 -h /tmp"]
+          ports:
+            - name: api
+              containerPort: 8081
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: demo
+  namespace: dockair-ingress
+spec:
+  selector:
+    app: demo
+  ports:
+    - name: site
+      port: 80
+      targetPort: site
+    - name: api
+      port: 81
+      targetPort: api
+---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: demo
+  namespace: dockair-ingress
+spec:
+  ingressClassName: dockair-http
+  rules:
+    - host: demo.test
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: demo
+                port:
+                  name: site
+          - path: /api
+            pathType: Prefix
+            backend:
+              service:
+                name: demo
+                port:
+                  name: api

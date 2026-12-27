@@ -25,7 +25,7 @@ dockair k8s delete dev
 
 **Proxies.** `HTTP_PROXY`, `HTTPS_PROXY` and `NO_PROXY` (either case) in your environment reach the node, which pulls its own images. A proxy at `127.0.0.1` on the Mac does not work from inside the node. No other variables are passed on.
 
-**Limits.** Single-node clusters only, with host image sharing off. Deleting a cluster deletes its workloads. Ingress controllers, external load balancer addresses and multi-node clusters are not yet covered by DockAir.
+**Limits.** Single-node clusters only, with host image sharing off. Deleting a cluster deletes its workloads. [Local HTTP Ingress](#route-local-http-with-ingress) is opt-in. External load balancer addresses and multi-node clusters are not covered.
 
 ## Start a cluster after a reboot
 
@@ -190,6 +190,49 @@ Unlike `kubectl port-forward`, which stays on one pod and ends with it, connecti
 **Exposure.** DockAir listens on `127.0.0.1` only. As with any `NodePort`, the node port is also open on the node's own address, which the Mac and other containers on Apple's default network can reach.
 
 **Limits.** TCP only. Services without a selector (including `ExternalName`) are refused. macOS reserves loopback ports below 1024 for root. A connected corporate VPN can block Mac-to-node traffic, and forwarded connections then fail.
+
+## Route local HTTP with Ingress
+
+Use this [Traefik controller](../examples/kubernetes/ingress/controller.yaml) and [two-route demo](../examples/kubernetes/ingress/demo.yaml) on a **fresh, trusted development cluster**. They are optional: DockAir does not install an Ingress controller by default.
+
+In one terminal, from the checkout root:
+
+```sh
+(
+set -eu
+dockair k8s create --name routes
+config="$(dockair k8s kubeconfig routes)"
+test -s "$config"
+export KUBECONFIG="$config"
+kubectl create -f examples/kubernetes/ingress/controller.yaml
+kubectl create -f examples/kubernetes/ingress/demo.yaml
+kubectl -n dockair-ingress rollout status deployment/traefik --timeout=90s
+kubectl -n dockair-ingress rollout status deployment/demo --timeout=90s
+kubectl -n dockair-ingress get service traefik
+dockair k8s forward routes traefik 8080:80 -n dockair-ingress
+)
+```
+
+**`EXTERNAL-IP: <pending>` is expected.** There is no cloud load balancer. DockAir forwards the Service's TCP port to the Mac without assigning an address or updating Ingress status. The controller's `LoadBalancer` Service gets a NodePort by default. That port remains reachable on the node's own address even after you stop the loopback forward.
+
+In another terminal, send the hostname in the HTTP request. No DNS, `/etc/hosts` or privileged port changes are needed:
+
+```sh
+curl -q --noproxy '*' -H 'Host: demo.test' http://127.0.0.1:8080/             # site
+curl -q --noproxy '*' -H 'Host: demo.test' http://127.0.0.1:8080/api/version  # v1
+curl -q --noproxy '*' -i http://127.0.0.1:8080/                              # HTTP 404
+```
+
+The controller may take a moment to observe the Ingress. The longest matching path selects one of two named ports on the `demo` Service. Press Ctrl-C in the first terminal to close the forward. When finished, `dockair k8s delete routes` removes the entire disposable cluster.
+
+**Scope.** [Traefik v3.8.3](https://github.com/traefik/traefik/releases/tag/v3.8.3) watches class `dockair-http` in `dockair-ingress`. Its service account can list and watch nodes and IngressClasses cluster-wide, and Services, EndpointSlices, Ingresses and **Secrets** in that namespace. Keep unrelated workloads and credentials out of it. This example tests HTTP, not TLS, external addresses or a public endpoint.
+
+To repeat the routing checks on a new private node, including a second pass [without an allocated NodePort](https://kubernetes.io/docs/concepts/services-networking/service/#disabling-load-balancer-nodeport-allocation):
+
+```sh
+DOCKAIR_TEST_RUNTIME="$(command -v container)" DOCKAIR_TEST_K8S=1 DOCKAIR_TEST_INGRESS=1 \
+  DOCKAIR_TEST_KUBECTL=/opt/homebrew/bin/kubectl make test-native FILTER=nativeKubernetesLifecycle
+```
 
 ## Run the verification probe
 
