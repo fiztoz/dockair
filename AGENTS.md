@@ -50,7 +50,7 @@ The user's everyday DockAir is installed at `~/.local/bin/dockair`, and its gate
 - **Run `make check` before every commit.** Mention any native tests you ran.
 - **Unsupported options fail loudly:** return HTTP 501 naming the feature, never silently ignore a request. Values that merely restate the guest's defaults may be accepted.
 - New verification scripts use TypeScript on Bun. Existing JavaScript stays on Node.js 26.
-- CI builds on hosted runners with Xcode 27.2. Expressions that type-check instantly on a local toolchain have hung CI compilers before, so keep heavy literal and closure expressions explicitly typed. Check `gh run list` after pushing.
+- CI and packaging use macOS 26/Xcode 26.6 by default, or Xcode 27.2 with `DOCKAIR_BUILD_RUNNER=xcode-27` (see `docs/RELEASING.md`). Expressions that type-check instantly on a local toolchain have hung CI compilers before, so keep heavy literal and closure expressions explicitly typed. Check `gh run list` after pushing.
 - Apple Container 1.8.x only. The adapter rejects other runtime versions; don't widen that guard without native verification. Ask the user before host-level changes: upgrading Apple Container, changing kernels, `container system stop` or reset.
 - Never name the corporate VPN product in commits, docs, tests or logs. Describe it generically ("a corporate VPN").
 - Commit the research notes (`docs/0*.md`, `docs/README.md`) only when the user asks.

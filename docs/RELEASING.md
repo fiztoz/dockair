@@ -20,7 +20,7 @@ are configured. Its files are available to people with Actions access to the
 repository. Manual previews create neither a release nor a Git tag.
 
 The workflow runs `make check`, the Python pod tests, and `make pod-bundle`.
-The standard `xcode-27` runner builds with Xcode 27.2 and targets macOS 26.
+CI and packaging default to `macos-26` with Xcode 26.6 and target macOS 26.
 A separate `macos-26` runner downloads the artifacts, verifies their recorded
 checksums, and runs both copies of the CLI before a draft can be created.
 On that Mac the workflow also validates the installer requirements, installs
@@ -30,6 +30,41 @@ The disposable runner then installs the verified `.pkg` with macOS Installer
 and checks the installed CLI and package receipt against the release version.
 Native application and template runs are recorded
 separately. [Verification record](VERIFICATION.md)
+
+## When GitHub cannot assign a Mac
+
+Inspect the failed job, not just the workflow conclusion. In [preview
+52193586908](https://github.com/fiztoz/dockair/actions/runs/52193586908),
+GitHub cancelled packaging four times with no runner, no steps and an explicit
+hosted runner allocation error. Increasing a step timeout cannot fix that.
+
+For a failed **manual preview** on the current main commit, use an up-to-date
+checkout, Bun and an authenticated GitHub CLI. Inspect first, then request at
+most one retry per invocation after capacity recovers:
+
+```sh
+bun scripts/release/retry-preview.ts RUN_ID
+bun scripts/release/retry-preview.ts RUN_ID --apply
+```
+
+The helper checks the run, SHA, unassigned package job, zero steps and exact
+allocation annotation. It refuses attempt four, tag pushes, other failures and
+partial listings. Only the package job and its downstream checks rerun. If the
+request times out, inspect Actions before doing anything else. Never run two
+retry helpers concurrently.
+
+To switch pools, a maintainer can set the **repository Actions variable**
+`DOCKAIR_BUILD_RUNNER` to `xcode-27` (Xcode 27.2). Clear it to return to
+`macos-26` (Xcode 26.6). No raw variable is used as a runner label. Start a
+fresh preview after switching; rerunning an old commit uses its old workflow.
+Keep the choice fixed through candidate CI, preview and tag. Require passing
+CI and preview on the same commit and toolchain before tagging. A runner
+switch does not change the independent macOS 26 installation requirement.
+
+If both pools are unavailable, keep the local builds for testing only and
+wait for hosted verification. Do not upload local substitutes or move a tag.
+For an already tagged job, inspect the failed job and tag SHA manually before
+retrying; the helper cannot trigger signing or publication.
 
 ## Recheck an existing preview
 
