@@ -45,8 +45,10 @@ annotation. [Run 52221070633](https://github.com/fiztoz/dockair/actions/runs/522
 no longer showed those errors but stalled in the same compiler batch, as did
 [run 52245035708](https://github.com/fiztoz/dockair/actions/runs/52245035708)
 with a solver time limit. Hosted debug checks compile DockAirCore one file at
-a time per frontend so a stuck file can be identified in the build log. The
-30-minute test step limit and release compilation flags are unchanged.
+a time per frontend. In [run 52250448319](https://github.com/fiztoz/dockair/actions/runs/52250448319),
+146 of 147 core files finished; only `ImageImport.swift` did not. This isolates
+the file, not a specific expression. The 30-minute test step limit and release
+compilation flags are unchanged.
 
 For a failed **manual preview** on the current main commit, use an up-to-date
 checkout, Bun and an authenticated GitHub CLI. Inspect first, then request at

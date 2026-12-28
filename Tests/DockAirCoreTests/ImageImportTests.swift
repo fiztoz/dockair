@@ -970,6 +970,22 @@ private func treeContains(_ marker: String, under root: String, excluding: Set<S
     }
 }
 
+@Test func importNameOverridesExpireAfterOneEntry() throws {
+    let directory = try temporaryDirectory()
+    defer { try? FileManager.default.removeItem(atPath: directory) }
+    let file = URL(fileURLWithPath: directory + "/input.tar")
+    let pax = rootfsPaxHeader([("path", "safe")])
+    let gnu = rootfsTarEntry("././@LongLink", type: 76, content: Data("safe\0".utf8), magic: gnuMagic)
+    for metadata in [pax, gnu] {
+        let first = rootfsTarEntry("../overridden", content: Data([1]))
+        try rootfsTar([metadata, first, rootfsTarEntry("next")]).write(to: file)
+        let summary = try validateRootfsArchive(file.path)
+        #expect(summary.files == 2)
+        try rootfsTar([metadata, first, rootfsTarEntry("../unsafe")]).write(to: file)
+        #expect(throws: APIError.self) { try validateRootfsArchive(file.path) }
+    }
+}
+
 @Test func importAcceptsPaxPathsGNUBase256SizesAndAbsoluteNames() async throws {
     try await withImportFixture { f in
         let longPath = "pax/" + String(repeating: "p", count: 150)
