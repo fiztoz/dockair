@@ -11,7 +11,7 @@ test('CI and release choose only a fixed hosted runner and matching Xcode', () =
   const release = workflow('release');
   for (const job of [workflow('ci').jobs.verify, release.jobs.package]) {
     expect(job['runs-on']).toBe("${{ vars.DOCKAIR_BUILD_RUNNER == 'xcode-27' && 'xcode-27' || 'macos-26' }}");
-    expect(job.env.DEVELOPER_DIR).toBe("${{ vars.DOCKAIR_BUILD_RUNNER == 'xcode-27' && '/Applications/Xcode_27.2.app/Contents/Developer' || '/Applications/Xcode_26.6.app/Contents/Developer' }}");
+    expect(job.env.DEVELOPER_DIR).toBe("${{ vars.DOCKAIR_BUILD_RUNNER == 'xcode-27' && '/Applications/Xcode_27.2.app/Contents/Developer' || '/Applications/Xcode_26.4.1.app/Contents/Developer' }}");
     expect(job.env.MACOSX_DEPLOYMENT_TARGET).toBe('26.0');
   }
 });

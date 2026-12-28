@@ -43,7 +43,9 @@ let package = Package(
                 .product(name: "NIOPosix", package: "swift-nio"),
                 .product(name: "NIOHTTP2", package: "swift-nio-http2"),
                 .product(name: "Logging", package: "swift-log"),
-            ]),
+            ],
+            swiftSettings: Context.environment["DOCKAIR_CI_SINGLE_FILE"] == "1"
+                ? [.unsafeFlags(["-disable-batch-mode"], .when(configuration: .debug))] : nil),
         .executableTarget(
             name: "DockAirCLI",
             dependencies: [

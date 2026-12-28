@@ -17,7 +17,7 @@ jobs:
     runs-on: ${{ vars.DOCKAIR_BUILD_RUNNER == 'xcode-27' && 'xcode-27' || 'macos-26' }}
     timeout-minutes: 180
     env:
-      DEVELOPER_DIR: ${{ vars.DOCKAIR_BUILD_RUNNER == 'xcode-27' && '/Applications/Xcode_27.2.app/Contents/Developer' || '/Applications/Xcode_26.6.app/Contents/Developer' }}
+      DEVELOPER_DIR: ${{ vars.DOCKAIR_BUILD_RUNNER == 'xcode-27' && '/Applications/Xcode_27.2.app/Contents/Developer' || '/Applications/Xcode_26.4.1.app/Contents/Developer' }}
       MACOSX_DEPLOYMENT_TARGET: '26.0'
     outputs:
       version: ${{ steps.version.outputs.version }}
