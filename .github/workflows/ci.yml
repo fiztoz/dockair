@@ -13,6 +13,15 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  linux-cloud:
+    runs-on: ubuntu-24.04
+    container: swift:6.2-noble
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build the Linux client and test its Unix socket protocol (no KVM)
+        run: swift test --disable-automatic-resolution -j 4 --filter DockAirCloudTests
+
   verify:
     runs-on: xcode-27
     env:
