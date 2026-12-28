@@ -1,0 +1,19 @@
+# DockAir Desktop and Orchard
+
+DockAir Desktop is a SwiftUI companion built from this checkout, not an Orchard fork or a bundled installer. On macOS 26+ with a running DockAir gateway and the Docker CLI:
+
+```sh
+export DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer
+dockair status
+xcrun swift run dockair-desktop
+```
+
+By default this opens the local gateway at ~/.dockair/docker.sock. To select another gateway, set DOCKAIR_HOME to its absolute data directory. Set DOCKAIR_DOCKER to the absolute Docker CLI path if it is not in /opt/homebrew/bin or /usr/local/bin. The client supplies an explicit Unix host; changing Docker contexts or DOCKER_HOST does not retarget the app.
+
+Select a DockAir container to see its state, full ID, CPU percentage (can exceed 100%), memory in MiB and the last 200 log lines, capped at 256 KiB of combined output. Standard output and error are collected separately, not chronologically merged. The app polls about two seconds after each refresh and keeps up to 90 samples for the current selection. It does not request unsupported log timestamps. Confirm Start or Stop only for the intended container. The app looks up its identity and state again before sending the action. It does not control Kubernetes nodes, isolated jobs, cloud VMs or unrelated Apple containers.
+
+## View in Orchard
+
+If you have a compatible [Orchard](https://github.com/andrew-waters/orchard) installed at /Applications/Orchard.app, select **View in Orchard**. The app looks for a single native container with the matching `io.dockair.id` label and opens [Orchard’s container URL](https://github.com/andrew-waters/orchard/blob/main/Orchard/Services/DeepLink.swift) in that specific application. A Docker rename does not necessarily change the native ID. Missing, ambiguous and unsafe identities are refused. The handoff sends only the native ID; it does not share the Docker socket, launch a service or configure Orchard. Use DockAir for changes so its ownership records stay consistent.
+
+The desktop model, including logs, stats, stop/start and link resolution across a rename, was tested with a real private gateway. Launch and navigation in Orchard itself have not been verified. For a manual check, use a disposable container and confirm Orchard opens the matching native ID before and after a Docker rename.

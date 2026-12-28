@@ -58,6 +58,12 @@ let package = Package(
     package.products = []
     package.targets = []
     package.dependencies = [foundation, arguments]
+#else
+    package.products.append(.executable(name: "dockair-desktop", targets: ["DockAirDesktop"]))
+    package.targets += [
+        .executableTarget(name: "DockAirDesktop", dependencies: ["DockAirCore"]),
+        .testTarget(name: "DockAirDesktopTests", dependencies: ["DockAirDesktop", "DockAirCore"]),
+    ]
 #endif
 package.products.append(.executable(name: "dockair-cloud", targets: ["DockAirCloud"]))
 package.targets += [

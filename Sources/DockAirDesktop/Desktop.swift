@@ -1,0 +1,206 @@
+import AppKit
+import Charts
+import DockAirCore
+import SwiftUI
+
+@main
+@MainActor
+struct DockAirDesktopApp: App {
+    @State private var fleet = Fleet()
+    var body: some Scene {
+        Window("DockAir", id: "main") { ContentView(fleet: fleet) }
+            .defaultSize(width: 1120, height: 760)
+    }
+}
+
+@MainActor
+struct ContentView: View {
+    @Bindable var fleet: Fleet
+    var body: some View {
+        NavigationSplitView {
+            sidebar
+        } detail: {
+            detail
+        }
+        .frame(minWidth: 880, minHeight: 600)
+        .task { await fleet.watch() }
+    }
+    private var sidebar: some View {
+        List(selection: $fleet.selected) {
+            ForEach(fleet.machines) { machine in
+                HStack(spacing: 10) {
+                    Circle().fill(machine.running ? Color.green : Color.secondary)
+                        .frame(width: 8, height: 8).accessibilityHidden(true)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(machine.name).font(.body.weight(.medium)).lineLimit(1)
+                        Text(machine.image).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                    }
+                }
+                .tag(machine.id)
+                .accessibilityElement(children: .combine)
+                .accessibilityLabel("\(machine.name), \(machine.running ? "running" : "stopped"), \(machine.status)")
+            }
+        }
+        .navigationTitle("DockAir")
+        .navigationSplitViewColumnWidth(min: 240, ideal: 280, max: 360)
+        .overlay {
+            if fleet.machines.isEmpty {
+                if fleet.busy {
+                    ProgressView("Loading machines…")
+                } else {
+                    ContentUnavailableView(
+                        "No Machines", systemImage: "shippingbox", description: Text("No DockAir machines were found."))
+                }
+            }
+        }
+    }
+    @ViewBuilder private var detail: some View {
+        if let machine = fleet.current {
+            MachineDetail(fleet: fleet, machine: machine).id(machine.id)
+        } else {
+            if let error = fleet.problem {
+                ContentUnavailableView(
+                    "DockAir unavailable", systemImage: "exclamationmark.triangle", description: Text(error))
+            } else {
+                ContentUnavailableView(
+                    "Select a container", systemImage: "shippingbox",
+                    description: Text("Start a container with DockAir to see its activity here."))
+            }
+        }
+    }
+}
+@MainActor
+struct MachineDetail: View {
+    let fleet: Fleet
+    let machine: Machine
+    @State private var pendingAction: PendingAction?
+    var body: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            header
+            if let problem = fleet.problem {
+                Label(problem, systemImage: "exclamationmark.triangle.fill")
+                    .font(.callout).foregroundStyle(.red).padding(10)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(Color.red.opacity(0.08), in: RoundedRectangle(cornerRadius: 8))
+                    .accessibilityLabel("Error: \(problem)")
+            }
+            HStack(alignment: .top, spacing: 16) {
+                MetricChart(title: "CPU", unit: "%", samples: fleet.samples, value: \.cpu)
+                MetricChart(title: "Memory", unit: "MiB", samples: fleet.samples, value: \.memory)
+            }
+            logsPane
+        }
+        .padding(20)
+        .navigationTitle(machine.name)
+        .alert(
+            pendingAction.map { "\($0.verb) Machine?" } ?? "Confirm", isPresented: confirmationPresented,
+            presenting: pendingAction
+        ) { action in
+            Button(action.verb, role: action == .stop ? .destructive : nil) {
+                pendingAction = nil
+                guard machine.running == (action == .stop) else { return }
+                Task { await fleet.change(machine) }
+            }
+            Button("Cancel", role: .cancel) { pendingAction = nil }
+        } message: { action in
+            Text("\(action.verb) \(machine.name) (\(machine.id))?")
+        }
+    }
+    private var header: some View {
+        HStack(alignment: .top, spacing: 12) {
+            VStack(alignment: .leading, spacing: 4) {
+                Text(machine.name).font(.title2.weight(.semibold)).accessibilityAddTraits(.isHeader)
+                Text(machine.image).font(.callout).foregroundStyle(.secondary).lineLimit(1)
+                Text("\(machine.running ? "Running" : "Stopped") · \(machine.status)")
+                    .font(.caption.weight(.medium))
+                    .foregroundStyle(machine.running ? Color.green : Color.secondary)
+                Text(machine.id).font(.caption.monospaced()).foregroundStyle(.secondary).textSelection(.enabled)
+            }
+            Spacer(minLength: 12)
+            if fleet.busy { ProgressView().controlSize(.small).accessibilityLabel("Updating") }
+            startStopButton
+            if orchardInstalled {
+                Button("View in Orchard", systemImage: "arrow.up.forward.app") {
+                    Task {
+                        do {
+                            let inventory = try await NativeRuntime().containers()
+                            guard fleet.current?.id == machine.id else { return }
+                            let link = try machine.orchardLink(in: inventory)
+                            _ = try await NSWorkspace.shared.open(
+                                [link], withApplicationAt: orchardURL, configuration: .init())
+                        } catch { NSApp.presentError(error) }
+                    }
+                }
+                .help("Show this Apple container in Orchard")
+            }
+        }
+    }
+    private var startStopButton: some View {
+        let action: PendingAction = machine.running ? .stop : .start
+        return Button(action.verb, systemImage: action.symbol) { pendingAction = action }
+            .buttonStyle(.borderedProminent).tint(machine.running ? Color.red : Color.accentColor)
+            .disabled(fleet.busy || !machine.controllable).accessibilityLabel("\(action.verb) \(machine.name)")
+    }
+    private var orchardURL: URL { URL(fileURLWithPath: "/Applications/Orchard.app", isDirectory: true) }
+    private var orchardInstalled: Bool { FileManager.default.fileExists(atPath: orchardURL.path) }
+    private var confirmationPresented: Binding<Bool> {
+        Binding(get: { pendingAction != nil }, set: { if !$0 { pendingAction = nil } })
+    }
+    private var logsPane: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("Logs").font(.headline)
+            ScrollView {
+                Text(fleet.logs.isEmpty ? "No logs yet." : fleet.logs)
+                    .font(.system(.caption, design: .monospaced))
+                    .foregroundStyle(fleet.logs.isEmpty ? Color.secondary : Color.primary)
+                    .textSelection(.enabled)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(10)
+            }
+            .background(Color.secondary.opacity(0.08), in: RoundedRectangle(cornerRadius: 8))
+            .accessibilityLabel("Logs for \(machine.name)")
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+    }
+}
+private enum PendingAction: Equatable {
+    case start, stop
+    var verb: String { self == .start ? "Start" : "Stop" }
+    var symbol: String { self == .start ? "play.fill" : "stop.fill" }
+}
+private struct MetricChart: View {
+    let title: String
+    let unit: String
+    let samples: [Sample]
+    let value: KeyPath<Sample, Double>
+    var domain: ClosedRange<Double>? = nil
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(alignment: .firstTextBaseline) {
+                Text(title).font(.headline)
+                Spacer()
+                if let last = samples.last {
+                    Text("\(last[keyPath: value], specifier: "%.1f") \(unit)").font(.caption.monospacedDigit())
+                        .foregroundStyle(.secondary)
+                }
+            }
+            if samples.isEmpty {
+                Text("Waiting for samples…").font(.callout).foregroundStyle(.secondary).frame(
+                    maxWidth: .infinity, minHeight: 140)
+            } else {
+                Chart(samples) { (sample: Sample) in
+                    AreaMark(x: .value("Time", sample.time), y: .value(title, sample[keyPath: value])).foregroundStyle(
+                        Color.accentColor.opacity(0.15))
+                    LineMark(x: .value("Time", sample.time), y: .value(title, sample[keyPath: value])).foregroundStyle(
+                        Color.accentColor
+                    ).lineStyle(StrokeStyle(lineWidth: 2))
+                }
+                .chartYAxisLabel(unit).chartYScale(
+                    domain: domain ?? (0...max(1, (samples.map { $0[keyPath: value] }.max() ?? 1) * 1.1))
+                ).frame(height: 140).accessibilityLabel("\(title) usage")
+            }
+        }
+        .padding(14).frame(maxWidth: .infinity, alignment: .leading)
+        .background(Color.secondary.opacity(0.08), in: RoundedRectangle(cornerRadius: 10))
+    }
+}
