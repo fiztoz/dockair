@@ -24,6 +24,9 @@ struct KubernetesRuntime: Sendable {
         var started: Date?
         var role: String?
         var status: RuntimeStatus = .running
+        var jobLabel: String?
+        /// Non-nil only for an isolated VM whose actual launch configuration is offline.
+        var offlineCommand: [String]?
     }
 
     struct Inventory: Sendable {
@@ -64,6 +67,7 @@ struct KubernetesRuntime: Sendable {
     var importImages: @Sendable (FileHandle, String, String) async throws -> Void
     /// The ID of the image that Kubernetes would run: reference, native name, runtime root.
     var imageID: @Sendable (String, String, String) async throws -> String?
+    var podVM: PodVMRuntime?
 
     static func apple(
         _ binary: String, environment inherited: [String: String] = ProcessInfo.processInfo.environment
@@ -113,7 +117,16 @@ struct KubernetesRuntime: Sendable {
                         created: config.creationDate,
                         isCluster: config.labels[ResourceLabelKeys.plugin] == ResourcePluginValues.cluster,
                         address: item.networks.first?.ipv4Address.address.description, started: item.startedDate,
-                        role: config.labels[ResourceLabelKeys.role], status: item.status)
+                        role: config.labels[ResourceLabelKeys.role], status: item.status,
+                        jobLabel: config.labels[IsolatedPod.label])
+                    if config.labels[IsolatedPod.label] != nil, config.runtimeHandler == "container-runtime-linux",
+                        config.networks.isEmpty, item.networks.isEmpty, config.mounts.isEmpty,
+                        config.publishedPorts.isEmpty, config.publishedSockets.isEmpty, !config.ssh,
+                        !config.virtualization
+                    {
+                        let process = config.initProcess
+                        result.nodes[item.id]?.offlineCommand = [process.executable] + process.arguments
+                    }
                 }
                 return result
             },
@@ -216,7 +229,8 @@ struct KubernetesRuntime: Sendable {
                 let result = try await runner(root).run(["exec", id] + query, timeout: .seconds(15))
                 guard result.code == 0 else { return nil }
                 return String(decoding: result.stdout, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
-            })
+            },
+            podVM: .apple { try await runner($0) })
     }
 }
 
@@ -255,6 +269,7 @@ public struct Kubernetes: Sendable {
         /// Set before the first boot. Every API address verified during an unfinished recovery
         /// remains eligible if another power loss interrupts an endpoint update.
         var recoveryAddresses: [String]?
+        var isolated: IsolatedPod?
         var id: String { "dockair-k8s-" + uuid.uuidString.lowercased() }
 
         var workerID: String { ClusterConfiguration.workerName(cluster: id, index: 1) }
@@ -413,7 +428,7 @@ public struct Kubernetes: Sendable {
                 State: \(record.state(inventory))
                 Kubernetes: \(owned ? inventory.clusters[record.id]?.version ?? "unknown" : "unknown")
                 Kubeconfig: \(owned && privateFile(config(record)) ? "available" : "unavailable")
-                """ + worker + forwards
+                """ + worker + forwards + (record.isolated.map { "\nIsolated pod: \($0.name) (\($0.vm))" } ?? "")
         case .kubeconfig(let name):
             let record = try record(name)
             let inventory = try await runtime.inventory()
@@ -712,6 +727,9 @@ public struct Kubernetes: Sendable {
         guard let record = records[name] else { throw missing("DockAir Kubernetes cluster", name) }
         let inventory = try await runtime.inventory()
         let state = record.state(inventory)
+        guard record.isolated == nil else {
+            throw conflict("isolated job recorded; finish it or run dockair k8s isolated-clean \(name) first")
+        }
         guard state == "missing" || record.owned(inventory) else {
             throw conflict("refusing to delete \(name): \(state); inspect \(record.id) manually")
         }

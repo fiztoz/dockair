@@ -1,0 +1,234 @@
+import ContainerAPIClient
+import Darwin
+import Foundation
+
+/// An explicit local job, never a listener for workloads submitted by other Kubernetes users.
+struct IsolatedPod: Codable, Sendable {
+    static let label = "io.dockair.isolated-pod"
+    let name: String
+    let uid: UUID
+    let nonce: UUID
+    var created: Date?
+    var vm: String { "dockair-job-" + nonce.uuidString.lowercased() }
+    var owner: String { uid.uuidString.lowercased() + "." + nonce.uuidString.lowercased() }
+
+    func matches(_ node: KubernetesRuntime.Node) -> Bool {
+        !node.isCluster && node.jobLabel == owner && created == node.created
+    }
+
+    static func manifest(_ name: String, image: String, command: [String]) throws -> JSON {
+        guard name.utf8.count <= 63, name.wholeMatch(of: /[a-z0-9](?:[a-z0-9-]*[a-z0-9])?/) != nil,
+            image.wholeMatch(of: /[a-z0-9][a-zA-Z0-9.:_@\/-]*/) != nil,
+            command.first?.hasPrefix("/") == true, command.allSatisfy({ !$0.utf8.contains(0) })
+        else { throw invalid("expected a Pod DNS label, an image reference and an absolute guest command") }
+        let container: JSON = [
+            "name": "job", "image": .string(image), "imagePullPolicy": "Never",
+            "command": .strings(command),
+        ]
+        let spec: JSON = [
+            "schedulerName": "dockair-isolated", "restartPolicy": "Never",
+            "schedulingGates": [["name": "dockair.local/isolated"]], "automountServiceAccountToken": false,
+            "enableServiceLinks": false, "containers": [container],
+        ]
+        return [
+            "apiVersion": "v1", "kind": "Pod", "metadata": ["name": .string(name), "namespace": "default"],
+            "spec": spec,
+        ]
+    }
+
+    func verify(_ pod: JSON, against manifest: JSON) throws {
+        let spec = pod["spec"]
+        let expected = manifest["spec"]["containers"].array.first
+        guard UUID(uuidString: pod["metadata"]["uid"].string) == uid, pod["metadata"]["name"].string == name,
+            pod["metadata"]["namespace"] == "default", pod["metadata"]["deletionTimestamp"] == .null,
+            spec["schedulerName"] == "dockair-isolated", spec["nodeName"].string.isEmpty,
+            spec["schedulingGates"] == [["name": "dockair.local/isolated"]],
+            spec["automountServiceAccountToken"] == false, spec["containers"].array.count == 1,
+            let container = spec["containers"].array.first, let expected,
+            container["name"] == expected["name"], container["image"] == expected["image"],
+            container["command"] == expected["command"], container["args"].array.isEmpty,
+            container["imagePullPolicy"] == "Never", spec["restartPolicy"] == "Never",
+            spec["volumes"].array.isEmpty, spec["initContainers"].array.isEmpty,
+            spec["ephemeralContainers"].array.isEmpty
+        else { throw conflict("isolated Pod was changed, bound or deleted") }
+    }
+}
+
+struct PodVMRuntime: Sendable {
+    var create: @Sendable (IsolatedPod, String, [String], String) async throws -> Void
+    var start: @Sendable (String) async throws -> any RuntimeProcess
+    var remove: @Sendable (String) async throws -> Void
+
+    static func apple(_ runner: @escaping @Sendable (String) async throws -> ProcessRunner) -> Self {
+        Self(
+            create: { job, image, command, root in
+                let args = [
+                    "create", "--name", job.vm, "--network", "none", "--no-dns", "--cpus", "1",
+                    "--memory", "512m", "--label", IsolatedPod.label + "=" + job.owner, "--entrypoint", command[0],
+                    image,
+                ]
+                let result = try await runner(root).run(args + command.dropFirst(), timeout: .seconds(180))
+                guard result.code == 0 else { throw APIError(502, "isolated VM creation failed (exit \(result.code))") }
+            },
+            start: { id in
+                let client = ContainerClient()
+                let initProcess = try await client.bootstrap(
+                    id: id,
+                    stdio: xpcTransferStdio([nil, .standardOutput, .standardError]))
+                let process = NativeProcess(containerID: id, processID: initProcess.id)
+                try await process.start()
+                return process
+            }, remove: { id in try await ContainerClient().delete(id: id, force: true) })
+    }
+}
+
+extension Kubernetes {
+    /// One foreground job per cluster. The kernel releases the lease even on SIGKILL. An independent
+    /// process can then reclaim the journaled VM, but can never silently re-execute its command.
+    private func lease(_ record: Record) throws -> Int32 {
+        let path = directory.appendingPathComponent(record.id + ".job-lock").path
+        let fd = open(path, O_RDWR | O_CREAT | O_NOFOLLOW | O_CLOEXEC, 0o600)
+        guard fd >= 0 else { throw invalid("could not open the isolated job lease") }
+        guard flock(fd, LOCK_EX | LOCK_NB) == 0 else {
+            close(fd)
+            throw conflict("an isolated job is active; interrupt the original command first")
+        }
+        return fd
+    }
+
+    public func isolatedRun(_ name: String, pod: String, image: String, command: [String]) async throws -> Int32 {
+        let manifest = try IsolatedPod.manifest(pod, image: image, command: command)
+        try prepare()
+        let original = try record(name)
+        let fd = try lease(original)
+        defer { unlockAndClose(fd) }
+        guard let vm = runtime.podVM else { throw unsupported("isolated jobs") }
+        let job: IsolatedPod = try await exclusive {
+            var records = try load()
+            let live = try await runtime.inventory()
+            guard let record = records[name], record.uuid == original.uuid, record.isolated == nil,
+                record.owned(live), record.state(live) == "running"
+            else { throw conflict("expected an owned running cluster without a pending isolated job") }
+            let data = try await runtime.kubectl(
+                ["create", "-f", "-", "-o", "json"], manifest.data(), record.id, record.root)
+            let result = try JSON.decode(data)
+            guard let uid = UUID(uuidString: result["metadata"]["uid"].string) else { throw invalid("missing Pod UID") }
+            let job = IsolatedPod(name: pod, uid: uid, nonce: UUID())
+            try job.verify(result, against: manifest)
+            guard live.absent(job.vm) else { throw conflict("isolated VM name collision") }
+            records[name]?.isolated = job
+            try save(records)
+            return job
+        }
+        let code: Int32
+        do {
+            try Task.checkCancellation()
+            try await vm.create(job, image, command, original.root)
+            let owned: IsolatedPod = try await exclusive {
+                var records = try load()
+                let inventory = try await runtime.inventory()
+                guard records[name]?.isolated?.nonce == job.nonce, original.owned(inventory),
+                    let node = inventory.nodes[job.vm], !node.isCluster, node.jobLabel == job.owner,
+                    node.status == .stopped
+                else { throw conflict("could not verify the new isolated VM") }
+                var confirmed = job
+                confirmed.created = node.created
+                records[name]?.isolated = confirmed
+                try save(records)
+                return confirmed
+            }
+            try await checkIsolatedPod(original, owned, manifest)
+            try Task.checkCancellation()
+            let process = try await vm.start(owned.vm)
+            try await report(original, owned, phase: "Running", reason: "IsolatedVM")
+            code = try await withThrowingTaskGroup(of: Int32.self) { group in
+                group.addTask { try await process.wait() }
+                group.addTask {
+                    while true {
+                        try await Task.sleep(for: .seconds(2))
+                        try await checkIsolatedPod(original, owned, manifest)
+                    }
+                }
+                defer { group.cancelAll() }
+                guard let result = try await group.next() else { throw CancellationError() }
+                return result
+            }
+        } catch {
+            // Cancellation must not cancel the identity checks or cleanup itself.
+            try await Task.detached { try await self.reap(name, original, job, code: nil) }.value
+            throw error
+        }
+        try await Task.detached { try await self.reap(name, original, job, code: code) }.value
+        return code
+    }
+
+    private func checkIsolatedPod(_ record: Record, _ job: IsolatedPod, _ manifest: JSON) async throws {
+        let live = try await runtime.inventory()
+        guard record.owned(live), let node = live.nodes[job.vm], job.matches(node) else {
+            throw conflict("isolated VM or cluster changed")
+        }
+        guard let command = node.offlineCommand, let expected = manifest["spec"]["containers"].array.first,
+            JSON.strings(command) == expected["command"]
+        else { throw conflict("isolated VM has unexpected attachments, runtime or guest command") }
+        let query = ["get", "pod/" + job.name, "-n", "default", "-o", "json"]
+        let pod = try JSON.decode(await runtime.kubectl(query, nil, record.id, record.root))
+        try job.verify(pod, against: manifest)
+    }
+
+    private func report(_ record: Record, _ job: IsolatedPod, phase: String, reason: String) async throws {
+        // Test and update in one API request. Never patch a new Pod that reused a deleted Pod's name.
+        let patch: JSON = [
+            ["op": "test", "path": "/metadata/uid", "value": .string(job.uid.uuidString.lowercased())],
+            ["op": "add", "path": "/status/phase", "value": .string(phase)],
+            ["op": "add", "path": "/status/reason", "value": .string(reason)],
+            ["op": "add", "path": "/status/message", "value": .string("DockAir offline VM: " + job.vm)],
+        ]
+        // kubectl parses -p as YAML first and rejects JSON's optional escaped slashes.
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = .withoutEscapingSlashes
+        let args = [
+            "patch", "pod/" + job.name, "-n", "default", "--subresource=status", "--type=json", "-p",
+            String(decoding: try encoder.encode(patch), as: UTF8.self),
+        ]
+        _ = try await runtime.kubectl(args, nil, record.id, record.root)
+    }
+
+    public func cleanIsolated(_ name: String) async throws {
+        try prepare()
+        let original = try record(name)
+        let fd = try lease(original)
+        defer { unlockAndClose(fd) }
+        if let job = original.isolated { try await reap(name, original, job, code: nil) }
+    }
+
+    private func reap(_ name: String, _ original: Record, _ expected: IsolatedPod, code: Int32?) async throws {
+        try await exclusive {
+            var records = try load()
+            guard let record = records[name], record.uuid == original.uuid, let job = record.isolated,
+                job.nonce == expected.nonce, job.uid == expected.uid, let vm = runtime.podVM
+            else { throw conflict("isolated job receipt changed") }
+            let live = try await runtime.inventory()
+            guard record.owned(live) else { throw conflict("isolated job cluster ownership changed") }
+            if let node = live.nodes[job.vm] {
+                guard job.matches(node) else { throw conflict("refusing to delete an unverified VM: \(job.vm)") }
+                try await vm.remove(job.vm)
+            }
+            let after = try await runtime.inventory()
+            guard record.owned(after), after.absent(job.vm) else { throw conflict("isolated VM removal not confirmed") }
+            let reason = code.map { "ExitCode\($0)" } ?? "Interrupted"
+            let query = ["get", "pod/" + job.name, "-n", "default", "-o", "json"]
+            do {
+                let pod = try JSON.decode(await runtime.kubectl(query, nil, record.id, record.root))
+                if UUID(uuidString: pod["metadata"]["uid"].string) == job.uid,
+                    !["Succeeded", "Failed"].contains(pod["status"]["phase"].string)
+                {
+                    try await report(record, job, phase: code == 0 ? "Succeeded" : "Failed", reason: reason)
+                }
+            } catch let error as APIError where error.status == 404 {
+                // Already deleted by the user.
+            }
+            records[name]?.isolated = nil
+            try save(records)
+        }
+    }
+}

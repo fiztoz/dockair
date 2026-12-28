@@ -1,0 +1,172 @@
+import Foundation
+import Testing
+
+@testable import DockAirCore
+
+private actor JobFixture: RuntimeProcess {
+    enum Fault { case none, replacePod, changeImage, attached, wrongCommand, loseCreate, loseStart, block, failCleanup }
+    let cluster = ClusterFixture()
+    let uid = UUID().uuidString.lowercased()
+    var pod = JSON.null
+    var job: IsolatedPod?
+    var starts = 0
+    var removed = [String]()
+    var phases = [String]()
+    var fault: Fault
+    init(_ fault: Fault) { self.fault = fault }
+
+    nonisolated func client(_ path: String) -> Kubernetes {
+        var adapter = cluster.client(path).runtime
+        adapter.kubectl = { args, input, _, _ in try await self.kube(args, input) }
+        adapter.podVM = PodVMRuntime(
+            create: { job, _, command, _ in try await self.create(job, command) },
+            start: { id in try await self.start(id) }, remove: { id in try await self.remove(id) })
+        return Kubernetes(directory: path, runtime: adapter)
+    }
+
+    func kube(_ args: [String], _ input: Data?) throws -> Data {
+        switch args.first {
+        case "create":
+            pod = try JSON.decode(#require(input))
+            #expect(pod["spec"]["schedulingGates"] == [["name": "dockair.local/isolated"]])
+            #expect(pod["spec"]["schedulerName"] == "dockair-isolated")
+            #expect(pod["spec"]["automountServiceAccountToken"] == false)
+            pod["metadata"]["uid"] = .string(uid)
+        case "get":
+            if fault == .replacePod { pod["metadata"]["uid"] = .string(UUID().uuidString.lowercased()) }
+            if fault == .changeImage { pod["spec"]["containers"] = [["name": "job", "image": "other"]] }
+        case "patch":
+            #expect(args.contains("--subresource=status"))
+            let argument = try #require(args.last)
+            #expect(argument.contains("/metadata/uid"))
+            #expect(argument.contains("/status/phase"))
+            let patch = try JSON.decode(Data(argument.utf8)).array
+            let test: JSON = ["op": "test", "path": "/metadata/uid", "value": .string(uid)]
+            #expect(patch.first == test)
+            #expect(pod["metadata"]["uid"].string == uid)
+            phases.append(patch[1]["value"].string)
+        default: Issue.record("unexpected kubectl operation")
+        }
+        return try pod.data()
+    }
+
+    func create(_ job: IsolatedPod, _ command: [String]) async throws {
+        self.job = job
+        #expect(job.uid.uuidString.lowercased() == uid)
+        var live = await cluster.live
+        live.nodes[job.vm] = .init(created: Date(), isCluster: false, status: .stopped, jobLabel: job.owner)
+        if fault != .attached { live.nodes[job.vm]?.offlineCommand = fault == .wrongCommand ? ["/bin/true"] : command }
+        await cluster.replace(live)
+        if fault == .loseCreate { throw APIError(502, "ambiguous create") }
+    }
+
+    func start(_ id: String) throws -> JobFixture {
+        #expect(id == job?.vm)
+        starts += 1
+        if fault == .loseStart { throw APIError(502, "ambiguous start") }
+        return self
+    }
+
+    func wait() async throws -> Int32 {
+        if fault == .block { try await Task.sleep(for: .seconds(60)) }
+        return 17
+    }
+    func kill() async throws { Issue.record("unverified kill") }
+
+    func remove(_ id: String) async throws {
+        if fault == .failCleanup {
+            fault = .none
+            throw APIError(502, "interrupted cleanup")
+        }
+        #expect(id == job?.vm)
+        removed.append(id)
+        var live = await cluster.live
+        live.nodes[id] = nil
+        await cluster.replace(live)
+    }
+}
+
+private func withJob(_ fault: JobFixture.Fault, _ test: (JobFixture, Kubernetes, String) async throws -> Void)
+    async throws
+{
+    let root = try temporaryDirectory()
+    defer { try? FileManager.default.removeItem(atPath: root) }
+    let fixture = JobFixture(fault)
+    _ = try await fixture.cluster.client(root).run(createDev)
+    try await test(fixture, fixture.client(root), root)
+}
+
+private func runJob(_ client: Kubernetes) async throws -> Int32 {
+    try await client.isolatedRun("dev", pod: "sample", image: "alpine", command: ["/bin/false"])
+}
+
+@Test func kubernetesIsolatedExitAndIdempotentCleanup() async throws {
+    try await withJob(.none) { fixture, client, path in
+        #expect(try await runJob(client) == 17)
+        #expect(await fixture.phases == ["Running", "Failed"])
+        try await fixture.client(path).cleanIsolated("dev")
+        #expect(await fixture.removed.count == 1)
+        #expect(try client.record("dev").isolated == nil)
+    }
+}
+
+@Test func kubernetesIsolatedRefusesChangedPod() async throws {
+    for fault in [JobFixture.Fault.replacePod, .changeImage, .attached, .wrongCommand] {
+        try await withJob(fault) { fixture, client, _ in
+            await #expect(throws: APIError.self) { try await runJob(client) }
+            #expect(await fixture.starts == 0)
+            #expect(await fixture.removed.count == 1)
+            if fault == .replacePod { #expect(await fixture.phases.isEmpty) }
+        }
+    }
+}
+
+@Test func kubernetesIsolatedLostRepliesNeverReplay() async throws {
+    try await withJob(.loseStart) { fixture, client, _ in
+        await #expect(throws: APIError.self) { try await runJob(client) }
+        #expect(await fixture.starts == 1)
+        #expect(await fixture.removed.count == 1)
+    }
+    try await withJob(.loseCreate) { fixture, client, _ in
+        await #expect(throws: APIError.self) { try await runJob(client) }
+        await #expect(throws: APIError.self) { try await client.cleanIsolated("dev") }
+        #expect(await fixture.starts == 0)
+        #expect(await fixture.removed.isEmpty)
+    }
+}
+
+@Test func kubernetesIsolatedLeaseAndCancellation() async throws {
+    try await withJob(.block) { fixture, client, path in
+        let task = Task { try await runJob(client) }
+        defer { task.cancel() }
+        try await eventually { await fixture.phases == ["Running"] }
+        let other = fixture.client(path)
+        await #expect(throws: APIError.self) { try await other.cleanIsolated("dev") }
+        await #expect(throws: APIError.self) { try await runJob(other) }
+        await #expect(throws: APIError.self) { try await other.run(.delete("dev")) }
+        task.cancel()
+        await #expect(throws: CancellationError.self) { try await task.value }
+        #expect(await fixture.removed.count == 1)
+    }
+}
+
+@Test func kubernetesIsolatedRecoveryRejectsReplacementVM() async throws {
+    try await withJob(.failCleanup) { fixture, client, path in
+        await #expect(throws: APIError.self) { try await runJob(client) }
+        let reopened = fixture.client(path)
+        let job = try #require(try reopened.record("dev").isolated)
+        let live = await fixture.cluster.live
+        var changed = live
+        changed.nodes[job.vm]?.jobLabel = "other"
+        await fixture.cluster.replace(changed)
+        await #expect(throws: APIError.self) { try await reopened.cleanIsolated("dev") }
+        changed.nodes[job.vm] = .init(created: .distantFuture, isCluster: false, jobLabel: job.owner)
+        await fixture.cluster.replace(changed)
+        await #expect(throws: APIError.self) { try await reopened.cleanIsolated("dev") }
+        #expect(await fixture.removed.isEmpty)
+        await fixture.cluster.replace(live)
+        try await reopened.cleanIsolated("dev")
+        #expect(await fixture.removed == [job.vm])
+        #expect(await fixture.starts == 1)
+    }
+}

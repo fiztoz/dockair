@@ -43,6 +43,77 @@ private struct Command {
     }
 }
 
+/// Compare actual kernel boot IDs: a scheduling gate alone does not prove VM isolation.
+@Test(.enabled(if: enabled && ProcessInfo.processInfo.environment["DOCKAIR_TEST_K8S_ISOLATED"] == "1"))
+func nativeKubernetesIsolatedPod() async throws {
+    let env = ProcessInfo.processInfo.environment
+    let runtime = try #require(env["DOCKAIR_TEST_RUNTIME"])
+    let kubectl = try executablePath(env["DOCKAIR_TEST_KUBECTL"] ?? "kubectl")
+    let directory = try temporaryDirectory()
+    var environment = env.filter { ["PATH", "HOME", "USER", "TMPDIR"].contains($0.key) }
+    environment["DOCKAIR_HOME"] = directory
+    environment["DOCKAIR_CONTAINER"] = runtime
+    environment["KUBECONFIG"] = directory + "/unused"
+    let cli = ProcessRunner(binary: dockairBinary(), environment: environment)
+    let client = ProcessRunner(binary: kubectl, environment: environment)
+    let native = ProcessRunner(binary: runtime, environment: environment)
+    let name = "test-" + String(newID().prefix(10))
+    func text(_ data: Data) -> String {
+        String(decoding: data, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+    func run(_ args: [String]) async throws -> String {
+        text(try await cli.checked(["k8s"] + args, timeout: .seconds(800)))
+    }
+    do {
+        _ = try await run(["create", "--name", name, "--cpus", "2", "--memory", "3g"])
+        let path = try await run(["kubeconfig", name])
+        let options = ["--kubeconfig=" + path, "--cache-dir=" + directory + "/cache", "--request-timeout=15s"]
+        func pod(_ key: String) async throws -> JSON {
+            try JSON.decode(await client.checked(options + ["get", "pod/" + key, "-o", "json"]))
+        }
+        let node = try #require(
+            try await run(["status", name]).firstMatch(of: /Native name: (dockair-k8s-[a-f0-9-]+)/)?.1)
+        let boot = "/proc/sys/kernel/random/boot_id"
+        let nodeBoot = text(try await native.checked(["exec", String(node), "cat", boot]))
+        let image = "docker.io/library/python:3.12-alpine"
+        let probe = "import os; assert set(os.listdir('/sys/class/net')) <= {'lo'}; print(open('\(boot)').read())"
+        let job = ["isolated-run", name, "probe", image, "/usr/local/bin/python3", "-c", probe]
+        let guestBoot = try await run(job)
+        try #require(UUID(uuidString: nodeBoot) != nil && UUID(uuidString: guestBoot) != nil)
+        #expect(nodeBoot != guestBoot)
+        let result = try await pod("probe")
+        #expect(result["status"]["phase"] == "Succeeded")
+        #expect(result["spec"]["nodeName"] == .null)
+        let vm = try #require(result["status"]["message"].string.firstMatch(of: /dockair-job-[a-f0-9-]+/))
+        #expect(try await native.run(["inspect", String(vm.0)]).code != 0)
+        let failure = try await cli.run(["k8s", "isolated-run", name, "err", image, "/bin/sh", "-c", "exit 17"])
+        #expect(failure.code == 17)
+        #expect(try await pod("err")["status"]["phase"] == "Failed")
+        let runner = try Command(
+            dockairBinary(), ["k8s", "isolated-run", name, "wait", image, "/bin/sleep", "90"], environment)
+        defer { if runner.process.isRunning { runner.process.interrupt() } }
+        try await eventually {
+            guard runner.process.isRunning else { throw APIError(502, "isolated runner exited before cancellation") }
+            let current = try? await pod("wait")
+            return current?["status"]["phase"] == "Running"
+        }
+        #expect(try await cli.run(["k8s", "isolated-clean", name]).code != 0)
+        runner.process.interrupt()
+        #expect(try await runner.exit(.seconds(30)) != 0)
+        #expect(try await pod("wait")["status"]["phase"] == "Failed")
+        _ = try await run(["isolated-clean", name])
+        _ = try await run(["delete", name])
+    } catch {
+        if (try? await run(["isolated-clean", name])) != nil, (try? await run(["delete", name])) != nil {
+            try? FileManager.default.removeItem(atPath: directory)
+        } else {
+            Issue.record("preserved private cluster \(name) in \(directory)")
+        }
+        throw error
+    }
+    try FileManager.default.removeItem(atPath: directory)
+}
+
 /// One real VM, managed by separate CLI processes with a private ownership store.
 @Test(.enabled(if: enabled))
 func nativeKubernetesLifecycle() async throws {

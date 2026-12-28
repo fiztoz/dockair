@@ -27,6 +27,31 @@ dockair k8s delete dev
 
 **Limits.** One node, or one node with a single dedicated worker (`--workers 1`); host image sharing stays off. [Two-node recovery](#add-a-dedicated-worker) supports a stopped worker or both nodes stopped. Deleting a cluster deletes its workloads. [Local HTTP Ingress](#route-local-http-with-ingress) is opt-in. External load balancer addresses and clusters with several workers are not covered.
 
+## Run an offline job in a separate VM
+
+**Experimental since 0.24.0.** A normal Pod runs inside its node VM. The following command instead creates a scheduling-gated Pod in the default namespace and runs the specified command in a separate Apple VM on the Mac. No cluster-submitted command is accepted and there is no fallback to a worker. Use a trusted development cluster and a separate data directory. The example builds from source; with the 0.24.0 release, omit the build and set `da=dockair`. Do not let an older CLI rewrite its receipts.
+
+```sh
+export DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer
+xcrun swift build --product dockair
+(
+  set -eu
+  export DOCKAIR_HOME="$(mktemp -d /tmp/da-job.XXXXXX)"
+  echo "Keep this directory for recovery: $DOCKAIR_HOME"
+  da=.build/debug/dockair
+  "$da" k8s create --name lab
+  cfg=$("$da" k8s kubeconfig lab)
+  test -s "$cfg"
+  "$da" k8s isolated-run lab probe docker.io/library/python:3.12-alpine /bin/cat /proc/sys/kernel/random/boot_id
+  kubectl --kubeconfig="$cfg" get pod probe -o jsonpath='{.status.phase}{"\n"}'
+  "$da" k8s delete lab
+)
+```
+
+One foreground job per cluster, one container, one CPU and 512 MiB. Use a unique DNS label and an absolute guest executable. The Apple host image store is used, not the node store; the host may pull an image. Prefer a digest for repeatability. The VM has no network or DNS, host bind mounts or service account token. The full command is visible in the Pod; **do not put secrets in arguments**. Output goes to the terminal. The CLI returns the exit code and records Running, Succeeded or Failed in Pod status. The unbound Pod remains for inspection. This is not CRI, a RuntimeClass, or a scheduler: no CNI, volumes, Services, Kubernetes logs/exec, automatic restarts or resource accounting. Do not remove the scheduling gate or manually bind the Pod.
+
+**Interrupted run:** use the same CLI version and set DOCKAIR_HOME to the printed directory. Interrupt the original CLI first. Run `.build/debug/dockair k8s status lab`, then `.build/debug/dockair k8s isolated-clean lab`. Recovery removes only a verified VM, never reruns it, and marks an unfinished original Pod Failed/Interrupted. A deleted or replacement UID is not patched. Cluster deletion is blocked while a receipt remains. If the API is unavailable, restore cluster availability first. An interruption before recording the Pod UID may leave only a gated Pod. If creation was ambiguous and the creation time is missing, or identity changed, do not delete by name or discard the receipt. Inspect the native inventory and Pod UID manually. Do not run external native mutations concurrently: Apple does not support conditional deletion by creation date.
+
 ## Start a cluster after a reboot
 
 A cluster runs until it is deleted or Apple's service stops, for example when the Mac restarts. `dockair stop` does not affect it. `container start` cannot start it again, because Apple Container 1.8.0 hides cluster nodes from that command. For a two-node cluster, see [dedicated worker recovery](#add-a-dedicated-worker) below.

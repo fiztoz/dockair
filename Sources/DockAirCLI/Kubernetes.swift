@@ -8,6 +8,7 @@ struct KubernetesCommand: AsyncParsableCommand {
         commandName: "k8s", abstract: "Manage Apple Kubernetes clusters owned by this DockAir directory.",
         subcommands: [
             Create.self, List.self, Status.self, Kubeconfig.self, Start.self, Load.self, Forward.self, Delete.self,
+            IsolatedRun.self, IsolatedClean.self,
         ])
 
     struct Options: ParsableArguments {
@@ -100,6 +101,35 @@ struct KubernetesCommand: AsyncParsableCommand {
 
         func run() async throws {
             print(try await options.untilSignal(nil) { try await $0.load(name, images: images) })
+        }
+    }
+
+    struct IsolatedRun: AsyncParsableCommand {
+        static let configuration = CommandConfiguration(
+            commandName: "isolated-run", abstract: "Run a one-shot Pod in a separate offline VM (experimental).")
+        @OptionGroup var options: Options
+        @Argument var cluster: String
+        @Argument var pod: String
+        @Argument var image: String
+        @Argument(
+            parsing: .captureForPassthrough, help: "Absolute guest executable and arguments. Visible in the Pod spec.")
+        var command: [String]
+
+        func run() async throws {
+            let code = try await options.untilSignal("Stopping the isolated job…") {
+                try await $0.isolatedRun(cluster, pod: pod, image: image, command: command)
+            }
+            if code != 0 { throw ExitCode(code) }
+        }
+    }
+
+    struct IsolatedClean: AsyncParsableCommand {
+        static let configuration = CommandConfiguration(
+            commandName: "isolated-clean", abstract: "Reap the owned VM after an interrupted isolated-run.")
+        @OptionGroup var options: Options
+        @Argument var cluster: String
+        func run() async throws {
+            try await options.untilSignal(nil) { try await $0.cleanIsolated(cluster) }
         }
     }
 
