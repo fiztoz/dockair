@@ -30,8 +30,11 @@ export function retryPreview(id: string, sha: string, apply: boolean, api: API) 
     Array.isArray(job.steps) && job.steps.length === 0 && Array.isArray(job.labels) && job.labels.length === 1 &&
     ['macos-26', 'xcode-27'].includes(job.labels[0]), 'Not an unassigned, zero-step package job');
   const annotations = api(`check-runs/${job.id}/annotations`);
-  requireMatch(annotations.length === 1 && annotations[0].annotation_level === 'failure' &&
-    annotations[0].message === unavailable, 'Missing exact GitHub hosted runner allocation error');
+  const capacity = 'Due to capacity constraints, jobs targeting macOS arm64 runners may experience longer queue times.';
+  const failures = annotations.filter((a: any) => a.annotation_level === 'failure' && a.message === unavailable);
+  const notices = annotations.filter((a: any) => a.annotation_level === 'notice' && a.message === capacity);
+  requireMatch(failures.length === 1 && notices.length <= 1 && annotations.length === 1 + notices.length,
+    'Missing exact GitHub hosted runner allocation error or unexpected annotations');
   requireMatch(api('git/ref/heads/main').object.sha === sha && inspect() === attempt, 'Branch or attempt changed');
   // Target only the failed job and its dependencies downstream, never a whole run.
   if (apply) api(`actions/jobs/${job.id}/rerun`, 'POST');

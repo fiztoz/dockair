@@ -60,7 +60,9 @@ bun scripts/release/retry-preview.ts RUN_ID --apply
 ```
 
 The helper checks the run, SHA, unassigned package job, zero steps and exact
-allocation annotation. It refuses attempt four, tag pushes, other failures and
+allocation annotation. Only GitHub’s accompanying macOS ARM64 capacity notice
+(as on [attempt 1](https://github.com/fiztoz/dockair/actions/runs/52256643028/attempts/1))
+is also accepted. It refuses attempt four, tag pushes, other failures and
 partial listings. Only the package job and its downstream checks rerun. If the
 request times out, inspect Actions before doing anything else. Never run two
 retry helpers concurrently.

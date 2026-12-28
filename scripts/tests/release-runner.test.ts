@@ -67,6 +67,23 @@ test('preview retry is dry by default and targets just the unassigned job on app
   }
 });
 
+test('only the known ARM64 capacity notice may accompany the allocation failure', () => {
+  const { api, annotation, posts } = preview();
+  const notice = {
+    annotation_level: 'notice',
+    message: 'Due to capacity constraints, jobs targeting macOS arm64 runners may experience longer queue times.',
+  };
+  const check = (annotations: typeof notice[]) => retryPreview('42', sha, false, (path, method) =>
+    path === 'check-runs/23/annotations' ? annotations : api(path, method));
+  for (const invalid of [[notice], [annotation, annotation], [annotation, notice, notice],
+    [annotation, { ...notice, message: 'Unexpected notice' }], [annotation, { ...notice, annotation_level: 'warning' }]]) {
+    expect(() => check(invalid)).toThrow('allocation error');
+  }
+  expect(check([annotation, notice])).toContain('eligible');
+  expect(check([notice, annotation])).toContain('eligible');
+  expect(posts).toEqual([]);
+});
+
 test('never retry a tag, stale run, real failure, ambiguous cancellation or exhausted run', () => {
   const cases: Array<(fixture: ReturnType<typeof preview>) => void> = [
     f => { f.run.event = 'push'; }, f => { f.run.head_branch = 'v0.24.0'; },
