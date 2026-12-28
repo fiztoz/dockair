@@ -17,10 +17,12 @@ extension Gateway {
             let id = image["configuration"]["descriptor"]["digest"].string
             guard !id.isEmpty else { throw APIError(502, "image history has no image ID") }
             let images = try await runtime.images()
-            let tags = Set(
-                ([image] + images)
-                    .filter { $0["configuration"]["descriptor"]["digest"].string == id }
-                    .flatMap { imageRepoReferences($0["configuration"]["name"].string).tags.strings })
+            var tags = Set(imageRepoReferences(image["configuration"]["name"].string).tags.strings)
+            for candidate in images {
+                let configuration = candidate["configuration"]
+                guard configuration["descriptor"]["digest"].string == id else { continue }
+                tags.formUnion(imageRepoReferences(configuration["name"].string).tags.strings)
+            }
             rows[0]["Id"] = .string(id)
             rows[0]["Tags"] = tags.isEmpty ? .null : .strings(tags.sorted())
         }

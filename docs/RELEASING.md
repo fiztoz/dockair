@@ -41,8 +41,11 @@ hosted runner allocation error. Increasing a step timeout cannot fix that.
 By contrast, [run 52216737720](https://github.com/fiztoz/dockair/actions/runs/52216737720)
 obtained a Mac but timed out after Swift 6.3.3 had reported type-checking and
 concurrency errors. Check the first compiler diagnostics, not just the last
-annotation. Keep the volume lookup and shared cancellation state buildable
-with both Xcode versions.
+annotation. [Run 52221070633](https://github.com/fiztoz/dockair/actions/runs/52221070633)
+no longer showed those errors but stalled in the same compiler batch. Hosted
+tests give the Swift constraint solver a 15-second budget per expression to
+help locate pathological expressions. This is not a process watchdog; the
+30-minute test step limit still applies. Release compilation is unchanged.
 
 For a failed **manual preview** on the current main commit, use an up-to-date
 checkout, Bun and an authenticated GitHub CLI. Inspect first, then request at
