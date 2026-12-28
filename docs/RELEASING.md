@@ -38,6 +38,12 @@ Inspect the failed job, not just the workflow conclusion. In [preview
 GitHub cancelled packaging four times with no runner, no steps and an explicit
 hosted runner allocation error. Increasing a step timeout cannot fix that.
 
+By contrast, [run 52216737720](https://github.com/fiztoz/dockair/actions/runs/52216737720)
+obtained a Mac but timed out after Swift 6.3.3 had reported type-checking and
+concurrency errors. Check the first compiler diagnostics, not just the last
+annotation. Keep the volume lookup and shared cancellation state buildable
+with both Xcode versions.
+
 For a failed **manual preview** on the current main commit, use an up-to-date
 checkout, Bun and an authenticated GitHub CLI. Inspect first, then request at
 most one retry per invocation after capacity recovers:

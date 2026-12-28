@@ -285,11 +285,14 @@ extension Gateway {
                 throw conflict(
                     "a new owner VM needs a running project network and a supervisor that supports enrollment")
             }
-            let reservedDisks = Set(
-                existing.values.filter { $0["member"]["namespaceOwner"] != .string(owner) }
-                    .flatMap { $0["member"]["mounts"].array }
-                    .filter { $0["type"] == "volume" && $0["externalDirectory"] == .null }
-                    .map { $0["source"].string })
+            var reservedDisks = Set<String>()
+            for entry in existing.values where entry["member"]["namespaceOwner"] != .string(owner) {
+                for mount in entry["member"]["mounts"].array {
+                    if mount["type"] == "volume" && mount["externalDirectory"] == .null {
+                        reservedDisks.insert(mount["source"].string)
+                    }
+                }
+            }
             guard
                 !member["mounts"].array.contains(where: {
                     $0["type"] == "volume" && $0["externalDirectory"] == .null

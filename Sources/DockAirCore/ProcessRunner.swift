@@ -13,6 +13,11 @@ public struct CommandError: Error, Sendable, CustomStringConvertible {
 
 /// Runs command-line clients with bounded output, deadlines and cancellation.
 public struct ProcessRunner: Sendable {
+    // Swift 6.3 needs a shared reference for the lock captured by both pipe readers and cancellation.
+    private final class StopRequest: Sendable {
+        let asked = Mutex(false)
+    }
+
     public let binary: String
     public let environment: [String: String]?
     /// For a program that deletes its own files after SIGTERM: how long it may take to end before it is killed.
@@ -74,9 +79,9 @@ public struct ProcessRunner: Sendable {
                 try? stderr.fileHandleForWriting.close()
                 continuation.finish()
             }
-            let asked = Mutex(false)
+            let request = StopRequest()
             @Sendable func stop() {
-                let first = asked.withLock { asked in
+                let first = request.asked.withLock { asked in
                     guard process.isRunning, !asked else { return false }
                     asked = true
                     return true
