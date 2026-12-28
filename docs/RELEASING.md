@@ -31,6 +31,34 @@ and checks the installed CLI and package receipt against the release version.
 Native application and template runs are recorded
 separately. [Verification record](VERIFICATION.md)
 
+## When a preview cannot acquire a Mac
+
+Inspect the package job before retrying. GitHub cancelled [preview 52193586908](https://github.com/fiztoz/dockair/actions/runs/52193586908)
+before any step ran. A job cannot recover its own runner allocation failure.
+From a checkout of the current main commit, use Bun and an authenticated GitHub CLI:
+
+```sh
+bun scripts/release/retry-preview.ts RUN_ID
+bun scripts/release/retry-preview.ts RUN_ID --apply
+```
+
+The first command is read-only. The second requests a single rerun of the
+unassigned package job and its dependent checks. At most three attempts per
+run, including the original. Only manual previews of this repository's current
+main SHA qualify. The helper requires zero steps, no assigned runner and the
+exact allocation failure. It allows only the accompanying macOS ARM64 capacity
+notice seen on [this job](https://github.com/fiztoz/dockair/actions/runs/52256643028/attempts/1).
+Never run concurrent retries. After a request timeout check Actions before
+trying anything else. A refused retry requires investigation, not a fresh
+workflow dispatch to reset the counter.
+
+Keep packaging on Xcode 27.2. The alternate macOS 26 build [timed out after
+compilation began](https://github.com/fiztoz/dockair/actions/runs/52256643028/attempts/2):
+147 core files completed, but not `ImageImport.swift`. This is not an allocation
+failure. Do not switch compilers, retry test failures, substitute local assets
+or move tags to bypass verification. The separate macOS 26 **installer** job
+uses the built downloads and does not compile the package.
+
 ## Recheck an existing preview
 
 To repeat the macOS 26 download and installer checks without rebuilding, run
