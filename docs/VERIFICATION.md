@@ -1,5 +1,19 @@
 # Swift verification record
 
+## Phase 5 verification for 0.24.0
+
+- **Kubernetes:** Apple Container 1.8.0's stock worker did not expose /dev/kvm. Two disposable Apple guests with and without the virtualization option also lacked the device on this setup. This is not a claim about all guest kernels. The [host-run prototype](KUBERNETES.md#run-an-offline-job-in-a-separate-vm) passed five offline tests and nativeKubernetesIsolatedPod (49.512 s, then 48.402 s with the native attachment and command checks enabled). The job boot ID differed from the node’s, only loopback was allowed, and the Pod stayed unbound. Checked success, exit 17, active-lease rejection, interrupt and cleanup. The initial status patch failed: both kubectl clients rejected escaped JSON slashes during YAML parsing. Server dry-runs isolated the difference. Encoding unescaped paths let isolated-clean recover the original Pod as Failed/Interrupted and the test cluster was deleted.
+- **[Desktop](DESKTOP.md):** nativeDesktopFleet passed in 15.092 s with a private socket and disposable offline VM. The first run caught the gateway's 501 for log timestamps. The corrected request returned the marker. Verified live stats, rename, stable Orchard URL, stop, restart and removal. Orchard was not installed; no window navigation was tested.
+- **[Cloud](CLOUD.md):** the first Linux compile exposed an Objective-C-only equality call in configuration checking. After switching to sorted JSON, Swift 6.2.4 on aarch64 Linux built the client and passed 12 scripted socket tests offline. The thirteenth test, nativeCloudHypervisor, compiled but was skipped: no KVM device. No real Linux VMM boot or cloud-provider run is claimed.
+
+Run the native macOS checks separately with the Apple service running and a real kubectl. These use private state and may pull images:
+
+~~~sh
+export DOCKAIR_DEFAULT_NETWORK_ANCHOR=0 DOCKAIR_TEST_RUNTIME="$(command -v container)"
+DOCKAIR_TEST_K8S=1 DOCKAIR_TEST_K8S_ISOLATED=1 DOCKAIR_TEST_KUBECTL="$(command -v kubectl)" make test-native FILTER=nativeKubernetesIsolatedPod
+DOCKAIR_TEST_DESKTOP=1 make test-native FILTER=nativeDesktopFleet
+~~~
+
 ## Unflushed node files after a power loss
 
 December 27, 2026 (UTC), macOS 27.3.1, Apple Container 1.8.0, Kubernetes v1.35.5. The routine native tests use `systemctl poweroff --force --force` inside the VM. That is gentler than a power loss: in one trial, and in three with a raw `reboot` system call, writes that were never synced survived. For this experiment only, the test harness sent SIGKILL to the VM process holding the disposable node's files. The checked-in tests do not signal host VM processes: process lookup and signalling are not atomic.

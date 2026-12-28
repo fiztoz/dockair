@@ -4,9 +4,11 @@ A working Docker Engine API gateway for **Apple Container 1.8.x** on Apple Silic
 
 DockAir is an independent project. It is not affiliated with Apple or Docker, and it is not a complete Docker Engine. The [compatibility contract](docs/COMPATIBILITY.md) is the support boundary. See [Contributing](CONTRIBUTING.md), [Security](SECURITY.md) and the [Apache License 2.0](LICENSE).
 
-This repository started as [research](docs/README.md). DockAir 0.23.0 requires **Apple Container 1.8.x** (Swift packages pinned to apple/container 1.8.0 and apple/containerization 0.60.1). For **1.7.x**, use the [DockAir 0.21.0 release](https://github.com/fiztoz/dockair/releases/tag/v0.21.0).
+This repository started as [research](docs/README.md). DockAir 0.24.0 requires **Apple Container 1.8.x** (Swift packages pinned to apple/container 1.8.0 and apple/containerization 0.60.1). For **1.7.x**, use the [DockAir 0.21.0 release](https://github.com/fiztoz/dockair/releases/tag/v0.21.0).
 
-**New in 0.23.0:** Add a [dedicated Kubernetes worker](docs/KUBERNETES.md#add-a-dedicated-worker) with `dockair k8s create --name dev --workers 1`. `dockair k8s start dev` can recover the worker alone or both stopped VMs. `create`, `load` and `start` now flush node files before reporting success. Clusters still default to one node with no optional add-ons.
+**New in 0.24.0:** Run a [foreground Kubernetes job in its own offline Apple VM](docs/KUBERNETES.md#run-an-offline-job-in-a-separate-vm). The release CLI includes `isolated-run` and `isolated-clean`. Normal Pods still share their node VM.
+
+**Since 0.23.0:** Add a [dedicated Kubernetes worker](docs/KUBERNETES.md#add-a-dedicated-worker) with `dockair k8s create --name dev --workers 1`. `dockair k8s start dev` can recover the worker alone or both stopped VMs. `create`, `load` and `start` now flush node files before reporting success. Clusters still default to one node with no optional add-ons.
 
 0.22.1 added reconnection after Apple’s API service returns and recovery of eligible workloads when Apple loses their start times. 0.22.0 introduced `dockair k8s` for local Kubernetes clusters, resolved reused image names exactly, and added support for saving images that were pulled for one platform. Since 0.20.0 DockAir adds `docker system df`, `docker image save` and `history`, container sizes, and every Docker Engine 26.1 `docker ps` filter with recency and limits. DockAir 0.20.0 remains the Apple Container 1.6.x release, and 0.19.0 the 1.3.x release. Compose container recreation and Docker-driver builds from local native images, including the Dev Containers CLI UID-derived image workflow, remain available. Native Dev Containers checks cover 35 unchanged ARM64 templates and two Conda/PostgreSQL projects with a corrected data-volume mount. Journaled Linux ext4 volumes let PostgreSQL/Redis Testcontainers modules use their default data paths. Buildx's Docker driver, Ryuk cleanup, automatic ports, multiple networks with scoped DNS, supervision and terminal recovery remain available. The roadmap still has open goals for full Docker/Compose/Buildx compatibility and the GPU proxy. The [compatibility contract](docs/COMPATIBILITY.md) is the source of truth for shipped behavior.
 
@@ -21,6 +23,14 @@ DockAir defaults to stock Apple Container. The Compose command builds and runs s
 ## Local Kubernetes
 
 `dockair k8s create --name dev` starts a single-node Apple Kubernetes cluster with a private kubeconfig, and `--workers 1` adds a dedicated worker VM; `dockair k8s list`, `status`, `kubeconfig` and `delete` manage it, and `dockair k8s start dev` recovers a stopped cluster or just its worker. `dockair k8s load dev myapp:dev` copies a local image into the cluster, so pods run it without a registry, and `dockair k8s forward dev web 8080:80` opens a Service at `http://127.0.0.1:8080`. Clusters created this way belong to one DockAir data directory and are deleted only after an ownership check. See [Local Kubernetes](docs/KUBERNETES.md) for the verifier that runs a DockAir-built image without a registry, [static](docs/KUBERNETES.md#keep-data-across-pod-replacement-and-node-restarts) or [dynamically provisioned](docs/KUBERNETES.md#provision-a-volume-on-demand) node-local volumes, a [Helm chart](docs/KUBERNETES.md#use-helm-with-a-private-kubeconfig) that serves the same data after both VMs restart, and [local HTTP Ingress](docs/KUBERNETES.md#route-local-http-with-ingress).
+
+## Phase 5 experiments
+
+- [One offline job per Apple VM](docs/KUBERNETES.md#run-an-offline-job-in-a-separate-vm): submit a foreground job explicitly. Normal Kubernetes Pods still share a node VM.
+- [Linux Cloud Hypervisor client](docs/CLOUD.md): build `dockair-cloud` to manage one VM over a private local socket.
+- [DockAir Desktop and Orchard](docs/DESKTOP.md): monitor CPU, memory and logs, confirm start/stop, or open the selected native container in Orchard.
+
+The Linux client and desktop companion are source builds only, not included in the macOS downloads.
 
 ## Install for everyday use
 
