@@ -1,5 +1,9 @@
 # Implementation architecture
 
+## Progress deadlines
+
+The image-pull watchdog samples both elapsed and awake time and claims a stall under the same lock as progress reports. A report that wins the lock refreshes the deadline; an earlier idle sample cannot cancel the operation afterward. The five-minute idle limit and thirty-second awake minimum are unchanged. The boundary test advances both clocks explicitly so a delayed test task cannot masquerade as a stalled download.
+
 ## Filesystem changes
 
 `ContainerDiff.swift` validates `GET /containers/{id}/changes`, ownership/state, mount exclusions and strict Docker change rows. Like top/archive, diff reads hold the mutation gate using the dispatcher's nonempty-path-segment semantics, including trailing/repeated slashes. `ContainerRuntime.containerChanges` defaults to `501`; `NativeContainerDiff.swift` implements it without treating tar exports or OCI layer digests as path diffs.

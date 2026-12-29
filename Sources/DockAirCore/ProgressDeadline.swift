@@ -27,7 +27,7 @@ func withProgressDeadline<T: Sendable>(
             Task {
                 while !state.isFinished {
                     try? await Task.sleep(for: min(poll, idle))
-                    if hasStalled(idle: state.idleTime, limit: idle), state.finish() {
+                    if state.finishIfStalled(limit: idle) {
                         work.cancel()
                         continuation.resume(throwing: stalled())
                     }
@@ -49,16 +49,32 @@ func hasStalled(idle: (total: Duration, awake: Duration), limit: Duration) -> Bo
     idle.total >= limit && idle.awake >= min(limit, .seconds(30))
 }
 
-private final class ProgressDeadlineState: @unchecked Sendable {
+final class ProgressDeadlineState: @unchecked Sendable {
+    typealias Sample = (total: ContinuousClock.Instant, awake: SuspendingClock.Instant)
     private let lock = NSLock()
-    private var last = (total: ContinuousClock.now, awake: SuspendingClock.now)
+    private let now: @Sendable () -> Sample
+    private var last: Sample
+
+    init(now: @escaping @Sendable () -> Sample = { (.now, .now) }) {
+        self.now = now
+        last = now()
+    }
+
     private var cancelled: ContinuousClock.Instant?
     private var finished = false
     var isFinished: Bool { lock.withLock { finished } }
-    var idleTime: (total: Duration, awake: Duration) {
-        lock.withLock { (ContinuousClock.now - last.total, SuspendingClock.now - last.awake) }
+    // Never claim a timeout using an idle sample taken before a concurrent progress report.
+    func finishIfStalled(limit: Duration) -> Bool {
+        lock.withLock {
+            guard !finished else { return false }
+            let current = now()
+            let idle = (current.total - last.total, current.awake - last.awake)
+            guard hasStalled(idle: idle, limit: limit) else { return false }
+            finished = true
+            return true
+        }
     }
-    func progressed() { lock.withLock { last = (.now, .now) } }
+    func progressed() { lock.withLock { last = now() } }
     func cancel() { lock.withLock { cancelled = .now } }
     func wasCancelled(before instant: ContinuousClock.Instant) -> Bool {
         lock.withLock { cancelled.map { $0 < instant } ?? false }

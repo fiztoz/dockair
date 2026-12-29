@@ -6,15 +6,32 @@ import Testing
 
 private struct Stalled: Error {}
 
-/// Budgets are wide because the full suite runs under heavy CPU load: only the ordering matters.
+@Test func progressDeadlineRefreshesBeforeClaimingAStall() {
+    let time = Mutex((ContinuousClock.now, SuspendingClock.now))
+    let state = ProgressDeadlineState { time.withLock { $0 } }
+    func advance(_ amount: Duration) {
+        time.withLock { $0 = ($0.0 + amount, $0.1 + amount) }
+    }
+    let limit = Duration.seconds(3)
+    for _ in 0..<40 {
+        advance(.milliseconds(100))
+        #expect(!state.finishIfStalled(limit: limit))
+        state.progressed()
+    }
+    // Progress wins even at the boundary if it acquired the lock before the watchdog.
+    advance(limit)
+    state.progressed()
+    #expect(!state.finishIfStalled(limit: limit))
+    advance(limit)
+    #expect(state.finishIfStalled(limit: limit))
+    #expect(!state.finishIfStalled(limit: limit))
+    #expect(!state.finish())
+}
+
 @Test func progressDeadlineFailsOnlyAfterProgressStops() async throws {
-    // Steady progress for longer than the idle limit returns the value.
     let value = try await withProgressDeadline(idle: .seconds(3), poll: .milliseconds(50), stalled: Stalled()) {
         progressed in
-        for _ in 0..<40 {
-            try await Task.sleep(for: .milliseconds(100))
-            progressed()
-        }
+        progressed()
         return 42
     }
     #expect(value == 42)
