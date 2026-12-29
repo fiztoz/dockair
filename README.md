@@ -4,17 +4,19 @@ A working Docker Engine API gateway for **Apple Container 1.8.x** on Apple Silic
 
 DockAir is an independent project. It is not affiliated with Apple or Docker, and it is not a complete Docker Engine. The [compatibility contract](docs/COMPATIBILITY.md) is the support boundary. See [Contributing](CONTRIBUTING.md), [Security](SECURITY.md) and the [Apache License 2.0](LICENSE).
 
-This repository started as [research](docs/README.md). DockAir 0.25.0 requires **Apple Container 1.8.x** (Swift packages pinned to apple/container 1.8.0 and apple/containerization 0.60.1). For **1.7.x**, use the [DockAir 0.21.0 release](https://github.com/fiztoz/dockair/releases/tag/v0.21.0).
+This repository started as [research](docs/README.md). DockAir 0.26.0 requires **Apple Container 1.8.x** (Swift packages pinned to apple/container 1.8.0 and apple/containerization 0.60.1). For **1.7.x**, use the [DockAir 0.21.0 release](https://github.com/fiztoz/dockair/releases/tag/v0.21.0).
 
-**New in 0.25.0:** `dockair start` checks runtime readiness. Use `dockair serve --wait-for-runtime` for foreground startup during an interrupted connection, `dockair resources` for guest memory and bundle sizes, and `dockair k8s doctor NAME` for read-only diagnostics. Add `--repair` only to request cluster start recovery.
+**New in 0.26.0:** [Open a local LoadBalancer](docs/KUBERNETES.md#open-a-local-loadbalancer) on loopback. The Service keeps its existing NodePorts and status. The image-pull watchdog now checks for a stall and claims the timeout under one lock.
 
-**Unreleased:** [Keep data across isolated job VMs](docs/KUBERNETES.md#keep-data-across-isolated-jobs) with an explicitly created 1 GiB Apple disk. Pass `--volume NAME` to mount it at `/data`. This is local storage, not a Kubernetes PVC.
+**Since 0.25.0:** `dockair start` checks runtime readiness. Use `dockair serve --wait-for-runtime` for foreground startup during an interrupted connection, `dockair resources` for guest memory and bundle sizes, and `dockair k8s doctor NAME` for read-only diagnostics. Add `--repair` only to request cluster start recovery.
 
-**Unreleased:** [Forward one guest TCP port](docs/KUBERNETES.md#forward-a-port-to-an-isolated-job) with `dockair k8s isolated-forward lab web :8080`. The VM stays offline. Other local processes can connect while the forward runs.
+**New in 0.26.0:** [Keep data across isolated job VMs](docs/KUBERNETES.md#keep-data-across-isolated-jobs) with an explicitly created 1 GiB Apple disk. Pass `--volume NAME` to mount it at `/data`. This is local storage, not a Kubernetes PVC.
 
-**Unreleased:** [Run a command inside an active isolated job VM](docs/KUBERNETES.md#run-a-command-inside-a-running-job) with `dockair k8s isolated-exec lab ticker /bin/hostname`. Use `-i` for stdin, without a TTY.
+**New in 0.26.0:** [Forward one guest TCP port](docs/KUBERNETES.md#forward-a-port-to-an-isolated-job) with `dockair k8s isolated-forward lab web :8080`. The VM stays offline. Other local processes can connect while the forward runs.
 
-**Unreleased:** Read a running [isolated job’s combined output](docs/KUBERNETES.md#read-a-running-jobs-output) with `dockair k8s isolated-logs lab probe --tail 20 -f`. No output is retained by DockAir after cleanup.
+**New in 0.26.0:** [Run a command inside an active isolated job VM](docs/KUBERNETES.md#run-a-command-inside-a-running-job) with `dockair k8s isolated-exec lab ticker /bin/hostname`. Use `-i` for stdin, without a TTY.
+
+**New in 0.26.0:** Read a running [isolated job’s combined output](docs/KUBERNETES.md#read-a-running-jobs-output) with `dockair k8s isolated-logs lab probe --tail 20 -f`. No output is retained by DockAir after cleanup.
 
 **Since 0.24.0:** Run a [foreground Kubernetes job in its own offline Apple VM](docs/KUBERNETES.md#run-an-offline-job-in-a-separate-vm). The release CLI includes `isolated-run` and `isolated-clean`. Normal Pods still share their node VM.
 
@@ -129,7 +131,7 @@ DockAir’s executable, gateway, runtime adapter and unit tests are Swift; exist
 | `dockair k8s start NAME` | Restart a stopped cluster or recover only its dedicated worker. [Start a cluster](docs/KUBERNETES.md#start-a-cluster-after-a-reboot) |
 | `dockair k8s doctor NAME` | [Check cluster health](docs/KUBERNETES.md#check-cluster-health) without changes. Add `--repair` to run start recovery and check again. |
 | `dockair k8s load NAME IMAGE...` | Copy local ARM64 images into every node of the cluster, so pods can run them without a registry. [Run a local image](docs/KUBERNETES.md#run-a-local-image) |
-| `dockair k8s load-balancer NAME SERVICE [-n NAMESPACE] [--ephemeral]` | **Unreleased:** Open [all TCP ports of a LoadBalancer](docs/KUBERNETES.md#open-a-local-loadbalancer) together on `127.0.0.1`, without assigning an external IP. |
+| `dockair k8s load-balancer NAME SERVICE [-n NAMESPACE] [--ephemeral]` | **New in 0.26.0:** Open [all TCP ports of a LoadBalancer](docs/KUBERNETES.md#open-a-local-loadbalancer) together on `127.0.0.1`, without assigning an external IP. |
 | `dockair k8s forward NAME SERVICE [HOST:]PORT [-n NAMESPACE]` | Open a TCP Service on `127.0.0.1` until interrupted or until the cluster is deleted. [Services from the Mac](docs/KUBERNETES.md#reach-services-from-the-mac) |
 | `dockair compose up -d --wait` / `down` | Build a missing local service image, start the project and wait for health. Use `up -d --wait --build` after changing a Dockerfile or its inputs. [Runnable example](examples/compose-build/compose.yaml) · [Project options](docs/COMPOSE.md) |
 | `dockair compose stop [SERVICE…]` | Stop selected services while retaining their containers, files and volumes. Resume them with `up -d`. [Stop and resume](docs/COMPOSE.md#stop-and-resume-services) |

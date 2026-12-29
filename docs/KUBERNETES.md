@@ -52,16 +52,16 @@ One foreground job per cluster, one container, one CPU and 512 MiB. Use a unique
 
 ### Scheduling and runtime classes
 
-**Unreleased:** DockAir rejects an isolated Pod if admission adds a `runtimeClassName`, changes `schedulerName: dockair-isolated`, removes or changes the sole `dockair.local/isolated` gate, or binds the Pod. Rejection of the create response happens before DockAir records a job or creates a VM. The API server may already have stored the Pod. Inspect it with the cluster's explicit kubeconfig and check admission policies before trying again. Do not remove the gate to get past the error.
+**Since 0.26.0:** DockAir rejects an isolated Pod if admission adds a `runtimeClassName`, changes `schedulerName: dockair-isolated`, removes or changes the sole `dockair.local/isolated` gate, or binds the Pod. Rejection of the create response happens before DockAir records a job or creates a VM. The API server may already have stored the Pod. Inspect it with the cluster's explicit kubeconfig and check admission policies before trying again. Do not remove the gate to get past the error.
 
 The gate delays scheduling. The scheduler name does not install a scheduler, and a RuntimeClass only selects a handler that must already work on the node. Neither authorizes host execution. DockAir runs only the command submitted locally through `isolated-run`; it does not watch the cluster for work or fall back to node execution. Use trusted development clusters: a privileged actor can bind a Pod independently of DockAir.
 
 ### Keep data across isolated jobs
 
-**Unreleased, source build only.** Use an existing disposable cluster, the same private `DOCKAIR_HOME` and a fresh Pod name for each job. The optional disk belongs to this cluster, not to an individual Pod. Without `--volume` the VM still has no data mount.
+**Since 0.26.0.** Use an existing disposable cluster, the same private `DOCKAIR_HOME` and a fresh Pod name for each job. The optional disk belongs to this cluster, not to an individual Pod. Without `--volume` the VM still has no data mount.
 
 ```sh
-da=.build/debug/dockair
+da=dockair
 image=docker.io/library/python:3.12-alpine
 "$da" k8s isolated-volume create lab cache
 "$da" k8s isolated-volume list lab
@@ -77,28 +77,28 @@ After an interrupted operation, inspect `isolated-volume list`. A `missing` disk
 
 ### Read a running job’s output
 
-**Unreleased, source build only.** Start a long-running job with the checkout CLI. For example, with an existing disposable cluster named `lab`:
+**Since 0.26.0.** Start a long-running job with the 0.26.0 CLI. For example, with an existing disposable cluster named `lab`:
 
 ```sh
-.build/debug/dockair k8s isolated-run lab ticker docker.io/library/python:3.12-alpine   /bin/sh -c 'for i in 1 2 3 4 5 6; do echo "$i"; sleep 5; done'
+dockair k8s isolated-run lab ticker docker.io/library/python:3.12-alpine   /bin/sh -c 'for i in 1 2 3 4 5 6; do echo "$i"; sleep 5; done'
 ```
 
-In a second terminal, use the same `DOCKAIR_HOME` and checkout. Once the Pod is Running:
+In a second terminal, use the same `DOCKAIR_HOME` and CLI version. Once the Pod is Running:
 
 ```sh
-.build/debug/dockair k8s isolated-logs lab ticker
-.build/debug/dockair k8s isolated-logs lab ticker --tail 2 --follow
+dockair k8s isolated-logs lab ticker
+dockair k8s isolated-logs lab ticker --tail 2 --follow
 ```
 
 The first command prints a snapshot. The second prints the last two lines and follows new bytes. Use `--tail 0 -f` for new output only. Ctrl-C in the reader leaves the job running. Treat the raw combined output as untrusted. This reads the VM log, not `kubectl logs`. Start the reader before the VM exits: cleanup removes the log, even though the Pod remains.
 
 ### Run a command inside a running job
 
-**Unreleased, source build only.** While the ticker above is running, use another terminal with the same checkout and `DOCKAIR_HOME`:
+**Since 0.26.0.** While the ticker above is running, use another terminal with the same CLI version and `DOCKAIR_HOME`:
 
 ```sh
-.build/debug/dockair k8s isolated-exec lab ticker /bin/cat /proc/sys/kernel/random/boot_id
-printf 'hello\n' | .build/debug/dockair k8s isolated-exec -i lab ticker /bin/cat
+dockair k8s isolated-exec lab ticker /bin/cat /proc/sys/kernel/random/boot_id
+printf 'hello\n' | dockair k8s isolated-exec -i lab ticker /bin/cat
 ```
 
 Use an absolute guest executable. Arguments after the executable are passed through, not interpreted by a host shell. Only `-i` attaches stdin. There is no TTY. Output and errors go to separate streams; the CLI returns the guest command’s exit code. This is local access to the same offline VM, not `kubectl exec`. The command inherits the job’s guest user, environment and working directory. It can modify the workload and its files, so run only trusted commands and do not pass secrets.
@@ -107,32 +107,32 @@ The original foreground runner must still be active. Ctrl-C requests termination
 
 ### Forward a port to an isolated job
 
-**Unreleased, source build only.** On an existing disposable cluster, start a service in a new isolated job. The example serves an empty directory rather than the guest filesystem:
+**Since 0.26.0.** On an existing disposable cluster, start a service in a new isolated job. The example serves an empty directory rather than the guest filesystem:
 
 ```sh
-.build/debug/dockair k8s isolated-run lab web docker.io/library/python:3.12-alpine /bin/sh -c 'mkdir /tmp/demo && exec /usr/local/bin/python3 -m http.server 8080 --bind 127.0.0.1 --directory /tmp/demo'
+dockair k8s isolated-run lab web docker.io/library/python:3.12-alpine /bin/sh -c 'mkdir /tmp/demo && exec /usr/local/bin/python3 -m http.server 8080 --bind 127.0.0.1 --directory /tmp/demo'
 ```
 
-Once the service is listening, run this in a second terminal with the same checkout and `DOCKAIR_HOME`:
+Once the service is listening, run this in a second terminal with the same CLI version and `DOCKAIR_HOME`:
 
 ```sh
-.build/debug/dockair k8s isolated-forward lab web :8080
+dockair k8s isolated-forward lab web :8080
 ```
 
 Use the printed host port with `curl --noproxy '*' http://127.0.0.1:HOST_PORT/`. Use `18080:8080` for a fixed host port or `8080` for the same port on both sides. The announcement confirms the host listener, not guest readiness. Ctrl-C in the forwarding terminal stops the forward, not the original job. Stop the original job separately when finished.
 
 The listener is **not authenticated**. Other local processes can reach this guest service. Use only trusted development workloads. Each accepted connection runs a helper using `/usr/local/bin/python3` (Python 3.8+ with the standard library) in the VM. It connects only to guest IPv4 loopback. One connection runs at a time; a long-lived client can block the next. A failed helper ends the forward without replay. No guest network adapter, DNS, outbound access, Service, CNI or Kubernetes port-forward API is added.
 
-**Interrupted run:** use the same CLI version and set DOCKAIR_HOME to the printed directory. Interrupt the original CLI first. Run `.build/debug/dockair k8s status lab`, then `.build/debug/dockair k8s isolated-clean lab`. Recovery removes only a verified VM and never reruns it. The 0.25.0 CLI saves a known exit code before cleanup. If cleanup fails, `isolated-clean` uses that receipt to finish the original Pod as `Succeeded/ExitCode0` or `Failed/ExitCodeN` for a nonzero code. Without a saved result (including 0.24.0 receipts), an unfinished Pod becomes `Failed/Interrupted`. Already terminal Pods keep their status. A deleted or replacement UID is not patched. Cluster deletion is blocked while a receipt remains. If the API is unavailable, restore cluster availability first. An interruption before recording the Pod UID may leave only a gated Pod. If creation was ambiguous and the creation time is missing, or identity changed, do not delete by name or discard the receipt. Inspect the native inventory and Pod UID manually. Do not run external native mutations concurrently: Apple does not support conditional deletion by creation date.
+**Interrupted run:** use the same CLI version and set DOCKAIR_HOME to the printed directory. Interrupt the original CLI first. Run `dockair k8s status lab`, then `dockair k8s isolated-clean lab`. Recovery removes only a verified VM and never reruns it. Since 0.25.0 the CLI saves a known exit code before cleanup. If cleanup fails, `isolated-clean` uses that receipt to finish the original Pod as `Succeeded/ExitCode0` or `Failed/ExitCodeN` for a nonzero code. Without a saved result (including 0.24.0 receipts), an unfinished Pod becomes `Failed/Interrupted`. Already terminal Pods keep their status. A deleted or replacement UID is not patched. Cluster deletion is blocked while a receipt remains. If the API is unavailable, restore cluster availability first. An interruption before recording the Pod UID may leave only a gated Pod. If creation was ambiguous and the creation time is missing, or identity changed, do not delete by name or discard the receipt. Inspect the native inventory and Pod UID manually. Do not run external native mutations concurrently: Apple does not support conditional deletion by creation date.
 
 ### Recover an isolated job after a cluster outage
 
-**Unreleased:** A worker outage alone need not stop the separate job VM. If the control plane becomes unavailable, DockAir can no longer verify the Pod. The VM and attached sessions can end before DockAir can update Pod status. A stale Running Pod is not proof that its VM still exists.
+**Since 0.26.0:** A worker outage alone need not stop the separate job VM. If the control plane becomes unavailable, DockAir can no longer verify the Pod. The VM and attached sessions can end before DockAir can update Pod status. A stale Running Pod is not proof that its VM still exists.
 
 Use the original private `DOCKAIR_HOME` and the same CLI build. After the foreground runner exits, check the cluster first. If an owned worker or both nodes stopped, use `doctor --repair` to resume startup, including after an interrupted `start`. Do not use repair to override ownership errors. Once the API is healthy, finish cleanup and check the disk:
 
 ```sh
-da=.build/debug/dockair
+da=dockair
 "$da" k8s status lab
 "$da" k8s doctor lab
 # Only to restart stopped nodes in this owned cluster:
@@ -343,7 +343,7 @@ Unlike `kubectl port-forward`, which stays on one pod and ends with it, connecti
 
 ## Open a local LoadBalancer
 
-**Unreleased.** For an existing `type: LoadBalancer` Service, run one foreground command for all its ports:
+**Since 0.26.0.** For an existing `type: LoadBalancer` Service, run one foreground command for all its ports:
 
 ```sh
 # Choose a free loopback port for each Service port, including 80 and 443.

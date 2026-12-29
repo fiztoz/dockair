@@ -85,15 +85,17 @@ Declining runtime/Docker prerequisites still permits installing the binary for l
 
 ## Upgrading DockAir on Apple Container 1.8.x
 
-DockAir 0.25.0 includes experimental [isolated jobs](KUBERNETES.md#run-an-offline-job-in-a-separate-vm). Finish them or run `dockair k8s isolated-clean NAME` before downgrading. DockAir 0.23.0 and earlier can discard job ownership records when rewriting the cluster store. The desktop and Linux clients are separate source builds.
+DockAir 0.26.0 includes experimental [isolated jobs](KUBERNETES.md#run-an-offline-job-in-a-separate-vm). Finish them or run `dockair k8s isolated-clean NAME` before downgrading. DockAir 0.23.0 and earlier can discard job ownership records when rewriting the cluster store. The desktop and Linux clients are separate source builds.
+
+**Before rolling back from 0.26.0:** Do not use 0.25.0 or older to change a cluster store containing [isolated volumes](KUBERNETES.md#keep-data-across-isolated-jobs). Older writers can discard their ownership records. Keep a compatible CLI and the original data directory until all jobs are cleaned up and any disk data you need is saved. Deleting a disk destroys its contents.
 
 Restart the DockAir gateway after replacing the CLI so `dockair resources` and the new readiness checks use the same version. `dockair start` does not wait for a stopped Apple service. For supervised foreground use, `dockair serve --wait-for-runtime` retries interrupted health connections without starting Apple Container. Finish isolated-job cleanup before rollback: 0.24.0 cannot preserve the new exit-code field.
 
-DockAir 0.25.0 keeps existing single-node Kubernetes clusters. If you create a [two-node cluster](KUBERNETES.md#add-a-dedicated-worker), do not use DockAir 0.22.2 or older to manage clusters in the same data directory. Creating or deleting a cluster with the older CLI can erase the worker's ownership record and prevent the newer CLI from starting or deleting the two-node cluster.
+DockAir 0.26.0 keeps existing single-node Kubernetes clusters. If you create a [two-node cluster](KUBERNETES.md#add-a-dedicated-worker), do not use DockAir 0.22.2 or older to manage clusters in the same data directory. Creating or deleting a cluster with the older CLI can erase the worker's ownership record and prevent the newer CLI from starting or deleting the two-node cluster.
 
 ## Upgrading from Apple Container 1.7.x
 
-Get the new DockAir first: download the 0.25.0 installer or archive, or run `make build` in an updated checkout. Keep the old DockAir binary and signed 1.7.1 installer available for rollback. Schedule downtime: stopping Apple's service stops running workloads. After checking for active containers, clusters and builds, stop DockAir and then Apple Container. Install the signed 1.8.0 package using macOS Installer and authenticate there. Do not reset the runtime or replace the kernel. Then start the new service:
+Get the new DockAir first: download the 0.26.0 installer or archive, or run `make build` in an updated checkout. Keep the old DockAir binary and signed 1.7.1 installer available for rollback. Schedule downtime: stopping Apple's service stops running workloads. After checking for active containers, clusters and builds, stop DockAir and then Apple Container. Install the signed 1.8.0 package using macOS Installer and authenticate there. Do not reset the runtime or replace the kernel. Then start the new service:
 
 ```sh
 container system start --disable-kernel-install --timeout 30
