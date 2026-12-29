@@ -222,6 +222,8 @@ Inspection uses private APFS clones, read-only mounts and a network-disabled hel
 
 ## Resource usage and filesystem export
 
+**Unreleased:** Run `dockair resources` for a snapshot of this gateway’s native containers, sorted by name. `MEMORY` and `LIMIT` come from the running guest, not macOS process memory. `BUNDLE` includes the VM root disk and logs, not just changed files. Stopped containers still show disk usage. A dash means unavailable, not zero. Use `dockair resources --json` for integer bytes or `null`. Both the CLI and gateway must support this command.
+
 ```sh
 docker stats                           # live table for running containers
 docker stats --no-stream               # one primed sample

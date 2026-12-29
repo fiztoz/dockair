@@ -1,5 +1,9 @@
 # Swift verification record
 
+## Native container resource report (unreleased)
+
+`ResourceReportTests.swift` distinguishes zero from unknown, checks ownership and simulates VM replacement while a disk measurement is pending. `nativeDockerContainerSize` used the checkout CLI, a private gateway and one cached, network-disabled Alpine VM. The table and JSON reported the running VM, with positive guest usage, limit and bundle size. After exit both memory fields were null. The stopped bundle measurement matched Apple’s disk usage, Docker inspect and the container list and disk usage API. The test removed the VM.
+
 ## Kubernetes diagnostics (unreleased)
 
 Returning native status alone missed an unavailable API, absent or stale DNS Pods and a stale worker proxy in fixtures. `kubernetesDoctorChecksWithoutMutationsAndRepairsOnlyOnRequest` checks read-only operation, single-node start and proxy repair, and refusal to operate on a replacement VM. The worker fixture checks the failing proxy stage.

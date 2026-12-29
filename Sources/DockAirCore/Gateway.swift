@@ -166,6 +166,8 @@ public actor Gateway {
                 "Experimental": false,
             ])
         case "GET /info": return try await info()
+        case "GET /dockair/resources":
+            return try await resourceReport(request)
         case "GET /dockair/status":
             do {
                 let health = try await runtime.health()

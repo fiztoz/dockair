@@ -59,6 +59,7 @@ DockAir targets macOS and Apple's container stack. Swift lets it use public nati
 | ContainerTaskFilter.swift | Moby's exact boolean `is-task` parser, validated before native reads; `true` selects nothing because DockAir has no Swarm tasks. `isolation` is accepted without a matcher, as on Moby's Linux daemon |
 | ContainerStateFilter.swift | Validated Docker status/exit-code list policy; active status implies all states, exit codes require observed run/ownership evidence and never use inspect's unknown fallback |
 | ContainerSize.swift | Optional size parsing and container inspection; shared ownership-checked bundle accounting for list, inspect and system df, with zero-on-unavailable fallback and cancellation between measurements |
+| ResourceReport.swift | DockAir-only snapshot of native records, optional guest and disk measurements, and post-sample identity checks independent of Docker’s zero fallbacks |
 | ContainerUpdate.swift | Store-only restart-policy updates, request validation and pending-retry reassessment |
 | ContainerPrune.swift | Validated label/age selection and sequential non-forcing removal of quiescent managed containers |
 | Networks.swift (`listVolumes`) | Validates the volume-specific `dangling` boolean before reading the store. Only when active, indexes the snapshot’s persisted mount names, independent of container state, to select referenced or unreferenced volumes. No storage accounting or native inventory call. |

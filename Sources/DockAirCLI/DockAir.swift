@@ -8,7 +8,8 @@ import Foundation
         commandName: "dockair", abstract: "Docker Engine gateway for Apple Container, written in Swift.",
         version: dockAirVersion,
         subcommands: [
-            GuestWatch.self, Start.self, Serve.self, Stop.self, Status.self, Environment.self, Doctor.self, Build.self,
+            GuestWatch.self, Start.self, Serve.self, Stop.self, Status.self, Resources.self, Environment.self,
+            Doctor.self, Build.self,
             Sandbox.self, BuildKit.self, Compose.self, KubernetesCommand.self,
             HostDNS.self, UserSocket.self, SystemSocket.self, Version.self,
             CollectLogs.self, PodSeedVolume.self, PodUnpackImage.self,

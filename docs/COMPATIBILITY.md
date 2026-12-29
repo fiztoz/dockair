@@ -1,5 +1,7 @@
 # DockAir 0.24.0 compatibility contract
 
+**Unreleased resource report:** `dockair resources [--json]` reads `GET /dockair/resources` on the selected gateway. The `containers` array contains `id`, `name`, `state`, `memoryUsageBytes`, `memoryLimitBytes` and `diskBytes`. Measurements are nonnegative integers or `null`. The memory fields are guest statistics, not host RSS. Disk is Apple’s bundle measurement, not a writable diff or reclaimable total. The report excludes shared LinuxPod members, Kubernetes nodes, external VMs, images and separate volumes. A missing VM is `dead`; ambiguous ownership or a changed sample is `unverified`. Inventory failure fails the request. Measurements are sequential, not an atomic snapshot. Docker API fields are unchanged.
+
 **Unreleased startup changes:** `dockair start` requires a ready runtime, not just a live Docker socket. `dockair serve --wait-for-runtime` waits indefinitely on interrupted startup connections until Apple Container responds or you stop the process. Other errors still fail. Neither command starts Apple Container.
 
 **Unreleased workload recovery:** If DockAir loses the exit notification but Apple still reports the same owned run as stopped with its original start time, `always` and `unless-stopped` can now restart it. A manual stop still suppresses retries. The unknown exit code (`-1`) does not trigger `on-failure`.
