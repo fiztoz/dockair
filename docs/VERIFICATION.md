@@ -1,5 +1,11 @@
 # Swift verification record
 
+## Installer-only preview recovery (unreleased)
+
+Read-only replay of attempts [one](https://github.com/fiztoz/dockair/actions/runs/52264819926/attempts/1) and [two](https://github.com/fiztoz/dockair/actions/runs/52264819926/attempts/2) of the 0.24.0 manual preview selected the same attempt-one upload despite different package job IDs. Both verifier jobs had zero steps and no assigned runner. The final successful preview is not eligible. No live rerun was requested during this check.
+
+Offline tests in `scripts/tests/release-runner.test.ts` cover both carried and newly built packages, allocation-only failures, missing or changed artifacts, stale confirmation, and lost POST responses. The fake API records the target job and rejects unintended calls. These tests do not provision runners or verify GitHub capacity.
+
 ## Native container resource report (unreleased)
 
 `ResourceReportTests.swift` distinguishes zero from unknown, checks ownership and simulates VM replacement while a disk measurement is pending. `nativeDockerContainerSize` used the checkout CLI, a private gateway and one cached, network-disabled Alpine VM. The table and JSON reported the running VM, with positive guest usage, limit and bundle size. After exit both memory fields were null. The stopped bundle measurement matched Apple’s disk usage, Docker inspect and the container list and disk usage API. The test removed the VM.

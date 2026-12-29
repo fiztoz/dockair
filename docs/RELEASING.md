@@ -52,6 +52,32 @@ Never run concurrent retries. After a request timeout check Actions before
 trying anything else. A refused retry requires investigation, not a fresh
 workflow dispatch to reset the counter.
 
+### When only the installer could not acquire a Mac
+
+If packaging succeeded but the **macOS 26 installer** job never acquired a runner,
+use the separate installer mode from a checkout of current `main`:
+
+```sh
+bun scripts/release/retry-preview.ts RUN_ID --installer
+# After checking the printed job, artifact name, ID and SHA-256 against Actions:
+bun scripts/release/retry-preview.ts RUN_ID --installer --apply 'JOB_ID:ARTIFACT_ID:sha256:HEX_DIGEST'
+```
+
+Copy the complete value after `Confirmation:` from the dry run. The digest is
+GitHub's artifact archive digest, not a checksum of the individual installer.
+The helper requires an unsigned package, a skipped draft, and exactly one
+unexpired upload from the same run, commit and package upload step. GitHub can
+assign a new job ID to a carried package; its artifact keeps the original build
+attempt suffix. The helper checks the prior attempt and rechecks artifact
+metadata before requesting only the failed verifier job. The verifier still
+downloads the original named artifact and checks its contents on macOS 26.
+
+The three-attempt budget is **shared** with packaging. Do not run concurrent
+retries: GitHub does not atomically bind a rerun to the inspected metadata.
+If the request times out, inspect Actions rather than repeating it. Neither
+mode accepts tagged releases, signing jobs, actual build or installer failures,
+or a completed successful preview. No verification gate is bypassed.
+
 Keep packaging on Xcode 27.2. The alternate macOS 26 build [timed out after
 compilation began](https://github.com/fiztoz/dockair/actions/runs/52256643028/attempts/2):
 147 core files completed, but not `ImageImport.swift`. This is not an allocation

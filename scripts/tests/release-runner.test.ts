@@ -102,6 +102,115 @@ test('never retry a tag, stale run, real failure, ambiguous cancellation or exha
   }
 });
 
+// Preview 52264819926: attempt two carried the successful package forward
+// with a different job ID but the same upload time and attempt-one artifact.
+function installerPreview(attempt = 1, built = 1) {
+  const base = preview(attempt);
+  const repo = { ...base.run.repository, id: 123 };
+  const run = { ...base.run, repository: repo, head_repository: repo };
+  const job = {
+    ...base.job, run_id: 42, head_sha: sha, labels: ['macos-26'],
+    name: 'Test release downloads on macOS 26 / Test release downloads on macOS 26',
+  };
+  const upload = {
+    name: 'Run actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02', conclusion: 'success',
+    started_at: '2026-12-28T10:00:24Z', completed_at: '2026-12-28T10:00:26Z',
+  };
+  const pkg = {
+    ...job, id: 24, name: 'package', conclusion: 'success', runner_id: 123, labels: ['xcode-27'],
+    steps: [
+      { name: 'Sign and notarize tagged build', conclusion: 'skipped' },
+      { name: 'Build unsigned installer', conclusion: 'success' },
+      { name: 'Verify installer and per-user archive', conclusion: 'success' }, upload,
+    ],
+  };
+  const draft = { ...job, id: 25, name: 'draft', conclusion: 'skipped' };
+  const listing = { total_count: 3, jobs: [job, pkg, draft] };
+  const artifact = {
+    id: 65, name: `DockAir-0.24.0-macos-arm64-42-${built}`, digest: 'sha256:' + 'c'.repeat(64),
+    expired: false, size_in_bytes: 123, created_at: upload.completed_at, expires_at: '2099-01-01T00:00:00Z',
+    workflow_run: { id: 42, head_sha: sha, head_branch: 'main', repository_id: 123, head_repository_id: 123 },
+  };
+  const artifacts = { total_count: 1, artifacts: [artifact] };
+  const original = structuredClone({ total_count: 3, jobs: listing.jobs.map(j => ({ ...j, id: j.id + 10, run_attempt: 1 })) });
+  if (built === 2) {
+    // A skipped workflow call has no nested job suffix.
+    Object.assign(original.jobs[0], { name: 'Test release downloads on macOS 26', conclusion: 'skipped', labels: [] });
+    Object.assign(original.jobs[1], { conclusion: 'cancelled', runner_id: 0, runner_name: '', steps: [] });
+  }
+  function api(path: string, method?: 'POST') {
+    if (method) return base.api(path, method);
+    if (path === 'actions/runs/42') return run;
+    if (path === `actions/runs/42/attempts/${attempt}/jobs`) return listing;
+    if (path === 'actions/runs/42/attempts/1/jobs') return original;
+    if (path === 'actions/runs/42/artifacts') return artifacts;
+    if (path === 'check-runs/33/annotations' || path === 'check-runs/34/annotations') return [base.annotation];
+    return base.api(path);
+  }
+  const confirmation = `23:65:${artifact.digest}`;
+  return { ...base, run, job, pkg, draft, listing, original, upload, artifact, artifacts, api, confirmation };
+}
+
+test('installer recovery is explicit and only reruns the unassigned verifier with the original upload', () => {
+  for (const [attempt, built] of [[1, 1], [2, 1], [2, 2]]) {
+    const f = installerPreview(attempt, built);
+    const options = { version: '0.24.0' };
+    expect(() => retryPreview('42', sha, true, f.api)).toThrow();
+    const dry = retryPreview('42', sha, false, f.api, options);
+    expect(dry).toContain(f.artifact.name);
+    expect(dry).toContain(f.confirmation);
+    expect(() => retryPreview('42', sha, true, f.api, options)).toThrow();
+    expect(f.posts).toEqual([]);
+    retryPreview('42', sha, true, f.api, { ...options, confirmation: f.confirmation });
+    expect(f.posts).toEqual(['actions/jobs/23/rerun']);
+  }
+});
+
+test('installer retries reject stale, signed, ambiguous or already executed jobs and artifacts', () => {
+  const changes: Array<(f: ReturnType<typeof installerPreview>) => void> = [
+    f => { f.run.event = 'push'; }, f => { f.run.run_attempt = 3; }, f => { f.head.sha = 'b'.repeat(40); },
+    f => { f.job.id++; }, f => { f.job.name = 'verify'; }, f => { f.job.labels = ['xcode-27']; },
+    f => { f.job.runner_name = 'assigned'; }, f => { f.job.steps.push({ conclusion: 'failure' }); },
+    f => { f.annotation.message = 'installer failed'; }, f => { f.draft.conclusion = 'failure'; },
+    f => { f.pkg.conclusion = 'failure'; }, f => { f.pkg.steps[0].conclusion = 'success'; },
+    f => { f.pkg.steps[1].conclusion = 'skipped'; }, f => { f.upload.conclusion = 'failure'; },
+    f => { f.listing.total_count++; }, f => { f.artifacts.total_count++; }, f => { f.artifacts.artifacts = []; },
+    f => { f.artifact.expired = true; }, f => { f.artifact.expires_at = '2026-12-28T10:00:27Z'; },
+    f => { f.artifact.name = 'DockAir-0.24.0-macos-arm64-42-3'; }, f => { f.artifact.size_in_bytes = 0; },
+    f => { f.artifact.workflow_run.head_sha = 'b'.repeat(40); }, f => { f.artifact.workflow_run.id++; },
+    f => { f.artifact.workflow_run.repository_id++; }, f => { f.artifact.id++; },
+    f => { f.artifact.digest = 'sha256:' + 'd'.repeat(64); }, f => { f.artifact.created_at = '2026-12-28T12:00:00Z'; },
+    f => { f.original.jobs[0].conclusion = 'failure'; }, f => { f.original.jobs[1].conclusion = 'failure'; },
+  ];
+  for (const change of changes) {
+    const f = installerPreview(2);
+    change(f);
+    expect(() => retryPreview('42', sha, true, f.api, { version: '0.24.0', confirmation: f.confirmation })).toThrow();
+    expect(f.posts).toEqual([]);
+  }
+});
+
+test('attempt-two packaging cannot conceal an earlier build failure', () => {
+  const f = installerPreview(2, 2);
+  f.original.jobs[1].steps.push({ name: 'Build unsigned installer', conclusion: 'failure' });
+  expect(() => retryPreview('42', sha, true, f.api, { version: '0.24.0', confirmation: f.confirmation })).toThrow();
+  expect(f.posts).toEqual([]);
+});
+
+test('installer apply rechecks the artifact and never repeats an ambiguous request', () => {
+  for (const replace of [true, false]) {
+    const f = installerPreview();
+    let reads = 0;
+    expect(() => retryPreview('42', sha, true, (path, method) => {
+      if (path.endsWith('/artifacts') && ++reads === 2 && replace) f.artifact.id++;
+      const response = f.api(path, method);
+      if (method) throw new Error('ambiguous POST');
+      return response;
+    }, { version: '0.24.0', confirmation: f.confirmation })).toThrow();
+    expect(f.posts).toEqual(replace ? [] : ['actions/jobs/23/rerun']);
+  }
+});
+
 test('a concurrent rerun or an ambiguous POST result never leads to a second request', () => {
   const f = preview();
   expect(() => retryPreview('42', sha, true, (path, method) => {
