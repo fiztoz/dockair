@@ -17,6 +17,12 @@ public struct KubernetesForward: Sendable {
                 throw invalid("invalid Kubernetes Service or namespace name: \(name)")
             }
         }
+        self.service = service
+        self.namespace = namespace
+        (hostPort, port) = try Self.parsePorts(ports)
+    }
+
+    static func parsePorts(_ ports: String) throws -> (Int, Int) {
         let parts = ports.split(separator: ":", omittingEmptySubsequences: false)
         let numbers = parts.map { $0.allSatisfy(\.isASCII) && $0.first?.isNumber == true ? Int($0) ?? -1 : -1 }
         guard (1...2).contains(parts.count), let port = numbers.last, (1...65535).contains(port) else {
@@ -26,10 +32,7 @@ public struct KubernetesForward: Sendable {
         guard (0...65535).contains(hostPort), hostPort > 0 || parts[0].isEmpty else {
             throw invalid("use HOST:PORT, PORT or :PORT with ports from 1 to 65535")
         }
-        self.service = service
-        self.namespace = namespace
-        self.hostPort = hostPort
-        self.port = port
+        return (hostPort, port)
     }
 }
 

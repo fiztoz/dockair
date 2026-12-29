@@ -99,9 +99,30 @@ func nativeKubernetesIsolatedPod() async throws {
         let failed = try await pod("err")
         #expect(failed["status"]["phase"] == "Failed")
         #expect(failed["status"]["reason"] == "ExitCode17")
-        let emit = "cat \(boot); echo first; echo second >&2; while true; do sleep 1; echo tick; done"
+        let emit = #"""
+            import socket, sys, threading, time
+            server = socket.socket()
+            server.bind(('127.0.0.1', 8080))
+            server.listen()
+            print(open('/proc/sys/kernel/random/boot_id').read().strip())
+            print('first')
+            print('second', file=sys.stderr)
+            def ticker():
+                while True:
+                    time.sleep(1)
+                    print('tick')
+            threading.Thread(target=ticker, daemon=True).start()
+            while True:
+                conn, _ = server.accept()
+                with conn:
+                    conn.sendall(b'!')
+                    data = conn.makefile('rb').read()
+                    if data:
+                        conn.sendall(data[::-1])
+            """#
         let runner = try Command(
-            dockairBinary(), ["k8s", "isolated-run", name, "wait", image, "/bin/sh", "-c", emit], environment)
+            dockairBinary(), ["k8s", "isolated-run", name, "wait", image, "/usr/local/bin/python3", "-u", "-c", emit],
+            environment)
         defer { if runner.process.isRunning { runner.process.interrupt() } }
         try await eventually {
             guard runner.process.isRunning else { throw APIError(502, "isolated runner exited before cancellation") }
@@ -153,6 +174,25 @@ func nativeKubernetesIsolatedPod() async throws {
         #expect(try await session.exit(.seconds(10)) == 130)
         let gone = try await cli.run(execute + ["/bin/sh", "-c", "test ! -d /proc/\(guestPID)"])
         #expect(gone.code == 0)
+        let forward = try Command(dockairBinary(), ["k8s", "isolated-forward", name, "wait", ":8080"], environment)
+        defer { if forward.process.isRunning { forward.process.interrupt() } }
+        let port = try await forward.port()
+        for length in [5, 131_072] {
+            let bytes = Data((0..<length).map { UInt8(truncatingIfNeeded: $0) })
+            let result = try await exchange(port, bytes)
+            try #require(result.count == bytes.count + 1)
+            #expect(result.first == 33 && result.dropFirst().elementsEqual(bytes.reversed()))
+        }
+        let openClient = try connected(port)
+        defer { close(openClient) }
+        var greeting: UInt8 = 0
+        try #require(recv(openClient, &greeting, 1, 0) == 1 && greeting == 33)
+        let interfaces = try await cli.checked(execute + ["/bin/ls", "/sys/class/net"])
+        #expect(text(interfaces) == "lo")
+        forward.process.interrupt()
+        #expect(try await forward.exit(.seconds(10)) == 130)
+        #expect(refuses(port))
+        #expect(recv(openClient, &greeting, 1, 0) == 0)
         #expect(runner.process.isRunning)
         #expect(try await pod("wait")["status"]["phase"] == "Running")
         #expect(try await cli.run(["k8s", "isolated-clean", name]).code != 0)

@@ -38,7 +38,7 @@ private struct Backend {
     }
 }
 
-private func connected(_ port: Int, receiveBuffer: Int32? = nil) throws -> Int32 {
+func connected(_ port: Int, receiveBuffer: Int32? = nil) throws -> Int32 {
     let fd = socket(AF_INET, SOCK_STREAM, 0)
     if var size = receiveBuffer {
         setsockopt(fd, SOL_SOCKET, SO_RCVBUF, &size, socklen_t(MemoryLayout<Int32>.size))
@@ -64,7 +64,7 @@ private func connected(_ port: Int, receiveBuffer: Int32? = nil) throws -> Int32
 }
 
 /// Writes everything, half-closes, then reads the reply to the end, optionally starting late.
-private func exchange(_ port: Int, _ payload: Data, readAfter delay: TimeInterval = 0) async throws -> Data {
+func exchange(_ port: Int, _ payload: Data, readAfter delay: TimeInterval = 0) async throws -> Data {
     try await withCheckedThrowingContinuation { continuation in
         DispatchQueue.global().async {
             continuation.resume(
@@ -82,7 +82,7 @@ private func exchange(_ port: Int, _ payload: Data, readAfter delay: TimeInterva
     }
 }
 
-private func refuses(_ port: Int) -> Bool {
+func refuses(_ port: Int) -> Bool {
     guard let fd = try? connected(port) else { return true }
     close(fd)
     return false

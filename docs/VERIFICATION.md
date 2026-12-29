@@ -16,6 +16,12 @@ Returning native status alone missed an unavailable API, absent or stale DNS Pod
 
 `nativeKubernetesDedicatedWorker` passed in 149.9 seconds on a disposable two-node cluster. After a forced guest shutdown, `doctor` exited nonzero and the cluster remained degraded. `doctor --repair` recovered the worker. Its boot ID changed while the control plane’s did not. A new Pod reached the Service by name on its first attempt, and a fresh diagnostic passed. This was a guest shutdown, not a host reboot.
 
+## Isolated job TCP forwarding (unreleased)
+
+The initial native test timed out reading a six-byte reply through the shared socket. Two probes received the correct bytes but no EOF, both with an immediate client half-close and after reading the guest greeting first. Instrumentation showed SHUT_RDWR returning ENOTCONN (57) with a valid descriptor. SHUT_WR returned success and both clients received EOF in about 0.35 seconds.
+
+After removing instrumentation, `nativeKubernetesIsolatedPod` passed in 51.4 seconds on a fresh cluster. Two sequential clients half-closed after 5 and 131,072 binary bytes and received the greeting and reversed payload. A third connection received a greeting before sending data. Interrupting the forward closed that client and listener while the job stayed Running. The VM listed only `lo`. No test VMs remained. Offline tests reject malformed mappings and a changed job receipt before exec registration. This is not CNI or Kubernetes API forwarding.
+
 ## Isolated job exec (unreleased)
 
 The abandoned-runner regression restored a Running Pod and matching VM, then held only the ordinary cleanup lease. The first implementation incorrectly returned guest exit 23. With a runner-only lock, the fixture rejects exec before process registration. Other tests cover replacement between registration and start, lost start replies, cancellation and malformed commands.

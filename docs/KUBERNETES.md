@@ -80,6 +80,24 @@ Use an absolute guest executable. Arguments after the executable are passed thro
 
 The original foreground runner must still be active. Ctrl-C requests termination of the exec process, not the job or its entire process tree. A lost connection can leave the outcome unknown. Inspect the job before retrying anything with side effects.
 
+### Forward a port to an isolated job
+
+**Unreleased, source build only.** On an existing disposable cluster, start a service in a new isolated job. The example serves an empty directory rather than the guest filesystem:
+
+```sh
+.build/debug/dockair k8s isolated-run lab web docker.io/library/python:3.12-alpine /bin/sh -c 'mkdir /tmp/demo && exec /usr/local/bin/python3 -m http.server 8080 --bind 127.0.0.1 --directory /tmp/demo'
+```
+
+Once the service is listening, run this in a second terminal with the same checkout and `DOCKAIR_HOME`:
+
+```sh
+.build/debug/dockair k8s isolated-forward lab web :8080
+```
+
+Use the printed host port with `curl --noproxy '*' http://127.0.0.1:HOST_PORT/`. Use `18080:8080` for a fixed host port or `8080` for the same port on both sides. The announcement confirms the host listener, not guest readiness. Ctrl-C in the forwarding terminal stops the forward, not the original job. Stop the original job separately when finished.
+
+The listener is **not authenticated**. Other local processes can reach this guest service. Use only trusted development workloads. Each accepted connection runs a helper using `/usr/local/bin/python3` (Python 3.8+ with the standard library) in the VM. It connects only to guest IPv4 loopback. One connection runs at a time; a long-lived client can block the next. A failed helper ends the forward without replay. No guest network adapter, DNS, outbound access, Service, CNI or Kubernetes port-forward API is added.
+
 **Interrupted run:** use the same CLI version and set DOCKAIR_HOME to the printed directory. Interrupt the original CLI first. Run `.build/debug/dockair k8s status lab`, then `.build/debug/dockair k8s isolated-clean lab`. Recovery removes only a verified VM and never reruns it. The 0.25.0 CLI saves a known exit code before cleanup. If cleanup fails, `isolated-clean` uses that receipt to finish the original Pod as `Succeeded/ExitCode0` or `Failed/ExitCodeN` for a nonzero code. Without a saved result (including 0.24.0 receipts), an unfinished Pod becomes `Failed/Interrupted`. Already terminal Pods keep their status. A deleted or replacement UID is not patched. Cluster deletion is blocked while a receipt remains. If the API is unavailable, restore cluster availability first. An interruption before recording the Pod UID may leave only a gated Pod. If creation was ambiguous and the creation time is missing, or identity changed, do not delete by name or discard the receipt. Inspect the native inventory and Pod UID manually. Do not run external native mutations concurrently: Apple does not support conditional deletion by creation date.
 
 ## Check cluster health

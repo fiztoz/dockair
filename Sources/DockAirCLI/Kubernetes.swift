@@ -8,7 +8,8 @@ struct KubernetesCommand: AsyncParsableCommand {
         commandName: "k8s", abstract: "Manage Apple Kubernetes clusters owned by this DockAir directory.",
         subcommands: [
             Create.self, List.self, Status.self, Kubeconfig.self, Start.self, Load.self, Forward.self, Delete.self,
-            IsolatedRun.self, IsolatedLogs.self, IsolatedExec.self, IsolatedClean.self, Doctor.self,
+            IsolatedRun.self, IsolatedLogs.self, IsolatedExec.self, IsolatedForward.self, IsolatedClean.self,
+            Doctor.self,
         ])
 
     struct Options: ParsableArguments {
@@ -178,6 +179,26 @@ struct KubernetesCommand: AsyncParsableCommand {
                     stdout: .standardOutput, stderr: .standardError)
             }
             if code != 0 { throw ExitCode(code) }
+        }
+    }
+
+    struct IsolatedForward: AsyncParsableCommand {
+        static let configuration = CommandConfiguration(
+            commandName: "isolated-forward",
+            abstract: "Forward one TCP loopback connection at a time to an isolated VM (experimental).",
+            discussion: "Requires /usr/local/bin/python3 in the guest. Other local processes can connect.")
+        @OptionGroup var options: Options
+        @Argument var cluster: String
+        @Argument var pod: String
+        @Argument(help: "HOST:PORT, PORT for the same port on both sides, or :PORT for a free port.") var ports: String
+
+        func run() async throws {
+            try await options.untilSignal(nil) { clusters in
+                try await clusters.isolatedForward(cluster, pod: pod, ports: ports) { port in
+                    print("Forwarding \(port)")
+                    fflush(stdout)
+                }
+            }
         }
     }
 

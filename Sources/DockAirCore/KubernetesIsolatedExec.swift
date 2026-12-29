@@ -44,10 +44,19 @@ extension Kubernetes {
         }
         try prepare(readOnly: true)
         let original = try record(name)
-        guard let job = original.isolated, job.name == pod, job.created != nil, job.exitCode == nil,
-            let prepareExec = runtime.podVM?.prepareExec
-        else { throw conflict("expected an active isolated job for this Pod") }
+        guard let job = original.isolated, job.name == pod else {
+            throw conflict("expected an active isolated job for this Pod")
+        }
         let request = IsolatedExecRequest(command: command, stdin: stdin, stdout: stdout, stderr: stderr)
+        return try await runIsolatedExec(name, original, job, request)
+    }
+
+    func runIsolatedExec(_ name: String, _ original: Record, _ job: IsolatedPod, _ request: IsolatedExecRequest)
+        async throws -> Int32
+    {
+        guard job.created != nil, job.exitCode == nil, let prepareExec = runtime.podVM?.prepareExec else {
+            throw conflict("expected a running isolated VM")
+        }
         try await checkExecTarget(name, original, job)
         let process = try await prepareExec(job, request)
         // Registration does not run the executable. Recheck after the name-based XPC lookup.
@@ -75,7 +84,7 @@ extension Kubernetes {
         }
     }
 
-    private func checkExecTarget(_ name: String, _ original: Record, _ job: IsolatedPod) async throws {
+    func checkExecTarget(_ name: String, _ original: Record, _ job: IsolatedPod) async throws {
         guard try await activeJob(name, original, job) else { throw conflict("isolated job is not running") }
         let current = try record(name)
         guard current.uuid == original.uuid, current.isolated?.nonce == job.nonce,

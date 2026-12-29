@@ -262,6 +262,43 @@ private func execJob(_ client: Kubernetes, pod: String = "sample", command: [Str
         "dev", pod: pod, command: command, stdin: nil, stdout: .nullDevice, stderr: .nullDevice)
 }
 
+@Test func kubernetesIsolatedForwardPinsOriginalJob() async throws {
+    try await withJob(.block) { fixture, client, path in
+        let task = Task { try await runJob(client) }
+        defer { task.cancel() }
+        try await eventually { await fixture.phases == ["Running"] }
+        let other = fixture.client(path, exec: JobExec(.normal))
+        for mapping in ["0:80", "1:0", "0.0.0.0:8000:80", ":65536", ":80/udp", ":-3"] {
+            await #expect(throws: APIError.self) {
+                try await other.isolatedForward("dev", pod: "sample", ports: mapping) { _ in Issue.record("bound") }
+            }
+        }
+        let (ports, sink) = AsyncStream<Int>.makeStream()
+        let forward = Task {
+            defer { sink.finish() }
+            try await other.isolatedForward("dev", pod: "sample", ports: ":8080") { line in
+                if let match = line.firstMatch(of: #/^127\.0\.0\.1:([0-9]+) -> /#), let port = Int(match.1) {
+                    sink.yield(port)
+                }
+            }
+        }
+        defer { forward.cancel() }
+        let port = try #require(await ports.first { _ in true })
+        let saved = try client.load()
+        var changed = saved
+        let old = try #require(saved["dev"]?.isolated)
+        changed["dev"]?.isolated = IsolatedPod(name: old.name, uid: UUID(), nonce: UUID(), image: old.image)
+        try client.save(changed)
+        if let fd = try? connected(port) { close(fd) }
+        await #expect(throws: APIError.self) { try await forward.value }
+        #expect(refuses(port))
+        #expect(await fixture.execCreates == 0)
+        try client.save(saved)
+        task.cancel()
+        await #expect(throws: CancellationError.self) { try await task.value }
+    }
+}
+
 @Test func kubernetesIsolatedExecGuardsAndExitCode() async throws {
     try await withJob(.block) { fixture, client, path in
         let task = Task { try await runJob(client) }
