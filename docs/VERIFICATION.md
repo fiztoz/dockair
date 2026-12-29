@@ -16,6 +16,16 @@ Returning native status alone missed an unavailable API, absent or stale DNS Pod
 
 `nativeKubernetesDedicatedWorker` passed in 149.9 seconds on a disposable two-node cluster. After a forced guest shutdown, `doctor` exited nonzero and the cluster remained degraded. `doctor --repair` recovered the worker. Its boot ID changed while the control plane’s did not. A new Pod reached the Service by name on its first attempt, and a fresh diagnostic passed. This was a guest shutdown, not a host reboot.
 
+## Isolated jobs across a two-node outage (unreleased)
+
+`nativeKubernetesIsolatedRecovery` passed in 98.5 seconds on a private two-node Apple Container cluster. An offline Python VM appended a unique marker and boot ID to a named disk, synced it, and served a loopback connection. After forced guest shutdown of the worker, the existing connection exchanged data and a new attached command read the writer's boot ID. The log follower and original attached command were still running.
+
+After shutdown of the control plane, the runner, follower, exec and relay exited, the client disconnected and the listener closed. The relay exit 137 and failed node-side Pod GET occurred during this interruption. The VM was absent, but the original Pod UID and job nonce remained recorded. Disk deletion was refused. Interrupting `start` between node boots returned 130. A fresh `doctor --repair` completed recovery with new boot IDs for both nodes and retained the receipt. Two cleanup calls left the original Pod Failed/Interrupted. A different VM read exactly one marker and writer boot ID before explicit disk deletion. No test cluster, job VM or disk remained. This tests forced guest shutdown, not a Mac reboot, Apple service restart or unsynced write durability.
+
+The offline `kubernetesIsolatedVolumeSurvivesInterruptedCleanup` fixture covers a different outcome: exit 17 was known before an injected terminal status failure. Cleanup from a fresh client preserved ExitCode17 and the disk, without starting or removing the VM twice.
+
+With real `DOCKAIR_TEST_RUNTIME` and `DOCKAIR_TEST_KUBECTL` paths and the cached `docker.io/library/python:3.12-alpine` image, run `DOCKAIR_TEST_K8S=1 DOCKAIR_TEST_K8S_JOB_RECOVERY=1 make test-native FILTER=nativeKubernetesIsolatedRecovery`.
+
 ## Local LoadBalancer (unreleased)
 
 `KubernetesForwardTests` passed 18 tests. The new two-port test failed against the unsupported stub. It then exposed a premature NIO `isActive` check that blocked both clients before child initialization completed. Removing that check restored binary half-close exchanges. The existing refusal test counted two callbacks instead of one with a new optional closure parameter; keeping the original overload restored its callback behavior. Additional fixtures cover same-name UID replacement before a connection, idle spec changes, fixed and ephemeral ports, unsupported configurations, rollback on a busy second port, cancellation and deletion.

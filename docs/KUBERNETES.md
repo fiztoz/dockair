@@ -125,6 +125,25 @@ The listener is **not authenticated**. Other local processes can reach this gues
 
 **Interrupted run:** use the same CLI version and set DOCKAIR_HOME to the printed directory. Interrupt the original CLI first. Run `.build/debug/dockair k8s status lab`, then `.build/debug/dockair k8s isolated-clean lab`. Recovery removes only a verified VM and never reruns it. The 0.25.0 CLI saves a known exit code before cleanup. If cleanup fails, `isolated-clean` uses that receipt to finish the original Pod as `Succeeded/ExitCode0` or `Failed/ExitCodeN` for a nonzero code. Without a saved result (including 0.24.0 receipts), an unfinished Pod becomes `Failed/Interrupted`. Already terminal Pods keep their status. A deleted or replacement UID is not patched. Cluster deletion is blocked while a receipt remains. If the API is unavailable, restore cluster availability first. An interruption before recording the Pod UID may leave only a gated Pod. If creation was ambiguous and the creation time is missing, or identity changed, do not delete by name or discard the receipt. Inspect the native inventory and Pod UID manually. Do not run external native mutations concurrently: Apple does not support conditional deletion by creation date.
 
+### Recover an isolated job after a cluster outage
+
+**Unreleased:** A worker outage alone need not stop the separate job VM. If the control plane becomes unavailable, DockAir can no longer verify the Pod. The VM and attached sessions can end before DockAir can update Pod status. A stale Running Pod is not proof that its VM still exists.
+
+Use the original private `DOCKAIR_HOME` and the same CLI build. After the foreground runner exits, check the cluster first. If an owned worker or both nodes stopped, use `doctor --repair` to resume startup, including after an interrupted `start`. Do not use repair to override ownership errors. Once the API is healthy, finish cleanup and check the disk:
+
+```sh
+da=.build/debug/dockair
+"$da" k8s status lab
+"$da" k8s doctor lab
+# Only to restart stopped nodes in this owned cluster:
+"$da" k8s doctor lab --repair
+# After a successful health check:
+"$da" k8s isolated-clean lab
+"$da" k8s isolated-volume list lab
+```
+
+Cleanup does not replay the job or delete its disk. Inspect the result and application data before submitting new work. A verified disk identifies the original volume; it does not guarantee that unsynced writes survived.
+
 ## Check cluster health
 
 `dockair k8s doctor dev` runs one read-only check. Unlike `status`, it exits nonzero when a check fails and identifies the first failing stage. It checks ownership, node VM state, unfinished recovery, private kubeconfig file permissions, the API server's `/readyz` response and a Ready DNS Pod from the current boot. With a worker, it also checks registration, boot ID, InternalIP, both cross-node Pod routes and the worker's kube-proxy Pod. It does not run a DNS query, test application traffic or validate kubeconfig credentials. It uses the node's kubectl, never your default context.

@@ -29,6 +29,8 @@ Opt-in flags: `DOCKAIR_TEST_BUILD=1` (needs `container builder start`), `DOCKAIR
 
 For worker-local storage, set `DOCKAIR_TEST_K8S=1`, `DOCKAIR_TEST_K8S_STORAGE=1` and real `DOCKAIR_TEST_KUBECTL` and `DOCKAIR_TEST_HELM` paths. Run only `FILTER=nativeKubernetesTwoNodeStorage`: this installs the optional provisioner and Helm reader in a disposable cluster and powers off both VMs.
 
+For isolated job recovery, set `DOCKAIR_TEST_K8S=1`, `DOCKAIR_TEST_K8S_JOB_RECOVERY=1` and real runtime and kubectl paths. Run only `FILTER=nativeKubernetesIsolatedRecovery`. It powers off both disposable guest nodes while an offline VM has a disk and active sessions. If it preserves a failed cluster, inspect the printed private directory with the same checkout CLI; never prune disks or delete an unverified VM by name.
+
 Native-test cautions:
 - Prefer `FILTER=`. The unfiltered native suite pulls images and garbage-collects Apple's shared image store, which the user's own images live in.
 - Native tests create and remove their own containers and networks. Pulled base images (Alpine, Python, CoreDNS, PostgreSQL, …) stay cached on purpose; don't prune them.

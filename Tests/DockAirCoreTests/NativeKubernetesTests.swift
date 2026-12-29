@@ -243,6 +243,7 @@ func nativeKubernetesScheduling() async throws {
 }
 
 private func withProbeCluster(
+    dedicatedWorker: Bool = false,
     _ probe: (ProcessRunner, [String], String, String, [String: String]) async throws -> Void
 ) async throws {
     let env = ProcessInfo.processInfo.environment
@@ -257,7 +258,8 @@ private func withProbeCluster(
     let client = ProcessRunner(binary: kubectl, environment: environment)
     let name = "test-" + String(newID().prefix(10))
     do {
-        let create = ["k8s", "create", "--name", name, "--cpus", "2", "--memory", "3g"]
+        var create = ["k8s", "create", "--name", name, "--cpus", "2", "--memory", "3g"]
+        if dedicatedWorker { create += ["--workers", "1"] }
         _ = try await cli.checked(create, timeout: .seconds(800))
         let config = try await cli.checked(["k8s", "kubeconfig", name])
         let path = String(decoding: config, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
@@ -280,6 +282,142 @@ private func withProbeCluster(
     }
     _ = try await cli.checked(["k8s", "delete", name], timeout: .seconds(800))
     try FileManager.default.removeItem(atPath: directory)
+}
+
+/// A worker outage leaves the offline VM reachable. Losing the control plane breaks Pod verification.
+@Test(.enabled(if: enabled && ProcessInfo.processInfo.environment["DOCKAIR_TEST_K8S_JOB_RECOVERY"] == "1"))
+func nativeKubernetesIsolatedRecovery() async throws {
+    try await withProbeCluster(dedicatedWorker: true) { client, options, directory, name, environment in
+        let binary = dockairBinary()
+        let runtime = try #require(environment["DOCKAIR_CONTAINER"])
+        let native = ProcessRunner(binary: runtime, environment: environment)
+        let cli = ProcessRunner(binary: binary, environment: environment)
+        let clusters = Kubernetes(directory: directory, binary: runtime)
+        let original = try clusters.record(name)
+        try #require(original.identity?.worker != nil)
+        func run(_ args: [String]) async throws -> String {
+            let data = try await cli.checked(["k8s"] + args, timeout: .seconds(800))
+            return String(decoding: data, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        func pod() async throws -> JSON {
+            try JSON.decode(await client.checked(options + ["get", "pod/writer", "-n", "default", "-o", "json"]))
+        }
+        func boots() async throws -> [UUID] {
+            var result = [UUID]()
+            for node in original.nodeIDs {
+                let boot = try await clusters.runtime.bootID(node, original.root)
+                result.append(try #require(boot))
+            }
+            return result
+        }
+        func stopNode(_ node: String, state: String) async throws {
+            let current = try clusters.record(name)
+            let live = try await clusters.runtime.inventory()
+            try #require(current.uuid == original.uuid && original.owned(live) && original.nodeIDs.contains(node))
+            let shutdown = ["exec", node, "systemctl", "poweroff", "--force", "--force"]
+            _ = try? await native.run(shutdown, timeout: .seconds(10))
+            try await eventually(timeout: .seconds(20)) {
+                try await run(["status", name]).contains("State: " + state)
+            }
+        }
+        let before = try await boots()
+        let image = "docker.io/library/python:3.12-alpine"
+        let marker = UUID().uuidString
+        let script = """
+            import os, socket
+            server = socket.socket()
+            server.bind(('127.0.0.1', 8080))
+            server.listen()
+            with open('/data/runs', 'a') as log:
+                print('\(marker)', open('/proc/sys/kernel/random/boot_id').read().strip(), file=log)
+            os.sync()
+            print('synced')
+            conn, _ = server.accept()
+            conn.sendall(b'!')
+            while conn.recv(1):
+                conn.sendall(b'+')
+            """
+        _ = try await run(["isolated-volume", "create", name, "cache"])
+        let disk = try await run(["isolated-volume", "list", name])
+        try #require(disk.contains("cache\tverified\tdockair-disk-"))
+        let mounted = ["isolated-run", "--volume", "cache", name]
+        let args = ["k8s"] + mounted + ["writer", image, "/usr/local/bin/python3", "-u", "-c", script]
+        let runner = try Command(binary, args, environment)
+        defer { if runner.process.isRunning { runner.process.interrupt() } }
+        try await eventually {
+            guard runner.process.isRunning else { throw APIError(502, "writer exited early") }
+            let current = try? await pod()
+            return current?["status"]["phase"] == "Running"
+        }
+        let active = try clusters.record(name)
+        let job = try #require(active.isolated)
+        try #require(job.volume != nil && job.volume == active.volumes?["cache"])
+        let logs = ["k8s", "isolated-logs", name, "writer", "-f"]
+        let follower = try Command(binary, logs, environment)
+        defer { if follower.process.isRunning { follower.process.interrupt() } }
+        var output = Data()
+        try await eventually {
+            output.append(try follower.readOutput())
+            return String(decoding: output, as: UTF8.self).contains("synced")
+        }
+        let exec = ["k8s", "isolated-exec", name, "writer"]
+        let session = try Command(binary, exec + ["/bin/sh", "-c", "echo attached; exec sleep 300"], environment)
+        defer { if session.process.isRunning { session.process.interrupt() } }
+        var attached = Data()
+        try await eventually {
+            attached.append(try session.readOutput())
+            return String(decoding: attached, as: UTF8.self).contains("attached")
+        }
+        let forward = try Command(binary, ["k8s", "isolated-forward", name, "writer", ":8080"], environment)
+        defer { if forward.process.isRunning { forward.process.interrupt() } }
+        let port = try await forward.port()
+        let socket = try connected(port)
+        defer { close(socket) }
+        var byte: UInt8 = 0
+        try #require(recv(socket, &byte, 1, 0) == 1 && byte == 33)
+        try await stopNode(original.workerID, state: "degraded")
+        try #require(send(socket, &byte, 1, 0) == 1)
+        try #require(recv(socket, &byte, 1, 0) == 1 && byte == 43)
+        let boot = "/proc/sys/kernel/random/boot_id"
+        let writer = try await run(["isolated-exec", name, "writer", "/bin/cat", boot])
+        try #require(UUID(uuidString: writer) != nil && follower.process.isRunning && session.process.isRunning)
+        try await stopNode(original.id, state: "stopped")
+        #expect(try await runner.exit(.seconds(30)) != 0)
+        _ = try await follower.exit(.seconds(10))
+        #expect(try await session.exit(.seconds(10)) != 0)
+        #expect(try await forward.exit(.seconds(10)) != 0)
+        #expect(refuses(port))
+        let end = recv(socket, &byte, 1, 0)
+        #expect(end == 0 || (end < 0 && errno == ECONNRESET))
+        let pending = try clusters.record(name)
+        try #require(pending.isolated?.nonce == job.nonce && pending.isolated?.uid == job.uid)
+        let inventory = try await clusters.runtime.inventory()
+        try #require(inventory.absent(job.vm))
+        #expect(try await cli.run(["k8s", "isolated-volume", "delete", name, "cache"]).code != 0)
+        #expect(try await run(["isolated-volume", "list", name]) == disk)
+
+        // Interrupt the first start between boots, then resume with a new CLI process and the pending receipt.
+        let start = try Command(binary, ["k8s", "start", name], environment)
+        defer { if start.process.isRunning { start.process.interrupt() } }
+        try await eventually { try await run(["status", name]).contains("State: degraded") }
+        start.process.interrupt()
+        try #require(try await start.exit(.seconds(20)) == 130)
+        _ = try await run(["doctor", name, "--repair"])
+        let after = try await boots()
+        #expect(after.count == 2 && Set(before).isDisjoint(with: after))
+        let recovered = try clusters.record(name)
+        try #require(recovered.isolated?.nonce == job.nonce && recovered.volumes == active.volumes)
+        for _ in 0..<2 { _ = try await run(["isolated-clean", name]) }
+        let terminal = try await pod()
+        #expect(UUID(uuidString: terminal["metadata"]["uid"].string) == job.uid)
+        #expect(terminal["status"]["phase"] == "Failed" && terminal["status"]["reason"] == "Interrupted")
+        #expect(try await cli.run(exec + ["/bin/true"]).code != 0)
+        let read = "set -e; test \"$(cat /data/runs)\" = '\(marker) \(writer)'; cat \(boot)"
+        let reader = try await run(mounted + ["reader", image, "/bin/sh", "-c", read])
+        try #require(UUID(uuidString: reader) != nil && reader != writer)
+        try #require(try await run(["isolated-volume", "list", name]) == disk)
+        _ = try await run(["isolated-volume", "delete", name, "cache"])
+    }
 }
 
 @Test(.enabled(if: enabled && ProcessInfo.processInfo.environment["DOCKAIR_TEST_K8S_BALANCER"] == "1"))

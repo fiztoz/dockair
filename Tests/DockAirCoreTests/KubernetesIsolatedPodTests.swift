@@ -384,6 +384,42 @@ private func volumeJob(_ client: Kubernetes, volume: String = "cache") async thr
     }
 }
 
+@Test func kubernetesIsolatedVolumeSurvivesInterruptedCleanup() async throws {
+    try await withJob(.failTerminalPatch, exitCode: 17) { fixture, client, path in
+        _ = try await client.isolatedVolume("dev", action: .create("cache"))
+        await #expect(throws: APIError.self) { try await volumeJob(client) }
+        #expect(await fixture.removed.count == 1)
+        #expect(await fixture.phases == ["Running"])
+        #expect(await fixture.reasons == ["IsolatedVM"])
+        let original = await fixture.disks
+        #expect(original.count == 1)
+        #expect(await fixture.diskDeletes == 0)
+
+        let other = fixture.client(path)
+        await #expect(throws: APIError.self) { try await other.isolatedVolume("dev", action: .delete("cache")) }
+        #expect(await fixture.diskDeletes == 0)
+        #expect(await fixture.disks == original)
+
+        try await other.cleanIsolated("dev")
+        #expect(await fixture.phases == ["Running", "Failed"])
+        #expect(await fixture.reasons == ["IsolatedVM", "ExitCode17"])
+        #expect(await fixture.removed.count == 1)
+        #expect(await fixture.starts == 1)
+        #expect(await fixture.disks == original)
+
+        try await other.cleanIsolated("dev")
+        #expect(await fixture.phases == ["Running", "Failed"])
+        #expect(await fixture.reasons == ["IsolatedVM", "ExitCode17"])
+        #expect(await fixture.removed.count == 1)
+        #expect(await fixture.starts == 1)
+        #expect(await fixture.disks == original)
+
+        _ = try await other.isolatedVolume("dev", action: .delete("cache"))
+        #expect(await fixture.diskDeletes == 1)
+        #expect(await fixture.disks.isEmpty)
+    }
+}
+
 @Test func kubernetesIsolatedRefusesChangedPod() async throws {
     for fault in [JobFixture.Fault.replacePod, .changeImage, .attached, .wrongCommand] {
         try await withJob(fault) { fixture, client, _ in
