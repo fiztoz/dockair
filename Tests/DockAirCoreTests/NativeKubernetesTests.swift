@@ -234,6 +234,119 @@ func nativeKubernetesIsolatedPod() async throws {
     try FileManager.default.removeItem(atPath: directory)
 }
 
+/// Exercise admission, scheduling and CRI separately. Never remove a real isolated job's gate.
+@Test(.enabled(if: enabled && ProcessInfo.processInfo.environment["DOCKAIR_TEST_K8S_SCHEDULING"] == "1"))
+func nativeKubernetesScheduling() async throws {
+    let env = ProcessInfo.processInfo.environment
+    let runtime = try #require(env["DOCKAIR_TEST_RUNTIME"])
+    let kubectl = try executablePath(env["DOCKAIR_TEST_KUBECTL"] ?? "kubectl")
+    let directory = try temporaryDirectory()
+    var environment = env.filter { ["PATH", "HOME", "USER", "TMPDIR"].contains($0.key) }
+    environment["DOCKAIR_HOME"] = directory
+    environment["DOCKAIR_CONTAINER"] = runtime
+    environment["KUBECONFIG"] = directory + "/unused"
+    let cli = ProcessRunner(binary: dockairBinary(), environment: environment)
+    let client = ProcessRunner(binary: kubectl, environment: environment)
+    let name = "test-" + String(newID().prefix(10))
+    do {
+        let create = ["k8s", "create", "--name", name, "--cpus", "2", "--memory", "3g"]
+        _ = try await cli.checked(create, timeout: .seconds(800))
+        let config = try await cli.checked(["k8s", "kubeconfig", name])
+        let path = String(decoding: config, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+        // Foundation can standardize an existing /private/tmp directory to /tmp on macOS.
+        let clusters = Kubernetes(directory: directory, binary: runtime)
+        let id = try clusters.record(name).id
+        let expected = directory + "/k8s/" + id + ".yaml"
+        let resolved = try #require(realpath(path, nil))
+        defer { free(resolved) }
+        try #require(String(cString: resolved) == expected && clusters.privateFile(path))
+        let options = ["--kubeconfig=" + path, "--cache-dir=" + directory + "/cache", "--request-timeout=15s"]
+        try await probeScheduling(client, options, directory)
+    } catch {
+        if (try? await cli.checked(["k8s", "delete", name], timeout: .seconds(800))) != nil {
+            try? FileManager.default.removeItem(atPath: directory)
+        } else {
+            Issue.record("preserved private cluster \(name) in \(directory)")
+        }
+        throw error
+    }
+    _ = try await cli.checked(["k8s", "delete", name], timeout: .seconds(800))
+    try FileManager.default.removeItem(atPath: directory)
+}
+
+private func probeScheduling(_ client: ProcessRunner, _ options: [String], _ directory: String) async throws {
+    func query(_ args: [String]) async throws -> JSON {
+        try JSON.decode(await client.checked(options + args + ["-o", "json"]))
+    }
+    let file = URL(fileURLWithPath: directory + "/probe.json")
+    let handler = "dockair-absent-" + String(newID().prefix(10))
+    let nodes = try await query(["get", "nodes"])["items"].array
+    let node = try #require(nodes.first)
+    let handlers = node["status"]["runtimeHandlers"].array.map { $0["name"].string }
+    try #require(nodes.count == 1 && handlers.contains("runc") && !handlers.contains(handler))
+    let image = "example.invalid/dockair/never:" + handler
+    var control = try IsolatedPod.manifest("control", image: image, command: ["/bin/false"])
+    control["spec"]["schedulerName"] = "default-scheduler"
+    control["spec"]["runtimeClassName"] = .string(handler)
+    try control.data().write(to: file)
+    let rejected = try await client.run(options + ["create", "--dry-run=server", "-f", file.path])
+    let message = String(decoding: rejected.stderr, as: UTF8.self).lowercased()
+    try #require(rejected.code != 0 && message.contains(handler) && message.contains("not found"))
+    let runtimeClass: JSON = [
+        "apiVersion": "node.k8s.io/v1", "kind": "RuntimeClass", "metadata": ["name": .string(handler)],
+        "handler": .string(handler),
+    ]
+    try runtimeClass.data().write(to: file)
+    _ = try await query(["create", "-f", file.path])
+    var custom = control
+    custom["metadata"]["name"] = "custom"
+    custom["spec"]["schedulerName"] = "dockair-isolated"
+    var uids = [String: String]()
+    for manifest in [custom, control] {
+        try manifest.data().write(to: file)
+        let pod = try await query(["create", "-f", file.path])
+        let uid = pod["metadata"]["uid"].string
+        try #require(UUID(uuidString: uid) != nil && pod["spec"]["nodeName"] == .null)
+        try #require(pod["spec"]["schedulingGates"] == manifest["spec"]["schedulingGates"])
+        uids[pod["metadata"]["name"].string] = uid
+    }
+    try await eventually {
+        let controlPod = try await query(["get", "pod/control"])
+        let gated = controlPod["status"]["conditions"].array.contains {
+            $0["type"] == "PodScheduled" && $0["status"] == "False" && $0["reason"] == "SchedulingGated"
+        }
+        if !gated { try await Task.sleep(for: .milliseconds(250)) }
+        return gated
+    }
+    // Remove the custom gate first so the control's later scheduling proves the scheduler was active.
+    for key in ["custom", "control"] {
+        let uid = try #require(uids[key])
+        let patch =
+            #"[{"op":"test","path":"/metadata/uid","value":"\#(uid)"},"#
+            + #"{"op":"remove","path":"/spec/schedulingGates"}]"#
+        _ = try await query(["patch", "pod/" + key, "--type=json", "-p", patch])
+    }
+    let uid = try #require(uids["control"])
+    try await eventually {
+        let events = try await query(["get", "events", "--field-selector=involvedObject.uid=" + uid])
+        let failed = events["items"].array.contains { event in
+            let text = event["message"].string
+            return event["reason"] == "FailedCreatePodSandBox" && text.contains(handler) && text.contains("no runtime")
+        }
+        if !failed { try await Task.sleep(for: .milliseconds(250)) }
+        return failed
+    }
+    for key in ["custom", "control"] {
+        let pod = try await query(["get", "pod/" + key])
+        #expect(pod["metadata"]["uid"].string == uids[key])
+        #expect(pod["spec"]["schedulingGates"].array.isEmpty)
+        #expect(pod["spec"]["runtimeClassName"].string == handler)
+        #expect(pod["spec"]["nodeName"] == (key == "custom" ? .null : node["metadata"]["name"]))
+        #expect(pod["status"]["phase"] == "Pending")
+        #expect(pod["status"]["containerStatuses"].array.allSatisfy { $0["containerID"] == .null })
+    }
+}
+
 /// One real VM, managed by separate CLI processes with a private ownership store.
 @Test(.enabled(if: enabled))
 func nativeKubernetesLifecycle() async throws {

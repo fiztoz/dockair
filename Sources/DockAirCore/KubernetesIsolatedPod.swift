@@ -45,6 +45,7 @@ struct IsolatedPod: Codable, Sendable {
         guard UUID(uuidString: pod["metadata"]["uid"].string) == uid, pod["metadata"]["name"].string == name,
             pod["metadata"]["namespace"] == "default", pod["metadata"]["deletionTimestamp"] == .null,
             spec["schedulerName"] == "dockair-isolated", spec["nodeName"].string.isEmpty,
+            spec["runtimeClassName"] == .null,
             spec["schedulingGates"] == [["name": "dockair.local/isolated"]],
             spec["automountServiceAccountToken"] == false, spec["containers"].array.count == 1,
             let container = spec["containers"].array.first, let expected,

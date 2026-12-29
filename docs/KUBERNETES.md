@@ -50,6 +50,12 @@ xcrun swift build --product dockair
 
 One foreground job per cluster, one container, one CPU and 512 MiB. Use a unique DNS label and an absolute guest executable. The Apple host image store is used, not the node store; the host may pull an image. Prefer a digest for repeatability. The VM has no network or DNS, host bind mounts or service account token. The full command is visible in the Pod; **do not put secrets in arguments**. Output goes to the terminal. The CLI returns the exit code and records Running, Succeeded or Failed in Pod status. The unbound Pod remains for inspection. This is not CRI, a RuntimeClass, or a scheduler: no CNI, Kubernetes volumes, Services, Kubernetes logs/exec, automatic restarts or resource accounting. Do not remove the scheduling gate or manually bind the Pod.
 
+### Scheduling and runtime classes
+
+**Unreleased:** DockAir rejects an isolated Pod if admission adds a `runtimeClassName`, changes `schedulerName: dockair-isolated`, removes or changes the sole `dockair.local/isolated` gate, or binds the Pod. Rejection of the create response happens before DockAir records a job or creates a VM. The API server may already have stored the Pod. Inspect it with the cluster's explicit kubeconfig and check admission policies before trying again. Do not remove the gate to get past the error.
+
+The gate delays scheduling. The scheduler name does not install a scheduler, and a RuntimeClass only selects a handler that must already work on the node. Neither authorizes host execution. DockAir runs only the command submitted locally through `isolated-run`; it does not watch the cluster for work or fall back to node execution. Use trusted development clusters: a privileged actor can bind a Pod independently of DockAir.
+
 ### Keep data across isolated jobs
 
 **Unreleased, source build only.** Use an existing disposable cluster, the same private `DOCKAIR_HOME` and a fresh Pod name for each job. The optional disk belongs to this cluster, not to an individual Pod. Without `--volume` the VM still has no data mount.

@@ -33,12 +33,15 @@ private actor JobFixture: RuntimeProcess {
     enum Fault {
         case none, replacePod, changeImage, attached, wrongCommand, loseCreate, loseStart, block, failCleanup
         case failTerminalPatch, loseTerminalReply, wrongMount, loseDiskCreate, loseDiskDelete
+        case injectRuntimeClass, replaceScheduler, dropSchedulingGates
     }
     let cluster = ClusterFixture()
     let uid = UUID().uuidString.lowercased()
     var pod = JSON.null
     var job: IsolatedPod?
+    var creates = 0
     var starts = 0
+    var podGets = 0
     var logOpens = 0
     var execCreates = 0
     var disks: [VolumeConfiguration] = []
@@ -110,7 +113,20 @@ private actor JobFixture: RuntimeProcess {
             #expect(pod["spec"]["schedulerName"] == "dockair-isolated")
             #expect(pod["spec"]["automountServiceAccountToken"] == false)
             pod["metadata"]["uid"] = .string(uid)
+            switch fault {
+            case .injectRuntimeClass:
+                pod["spec"]["runtimeClassName"] = "other"
+            case .replaceScheduler:
+                pod["spec"]["schedulerName"] = "default-scheduler"
+            case .dropSchedulingGates:
+                var spec = pod["spec"].object
+                spec.removeValue(forKey: "schedulingGates")
+                pod["spec"] = .object(spec)
+            default:
+                break
+            }
         case "get":
+            podGets += 1
             if fault == .replacePod { pod["metadata"]["uid"] = .string(UUID().uuidString.lowercased()) }
             if fault == .changeImage { pod["spec"]["containers"] = [["name": "job", "image": "other"]] }
         case "patch":
@@ -140,6 +156,7 @@ private actor JobFixture: RuntimeProcess {
     }
 
     func create(_ job: IsolatedPod, _ command: [String]) async throws {
+        creates += 1
         self.job = job
         #expect(job.uid.uuidString.lowercased() == uid)
         var live = await cluster.live
@@ -374,6 +391,21 @@ private func volumeJob(_ client: Kubernetes, volume: String = "cache") async thr
             #expect(await fixture.starts == 0)
             #expect(await fixture.removed.count == 1)
             if fault == .replacePod { #expect(await fixture.phases.isEmpty) }
+        }
+    }
+}
+
+@Test func kubernetesIsolatedRejectsUnsafeCreatedPod() async throws {
+    for fault in [JobFixture.Fault.injectRuntimeClass, .replaceScheduler, .dropSchedulingGates] {
+        try await withJob(fault) { fixture, client, _ in
+            await #expect(throws: APIError.self) { try await runJob(client) }
+            #expect(await fixture.pod != .null)
+            #expect(await fixture.creates == 0)
+            #expect(await fixture.starts == 0)
+            #expect(await fixture.podGets == 0)
+            #expect(await fixture.removed.isEmpty)
+            let record = try client.record("dev")
+            #expect(record.isolated == nil)
         }
     }
 }

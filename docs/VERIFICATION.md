@@ -16,6 +16,16 @@ Returning native status alone missed an unavailable API, absent or stale DNS Pod
 
 `nativeKubernetesDedicatedWorker` passed in 149.9 seconds on a disposable two-node cluster. After a forced guest shutdown, `doctor` exited nonzero and the cluster remained degraded. `doctor --repair` recovered the worker. Its boot ID changed while the control plane’s did not. A new Pod reached the Service by name on its first attempt, and a fresh diagnostic passed. This was a guest shutdown, not a host reboot.
 
+## Isolated Pod scheduling and runtime selection (unreleased)
+
+Before the fix, `kubernetesIsolatedRejectsUnsafeCreatedPod` returned the fixture VM's exit code 17 when admission injected a runtime class. The verifier checked the scheduler and gate but not `runtimeClassName`. With the check in place, all three create-response mutations (class injection, scheduler replacement, gate removal) fail before a Pod GET, job receipt or VM creation.
+
+`nativeKubernetesScheduling` passed in 43.7 seconds on a disposable single-node Apple Container 1.8.0 cluster. A server dry-run rejected a missing RuntimeClass. Creating the class with a unique handler absent from the node's advertised list allowed two synthetic Pods through admission. Both used a nonexistent image with pull policy Never. The default scheduler reported SchedulingGated. After UID-conditional gate removal on both Pods, the default scheduler bound its Pod, but a FailedCreatePodSandBox event for that UID named the unavailable runtime. The Pod requesting `dockair-isolated` remained unbound through that observation. Neither Pod had a container ID. This is not proof against manual binding or a test of a working VM handler.
+
+With the stricter verifier, `nativeKubernetesIsolatedPod` passed in 53.9 seconds on a separate private cluster. No test cluster, job VM or job disk remained afterward.
+
+To reproduce the scheduling probe, set `DOCKAIR_TEST_RUNTIME` and `DOCKAIR_TEST_KUBECTL` to the real executables and run `DOCKAIR_TEST_K8S=1 DOCKAIR_TEST_K8S_SCHEDULING=1 make test-native FILTER=nativeKubernetesScheduling`. The test creates a temporary RuntimeClass only in its own cluster. It never removes a real job's gate.
+
 ## Isolated job volumes (unreleased)
 
 On Apple Container 1.8.0, `nativeKubernetesIsolatedPod` passed in 54.0 seconds with a private cluster and the checkout CLI. One offline VM wrote a unique marker at `/data/value` and ran `sync`. After job cleanup, cluster deletion was refused. A second VM with a different boot ID read the marker from the same disk. Explicit deletion removed the disk, confirmed with native volume inspection. No test VMs or job disks remained. This verifies normal job turnover, not recovery of unsynced writes or Kubernetes PVC support.
