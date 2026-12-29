@@ -8,6 +8,8 @@
 
 **0.25.0 cluster diagnostics:** `dockair k8s doctor NAME` checks owned cluster readiness without starting nodes or changing resources. `--repair` explicitly runs existing start recovery followed by a fresh check. [Scope and limits](KUBERNETES.md#check-cluster-health).
 
+**Unreleased:** `k8s isolated-logs CLUSTER POD [--tail N] [-f|--follow]` reads raw combined stdout and stderr only for a running isolated job started with this build. This is a local VM reader, not `kubectl logs`. No previous instance, timestamps, stream separation or post-cleanup archive. Older receipts lack the saved image and cannot authorize reads; cleanup remains supported.
+
 **0.25.0 isolated-job recovery:** `isolated-clean` preserves a saved exit code if VM removal or Pod status reporting failed. Without a saved result, recovery still reports `Failed/Interrupted`. Finish cleanup with the same version before downgrading.
 
 **Experimental in the release CLI:** [isolated-run](KUBERNETES.md#run-an-offline-job-in-a-separate-vm) is a host-launched job, not a CRI handler. Finish or clean jobs before using older versions in the same data directory.

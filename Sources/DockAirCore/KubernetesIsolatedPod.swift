@@ -10,6 +10,7 @@ struct IsolatedPod: Codable, Sendable {
     let nonce: UUID
     var created: Date?
     var exitCode: Int32?
+    var image: String?
     var vm: String { "dockair-job-" + nonce.uuidString.lowercased() }
     var owner: String { uid.uuidString.lowercased() + "." + nonce.uuidString.lowercased() }
 
@@ -59,6 +60,7 @@ struct PodVMRuntime: Sendable {
     var create: @Sendable (IsolatedPod, String, [String], String) async throws -> Void
     var start: @Sendable (String) async throws -> any RuntimeProcess
     var remove: @Sendable (String) async throws -> Void
+    var logs: @Sendable (String) async throws -> FileHandle = NativeRuntime.openLogs
 
     static func apple(_ runner: @escaping @Sendable (String) async throws -> ProcessRunner) -> Self {
         Self(
@@ -114,7 +116,7 @@ extension Kubernetes {
                 ["create", "-f", "-", "-o", "json"], manifest.data(), record.id, record.root)
             let result = try JSON.decode(data)
             guard let uid = UUID(uuidString: result["metadata"]["uid"].string) else { throw invalid("missing Pod UID") }
-            let job = IsolatedPod(name: pod, uid: uid, nonce: UUID())
+            let job = IsolatedPod(name: pod, uid: uid, nonce: UUID(), image: image)
             try job.verify(result, against: manifest)
             guard live.absent(job.vm) else { throw conflict("isolated VM name collision") }
             records[name]?.isolated = job
@@ -192,6 +194,69 @@ extension Kubernetes {
             String(decoding: try encoder.encode(patch), as: UTF8.self),
         ]
         _ = try await runtime.kubectl(args, nil, record.id, record.root)
+    }
+
+    public func isolatedLogs(
+        _ name: String, pod: String, tail: Int?, follow: Bool, write: @Sendable (Data) throws -> Void
+    ) async throws {
+        if let tail, tail < 0 { throw invalid("tail must be a nonnegative line count") }
+        try prepare(readOnly: true)
+        let original = try record(name)
+        guard let job = original.isolated, job.name == pod, job.created != nil, let vm = runtime.podVM else {
+            throw conflict("expected an active isolated job for this Pod")
+        }
+        // Only the initial open uses a VM name. Recheck both sides of that lookup before
+        // emitting anything; never reopen by name, even after the original file is unlinked.
+        guard try await activeLogSource(name, original, job) else { throw conflict("isolated job is not running") }
+        let handle = try await vm.logs(job.vm)
+        defer { try? handle.close() }
+        guard try await activeLogSource(name, original, job) else {
+            throw conflict("isolated job ended while opening logs")
+        }
+        let reader = ContainerLogReader(handle: handle, separated: false)
+        try reader.seek(lines: tail, snapshot: !follow)
+        var nextCheck = ContinuousClock.now + .seconds(2)
+        var drain = false
+        while true {
+            try Task.checkCancellation()
+            if follow, !drain, ContinuousClock.now >= nextCheck {
+                drain = try await !activeLogSource(name, original, job)
+                nextCheck = .now + .seconds(2)
+            }
+            if let chunk = try await reader.next() {
+                try write(chunk.data)
+            } else if follow && !drain {
+                try await Task.sleep(for: .milliseconds(100))
+            } else {
+                return
+            }
+        }
+    }
+
+    private func activeLogSource(_ name: String, _ original: Record, _ job: IsolatedPod) async throws -> Bool {
+        try Task.checkCancellation()
+        let current = try record(name)
+        guard current.uuid == original.uuid else { throw conflict("isolated job cluster changed") }
+        guard let saved = current.isolated else { return false }
+        guard saved.nonce == job.nonce, saved.uid == job.uid, saved.created == job.created,
+            saved.name == job.name, let image = job.image, saved.image == image
+        else {
+            throw conflict("isolated job receipt changed")
+        }
+        let live = try await runtime.inventory()
+        guard original.owned(live) else { throw conflict("isolated job cluster ownership changed") }
+        guard let node = live.nodes[job.vm] else {
+            guard live.absent(job.vm) else { throw conflict("isolated VM changed") }
+            return false
+        }
+        guard job.matches(node), let command = node.offlineCommand else { throw conflict("isolated VM changed") }
+        guard node.status == .running else { return false }
+        let query = ["get", "pod/" + job.name, "-n", "default", "-o", "json"]
+        let pod = try JSON.decode(await runtime.kubectl(query, nil, original.id, original.root))
+        let manifest = try IsolatedPod.manifest(job.name, image: image, command: command)
+        try job.verify(pod, against: manifest)
+        guard pod["status"]["phase"] == "Running" else { return false }
+        return true
     }
 
     public func cleanIsolated(_ name: String) async throws {

@@ -8,7 +8,7 @@ struct KubernetesCommand: AsyncParsableCommand {
         commandName: "k8s", abstract: "Manage Apple Kubernetes clusters owned by this DockAir directory.",
         subcommands: [
             Create.self, List.self, Status.self, Kubeconfig.self, Start.self, Load.self, Forward.self, Delete.self,
-            IsolatedRun.self, IsolatedClean.self, Doctor.self,
+            IsolatedRun.self, IsolatedLogs.self, IsolatedClean.self, Doctor.self,
         ])
 
     struct Options: ParsableArguments {
@@ -136,6 +136,25 @@ struct KubernetesCommand: AsyncParsableCommand {
                 try await $0.isolatedRun(cluster, pod: pod, image: image, command: command)
             }
             if code != 0 { throw ExitCode(code) }
+        }
+    }
+
+    struct IsolatedLogs: AsyncParsableCommand {
+        static let configuration = CommandConfiguration(
+            commandName: "isolated-logs",
+            abstract: "Read combined stdout and stderr from a running isolated job VM.")
+        @OptionGroup var options: Options
+        @Argument var cluster: String
+        @Argument var pod: String
+        @Option(help: "Show only the last N lines.") var tail: Int?
+        @Flag(name: .shortAndLong, help: "Follow until the job ends or you interrupt the reader.") var follow = false
+
+        func run() async throws {
+            try await options.untilSignal(nil) {
+                try await $0.isolatedLogs(cluster, pod: pod, tail: tail, follow: follow) { data in
+                    try FileHandle.standardOutput.write(contentsOf: data)
+                }
+            }
         }
     }
 

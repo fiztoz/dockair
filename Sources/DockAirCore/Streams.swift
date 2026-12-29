@@ -426,17 +426,18 @@ struct ExecFrame: Sendable {
 }
 
 /// Scans backward with fixed-size buffers, even for a large log or a large tail count.
-func seekTail(_ handle: FileHandle, lines: Int?) throws {
+func seekTail(_ handle: FileHandle, lines: Int?, snapshotEnd: UInt64? = nil) throws {
     guard let lines else {
         try handle.seek(toOffset: 0)
         return
     }
-    let end = try handle.seekToEnd()
-    if lines == 0 || end == 0 { return }
+    let end = try snapshotEnd ?? handle.seekToEnd()
+    if lines == 0 || end == 0 { return try handle.seek(toOffset: end) }
     var cursor = end
     var seen = 0
     var first = true
     while cursor > 0 {
+        try Task.checkCancellation()
         let start = cursor > 32768 ? cursor - 32768 : 0
         try handle.seek(toOffset: start)
         let data = try handle.read(upToCount: Int(cursor - start)) ?? Data()

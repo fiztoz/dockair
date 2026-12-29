@@ -30,6 +30,13 @@ private struct Command {
         try process.run()
     }
 
+    func readOutput() throws -> Data {
+        let handle = output.fileHandleForReading
+        var event = pollfd(fd: handle.fileDescriptor, events: Int16(POLLIN), revents: 0)
+        guard poll(&event, 1, 0) > 0 else { return Data() }
+        return handle.availableData
+    }
+
     /// The port from "Forwarding 127.0.0.1:PORT -> ...".
     func port() async throws -> Int {
         let line = String(decoding: output.fileHandleForReading.availableData, as: UTF8.self)
@@ -92,20 +99,40 @@ func nativeKubernetesIsolatedPod() async throws {
         let failed = try await pod("err")
         #expect(failed["status"]["phase"] == "Failed")
         #expect(failed["status"]["reason"] == "ExitCode17")
+        let emit = "echo first; echo second >&2; while true; do sleep 1; echo tick; done"
         let runner = try Command(
-            dockairBinary(), ["k8s", "isolated-run", name, "wait", image, "/bin/sleep", "90"], environment)
+            dockairBinary(), ["k8s", "isolated-run", name, "wait", image, "/bin/sh", "-c", emit], environment)
         defer { if runner.process.isRunning { runner.process.interrupt() } }
         try await eventually {
             guard runner.process.isRunning else { throw APIError(502, "isolated runner exited before cancellation") }
             let current = try? await pod("wait")
             return current?["status"]["phase"] == "Running"
         }
+        let logs = ["k8s", "isolated-logs", name, "wait"]
+        let output = try await cli.checked(logs)
+        #expect(text(output).contains("first"))
+        #expect(text(output).contains("second"))
+        let tail = try await cli.checked(logs + ["--tail", "1"])
+        #expect(text(tail).split(separator: "\n").count == 1)
+        let follower = try Command(dockairBinary(), logs + ["--tail", "0", "-f"], environment)
+        defer { if follower.process.isRunning { follower.process.interrupt() } }
+        var followed = Data()
+        try await eventually {
+            guard follower.process.isRunning else { throw APIError(502, "isolated log reader exited early") }
+            followed.append(try follower.readOutput())
+            return followed.contains(Data("tick\n".utf8))
+        }
+        #expect(!text(followed).contains("first"))
+        follower.process.interrupt()
+        #expect(try await follower.exit(.seconds(10)) == 130)
+        #expect(runner.process.isRunning)
         #expect(try await cli.run(["k8s", "isolated-clean", name]).code != 0)
         runner.process.interrupt()
         #expect(try await runner.exit(.seconds(30)) != 0)
         let interrupted = try await pod("wait")
         #expect(interrupted["status"]["phase"] == "Failed")
         #expect(interrupted["status"]["reason"] == "Interrupted")
+        #expect(try await cli.run(logs).code != 0)
         _ = try await run(["isolated-clean", name])
         _ = try await run(["delete", name])
     } catch {

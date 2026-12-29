@@ -488,7 +488,11 @@ public struct NativeRuntime: ContainerRuntime {
     public func kill(_ name: String, signal: String) async throws { try await client.kill(id: name, signal: signal) }
     public func delete(_ name: String, force: Bool) async throws { try await client.delete(id: name, force: force) }
     public func logs(_ name: String) async throws -> FileHandle {
-        let handles = try await client.logs(id: name)
+        try await Self.openLogs(name)
+    }
+
+    static func openLogs(_ name: String) async throws -> FileHandle {
+        let handles = try await ContainerClient().logs(id: name)
         guard let stdio = handles.first else { throw APIError(502, "runtime returned no log file") }
         for handle in handles.dropFirst() { try? handle.close() }
         // Upstream returns non-owning wrappers. Adopt the descriptor so a failed

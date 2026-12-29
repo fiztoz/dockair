@@ -16,6 +16,10 @@ Returning native status alone missed an unavailable API, absent or stale DNS Pod
 
 `nativeKubernetesDedicatedWorker` passed in 149.9 seconds on a disposable two-node cluster. After a forced guest shutdown, `doctor` exited nonzero and the cluster remained degraded. `doctor --repair` recovered the worker. Its boot ID changed while the control plane’s did not. A new Pod reached the Service by name on its first attempt, and a fresh diagnostic passed. This was a guest shutdown, not a host reboot.
 
+## Isolated job logs (unreleased)
+
+`nativeKubernetesIsolatedPod` passed in 69.3 seconds with the checkout CLI and a private kubeconfig on Apple Container 1.8.0. A separate reader saw both output streams, tailed one line and followed new output with `--tail 0 -f`. Interrupting the reader returned 130 without releasing the job lease. After job interruption and cleanup, the CLI refused another read. No isolated job VMs remained. Offline fixtures cover binary output, a changed Pod image, VM replacement during open, and EOF after cleanup. This does not test the Kubernetes logs API.
+
 ## Isolated job cleanup after status failures (0.25.0)
 
 Before the fix, a failed terminal status patch after VM removal caused a new client's `isolated-clean` to report `Failed/Interrupted` for both exit 0 and exit 17. The fixture now verifies `Succeeded/ExitCode0` and `Failed/ExitCode17` after recovery, no second launch or removal, and no duplicate patch when the API applied the update but lost the reply. A separate removal failure test verifies the result survives ownership checks against replacement VMs.

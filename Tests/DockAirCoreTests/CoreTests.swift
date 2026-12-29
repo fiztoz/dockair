@@ -265,6 +265,10 @@ func ensureNativeImage(_ runtime: NativeRuntime, _ reference: String, platform: 
         #expect(String(decoding: try handle.readToEnd() ?? Data(), as: UTF8.self) == contents.dropFirst(4))
         try seekTail(handle, lines: 0)
         #expect(try handle.readToEnd()?.isEmpty != false)
+        try seekTail(handle, lines: 1, snapshotEnd: 8)
+        #expect(try handle.offset() == 4)
+        try seekTail(handle, lines: 0, snapshotEnd: 8)
+        #expect(try handle.offset() == 8)
     }
 }
 

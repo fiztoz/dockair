@@ -1,4 +1,5 @@
 import Foundation
+import Synchronization
 import Testing
 
 @testable import DockAirCore
@@ -13,6 +14,8 @@ private actor JobFixture: RuntimeProcess {
     var pod = JSON.null
     var job: IsolatedPod?
     var starts = 0
+    var logOpens = 0
+    var replaceOnOpen = false
     var removed = [String]()
     var phases = [String]()
     var reasons = [String]()
@@ -28,7 +31,8 @@ private actor JobFixture: RuntimeProcess {
         adapter.kubectl = { args, input, _, _ in try await self.kube(args, input) }
         adapter.podVM = PodVMRuntime(
             create: { job, _, command, _ in try await self.create(job, command) },
-            start: { id in try await self.start(id) }, remove: { id in try await self.remove(id) })
+            start: { id in try await self.start(id) }, remove: { id in try await self.remove(id) },
+            logs: { id in try await self.openLogs(id, path) })
         return Kubernetes(directory: path, runtime: adapter)
     }
 
@@ -79,10 +83,27 @@ private actor JobFixture: RuntimeProcess {
         if fault == .loseCreate { throw APIError(502, "ambiguous create") }
     }
 
-    func start(_ id: String) throws -> JobFixture {
+    func replaceDuringOpen() { replaceOnOpen = true }
+    func setPod(_ value: JSON) { pod = value }
+
+    func openLogs(_ id: String, _ path: String) async throws -> FileHandle {
+        #expect(id == job?.vm)
+        logOpens += 1
+        if replaceOnOpen {
+            var live = await cluster.live
+            live.nodes[id]?.jobLabel = "foreign"
+            await cluster.replace(live)
+        }
+        return try FileHandle(forReadingFrom: URL(fileURLWithPath: path + "/output"))
+    }
+
+    func start(_ id: String) async throws -> JobFixture {
         #expect(id == job?.vm)
         starts += 1
         if fault == .loseStart { throw APIError(502, "ambiguous start") }
+        var live = await cluster.live
+        live.nodes[id]?.status = .running
+        await cluster.replace(live)
         return self
     }
 
@@ -188,6 +209,82 @@ private func runJob(_ client: Kubernetes) async throws -> Int32 {
         await #expect(throws: APIError.self) { try await client.cleanIsolated("dev") }
         #expect(await fixture.starts == 0)
         #expect(await fixture.removed.isEmpty)
+    }
+}
+
+@Test func kubernetesIsolatedLogsSnapshotAndOwnership() async throws {
+    try await withJob(.block) { fixture, client, path in
+        let task = Task { try await runJob(client) }
+        defer { task.cancel() }
+        try await eventually { await fixture.phases == ["Running"] }
+        let other = fixture.client(path)
+        let output = Mutex(Data())
+        let bytes = Data([97, 10, 98, 10, 0, 255])
+        try bytes.write(to: URL(fileURLWithPath: path + "/output"))
+        for (pod, tail) in [("other", 1), ("sample", -1)] {
+            await #expect(throws: APIError.self) {
+                try await other.isolatedLogs("dev", pod: pod, tail: tail, follow: false) { _ in Issue.record("leak") }
+            }
+        }
+        #expect(await fixture.logOpens == 0)
+        for tail in [nil, 0, 1, 2] as [Int?] {
+            try await other.isolatedLogs("dev", pod: "sample", tail: tail, follow: false) { data in
+                output.withLock { $0.append(data) }
+            }
+            let result = output.withLock { value in
+                defer { value.removeAll() }
+                return value
+            }
+            #expect(result == bytes.suffix((tail ?? 3) * 2))
+        }
+        let pod = await fixture.pod
+        var changed = pod
+        var container = try #require(changed["spec"]["containers"].array.first)
+        container["image"] = "other"
+        changed["spec"]["containers"] = .array([container])
+        await fixture.setPod(changed)
+        await #expect(throws: APIError.self) {
+            try await other.isolatedLogs("dev", pod: "sample", tail: nil, follow: false) { _ in Issue.record("leak") }
+        }
+        await fixture.setPod(pod)
+        await fixture.replaceDuringOpen()
+        let original = await fixture.cluster.live
+        await #expect(throws: APIError.self) {
+            try await other.isolatedLogs("dev", pod: "sample", tail: nil, follow: false) { _ in Issue.record("leak") }
+        }
+        #expect(await fixture.logOpens == 5)
+        await fixture.cluster.replace(original)
+        task.cancel()
+        await #expect(throws: CancellationError.self) { try await task.value }
+        #expect(await fixture.removed.count == 1)
+    }
+}
+
+@Test func kubernetesIsolatedLogsFollowEndsWithOriginalJob() async throws {
+    try await withJob(.block) { fixture, client, path in
+        let task = Task { try await runJob(client) }
+        defer { task.cancel() }
+        try await eventually { await fixture.phases == ["Running"] }
+        let url = URL(fileURLWithPath: path + "/output")
+        try Data("initial\n".utf8).write(to: url)
+        let output = Mutex(Data())
+        let follower = Task {
+            try await client.isolatedLogs("dev", pod: "sample", tail: nil, follow: true) { data in
+                output.withLock { $0.append(data) }
+            }
+        }
+        defer { follower.cancel() }
+        try await eventually { output.withLock { $0 } == Data("initial\n".utf8) }
+        let file = try FileHandle(forWritingTo: url)
+        try file.seekToEnd()
+        try file.write(contentsOf: Data("more".utf8))
+        try file.close()
+        try await eventually { output.withLock { $0 } == Data("initial\nmore".utf8) }
+        task.cancel()
+        await #expect(throws: CancellationError.self) { try await task.value }
+        try await withTimeout(.seconds(5)) { try await follower.value }
+        #expect(await fixture.logOpens == 1)
+        #expect(await fixture.removed.count == 1)
     }
 }
 

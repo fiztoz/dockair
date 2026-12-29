@@ -182,7 +182,9 @@ final class ContainerLogReader: @unchecked Sendable {
 
     func seek(lines: Int?, snapshot: Bool = false) throws {
         if snapshot { snapshotEnd = try handle.seekToEnd() }
-        guard separated, let lines else { return try seekTail(handle, lines: lines) }
+        guard separated, let lines else {
+            return try seekTail(handle, lines: lines, snapshotEnd: snapshotEnd)
+        }
         var end = try snapshotEnd ?? handle.seekToEnd()
         if lines == 0 { return }
         var seen = 0
