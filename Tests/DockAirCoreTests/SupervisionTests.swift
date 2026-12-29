@@ -381,6 +381,106 @@ func serviceRestartLosesNativeStartDate(reopenGateway: Bool, policy: String) asy
     await gateway.closeStreams()
 }
 
+@Test(arguments: ["always", "unless-stopped", "on-failure", "no"])
+func interruptedDatedStopRecoversOnce(policy: String) async throws {
+    let directory = try temporaryDirectory()
+    defer { try? FileManager.default.removeItem(atPath: directory) }
+    let store = try Store(directory: directory)
+    let runtime = FixtureRuntime()
+    let gateway = Gateway(store: store, runtime: runtime)
+    await gateway.reconcile()
+    let process = ControlledProcess()
+    await runtime.holdProcess(process)
+    let id = try await supervisedContainer(gateway, name: "wake", policy: policy)
+    try await start(gateway, id)
+    let record = try store.container(id)
+    let run = try #require(record.runID)
+    let started = try #require(record.observedStart)
+    let observations = await gateway.observedExits
+    await runtime.failInventory(.containers)
+    await process.fail()
+    try await eventually { observations.failure(run) != nil }
+    await gateway.reconcile()
+    #expect(try !store.container(id).restartPending)
+    #expect(await runtime.startCount == 1)
+
+    var stopped = try await runtime.container(record.runtimeName)
+    stopped["status"]["state"] = "stopped"
+    #expect(stopped["status"]["startedDate"].string == started)
+    await runtime.replaceSnapshot(record.runtimeName, with: stopped)
+    await runtime.failInventory(nil)
+    await runtime.holdProcess(ControlledProcess())
+    func enableRestart() async throws {
+        let body = try JSON.object(["RestartPolicy": ["Name": "always"]]).data()
+        let request = try Request(method: "POST", uri: "/containers/\(id)/update", body: body)
+        #expect(await gateway.handle(request).status == 200)
+    }
+    // Updating a stopped run before or after evaluation must not resurrect it.
+    if policy == "no" { try await enableRestart() }
+    await gateway.reconcile()
+    let eligible = policy == "always" || policy == "unless-stopped"
+    #expect(try store.container(id).restartPending == eligible)
+    let response = await gateway.handle(try Request(method: "GET", uri: "/containers/\(id)/json"))
+    let state = try JSON.decode(response.body)["State"]
+    #expect(state["ExitCode"].int == -1)
+    #expect(state["Status"].string == (eligible ? "restarting" : "exited"))
+    if policy == "on-failure" { try await enableRestart() }
+    await gateway.makeRestartDue(id)
+    await gateway.reconcile()
+    await gateway.reconcile()
+    #expect(await runtime.startCount == (eligible ? 2 : 1))
+    #expect(try store.container(id).restartCount == (eligible ? 1 : 0))
+    #expect(try !store.container(id).restartPending)
+    await gateway.closeStreams()
+}
+
+@Test func interruptedDatedStopRechecksIdentityAndManualStopDuringBackoff() async throws {
+    let directory = try temporaryDirectory()
+    defer { try? FileManager.default.removeItem(atPath: directory) }
+    let store = try Store(directory: directory)
+    let runtime = FixtureRuntime()
+    let gateway = Gateway(store: store, runtime: runtime)
+    await gateway.reconcile()
+    let process = ControlledProcess()
+    await runtime.holdProcess(process)
+    let id = try await supervisedContainer(gateway, name: "wake-cancel", policy: "always")
+    try await start(gateway, id)
+    let record = try store.container(id)
+    let run = try #require(record.runID)
+    let observations = await gateway.observedExits
+    await process.fail()
+    try await eventually { observations.failure(run) != nil }
+    var stopped = try await runtime.container(record.runtimeName)
+    stopped["status"]["state"] = "stopped"
+    var foreign = stopped
+    foreign["configuration"]["labels"]["io.dockair.id"] = "replacement"
+    var differentRun = stopped
+    differentRun["status"]["startedDate"] = "2020-01-01T00:00:00Z"
+    var stopping = stopped
+    stopping["status"]["state"] = "stopping"
+    for pending in [false, true] {
+        for snapshot in [foreign, differentRun, stopping] {
+            await runtime.replaceSnapshot(record.runtimeName, with: snapshot)
+            await gateway.reconcile()
+            #expect(try store.container(id).restartPending == pending)
+            #expect(await runtime.startCount == 1)
+        }
+        await runtime.replaceSnapshot(record.runtimeName, with: stopped)
+        if !pending {
+            await gateway.reconcile()
+            #expect(try store.container(id).restartPending)
+            await gateway.makeRestartDue(id)
+        }
+    }
+    let request = try Request(method: "POST", uri: "/containers/\(id)/stop")
+    #expect(await gateway.handle(request).status == 204)
+    await gateway.reconcile()
+    #expect(try store.container(id).manuallyStopped)
+    #expect(try !store.container(id).restartPending)
+    #expect(await runtime.startCount == 1)
+    await gateway.closeStreams()
+}
+
 @Test func undatedStopRequiresOwnershipAndPriorStartAndHonorsManualStop() async throws {
     let directory = try temporaryDirectory()
     defer { try? FileManager.default.removeItem(atPath: directory) }

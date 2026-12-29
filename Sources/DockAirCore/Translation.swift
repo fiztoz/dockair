@@ -323,10 +323,20 @@ func containerState(_ native: JSON?) -> String { native.map(containerState) ?? "
 /// stopped containers without a start date. Our saved start proves prior use,
 /// but not an exit code or that a different, dated run is ours.
 func undatedNativeStop(_ record: ContainerRecord, _ native: JSON?) -> Bool {
-    guard let native, let started = record.observedStart, !started.isEmpty else { return false }
-    return native["id"].string == record.runtimeName
-        && native["configuration"]["labels"]["io.dockair.id"].string == record.id
-        && native["status"]["state"].string == "stopped" && native["status"]["startedDate"] == .null
+    guard let native, native["status"]["startedDate"] == .null else { return false }
+    return stoppedObservedRun(record, native)
+}
+
+/// A failed wait is not an exit. Require an owned, stopped VM and evidence
+/// of the saved run, including the special undated snapshot after API reload.
+func stoppedObservedRun(_ record: ContainerRecord, _ native: JSON) -> Bool {
+    guard let started = record.observedStart, !started.isEmpty,
+        native["id"].string == record.runtimeName,
+        native["configuration"]["labels"]["io.dockair.id"].string == record.id,
+        native["status"]["state"].string == "stopped"
+    else { return false }
+    let date = native["status"]["startedDate"]
+    return date == .null || date == .string(started)
 }
 
 /// Native wait can complete before microVM teardown changes its snapshot state.

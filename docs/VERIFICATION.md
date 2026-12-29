@@ -1,5 +1,11 @@
 # Swift verification record
 
+## Interrupted waits with a preserved start time (unreleased)
+
+With inventory unavailable and a failed wait, restoring a stopped snapshot with its original start time left both `always` and `unless-stopped` idle before the fix. The eight existing lost-date cases passed in the same run. After the fix, `interruptedDatedStopRecoversOnce` checks all four policies, repeated reconciliation, and policy updates that must not start an already stopped workload.
+
+`nativeInterruptedDatedStop` uses a private gateway, an already cached `docker.io/library/python:3.12-alpine` and a network-disabled VM. The test substitutes a failing wait, stops only the disposable VM via Apple Container, and confirms that the native start time was retained. Docker inspect reported `0 restarting -1` (count, state, exit code), then `1 running` (count, state). The test removed the VM. This exercises the recovery path, not actual Mac sleep, reboot or a shared service outage.
+
 ## Gateway startup (unreleased)
 
 A private fixture gateway returned 200 for `/_ping` while runtime health failed. The old CLI reported success. The updated CLI failed, then recognized the same gateway after health recovered. A separate Unix listener accepted and dropped the status request: this previously reached runtime preflight, but now stops with a status error. Missing and refused sockets still reach preflight.

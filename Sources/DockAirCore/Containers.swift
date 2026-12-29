@@ -503,7 +503,7 @@ extension Gateway {
         healthStates.removeValue(forKey: record.id)
         restartDeadlines.removeValue(forKey: record.id)
         restartBackoff.removeValue(forKey: record.id)
-        evaluatedUndatedRuns.removeValue(forKey: record.id)
+        evaluatedStoppedRuns.removeValue(forKey: record.id)
         monitorRunIDs.removeValue(forKey: record.id)
         monitorStarts.removeValue(forKey: record.id)
         observedExits.retire(container: record.id, exitCode: removalCode)

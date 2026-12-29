@@ -36,18 +36,17 @@ extension Gateway {
             else { continue }
             var record = original
             let startup = startupSupervision?.contains(record.id) == true
-            let undated = undatedNativeStop(record, current)
+            let stopped = stoppedObservedRun(record, current)
             let sameStart = current["status"]["startedDate"].optionalString == record.observedStart
             let interrupted =
-                undated && evaluatedUndatedRuns[record.id] != record.runID
+                stopped && evaluatedStoppedRuns[record.id] != record.runID
                 && record.runID.flatMap { observedExits.failure($0) } != nil
             if startup || interrupted {
                 let policy = record.config["HostConfig"]["RestartPolicy"]["Name"].string
                 if startup && policy == "always" { record.manuallyStopped = false }
                 let confirmedExit = record.exitCode != nil && sameStart
                 record.restartPending =
-                    record.observedStart != nil && (sameStart || undated)
-                    && (containerState(current) != "running" || confirmedExit)
+                    (stopped || (record.observedStart != nil && confirmedExit))
                     && !record.manuallyStopped && (policy == "always" || policy == "unless-stopped")
                 do {
                     if record.manuallyStopped != original.manuallyStopped
@@ -57,14 +56,11 @@ extension Gateway {
                         try store.update { $0.containers[record.id] = updated }
                     }
                 } catch { continue }
-                if undated { evaluatedUndatedRuns[record.id] = record.runID }
+                if stopped { evaluatedStoppedRuns[record.id] = record.runID }
                 startupSupervision?.remove(record.id)
             }
-            guard record.restartPending, !record.manuallyStopped,
-                containerState(current) != "running", monitors[record.id] == nil
-            else { continue }
-            // External starts must be reconciled, never overwritten by an old retry.
-            guard undated || sameStart else { continue }
+            // Recheck the stopped run on every pass, including after backoff.
+            guard record.restartPending, !record.manuallyStopped, stopped, monitors[record.id] == nil else { continue }
             if !restartAfterExit(record, code: record.exitCode ?? 1) {
                 try? store.update { $0.containers[record.id]?.restartPending = false }
                 restartDeadlines.removeValue(forKey: record.id)

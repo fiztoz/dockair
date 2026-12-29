@@ -2,6 +2,8 @@
 
 **Unreleased startup changes:** `dockair start` requires a ready runtime, not just a live Docker socket. `dockair serve --wait-for-runtime` waits indefinitely on interrupted startup connections until Apple Container responds or you stop the process. Other errors still fail. Neither command starts Apple Container.
 
+**Unreleased workload recovery:** If DockAir loses the exit notification but Apple still reports the same owned run as stopped with its original start time, `always` and `unless-stopped` can now restart it. A manual stop still suppresses retries. The unknown exit code (`-1`) does not trigger `on-failure`.
+
 **Experimental in the release CLI:** [isolated-run](KUBERNETES.md#run-an-offline-job-in-a-separate-vm) is a host-launched job, not a CRI handler. Finish or clean jobs before using older versions in the same data directory.
 
 **Source builds only:** [Desktop](DESKTOP.md) controls DockAir containers, not arbitrary Apple machines. [Cloud](CLOUD.md) controls an existing Linux VMM, not the Docker API or a cloud account. The macOS downloads do not include these two executables.

@@ -210,7 +210,7 @@ actor FixtureRuntime: ContainerRuntime {
     }
     enum InventoryFailure { case networks, containers }
     private var inventoryFailure: InventoryFailure?
-    func failInventory(_ failure: InventoryFailure) { inventoryFailure = failure }
+    func failInventory(_ failure: InventoryFailure?) { inventoryFailure = failure }
     var containerListingCalls = 0
     func containers() throws -> [JSON] {
         containerListingCalls += 1
