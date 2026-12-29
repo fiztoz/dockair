@@ -83,12 +83,15 @@ func nativeKubernetesIsolatedPod() async throws {
         #expect(nodeBoot != guestBoot)
         let result = try await pod("probe")
         #expect(result["status"]["phase"] == "Succeeded")
+        #expect(result["status"]["reason"] == "ExitCode0")
         #expect(result["spec"]["nodeName"] == .null)
         let vm = try #require(result["status"]["message"].string.firstMatch(of: /dockair-job-[a-f0-9-]+/))
         #expect(try await native.run(["inspect", String(vm.0)]).code != 0)
         let failure = try await cli.run(["k8s", "isolated-run", name, "err", image, "/bin/sh", "-c", "exit 17"])
         #expect(failure.code == 17)
-        #expect(try await pod("err")["status"]["phase"] == "Failed")
+        let failed = try await pod("err")
+        #expect(failed["status"]["phase"] == "Failed")
+        #expect(failed["status"]["reason"] == "ExitCode17")
         let runner = try Command(
             dockairBinary(), ["k8s", "isolated-run", name, "wait", image, "/bin/sleep", "90"], environment)
         defer { if runner.process.isRunning { runner.process.interrupt() } }
@@ -100,7 +103,9 @@ func nativeKubernetesIsolatedPod() async throws {
         #expect(try await cli.run(["k8s", "isolated-clean", name]).code != 0)
         runner.process.interrupt()
         #expect(try await runner.exit(.seconds(30)) != 0)
-        #expect(try await pod("wait")["status"]["phase"] == "Failed")
+        let interrupted = try await pod("wait")
+        #expect(interrupted["status"]["phase"] == "Failed")
+        #expect(interrupted["status"]["reason"] == "Interrupted")
         _ = try await run(["isolated-clean", name])
         _ = try await run(["delete", name])
     } catch {

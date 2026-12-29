@@ -1,5 +1,11 @@
 # Swift verification record
 
+## Isolated job cleanup after status failures (unreleased)
+
+Before the fix, a failed terminal status patch after VM removal caused a new client's `isolated-clean` to report `Failed/Interrupted` for both exit 0 and exit 17. The fixture now verifies `Succeeded/ExitCode0` and `Failed/ExitCode17` after recovery, no second launch or removal, and no duplicate patch when the API applied the update but lost the reply. A separate removal failure test verifies the result survives ownership checks against replacement VMs.
+
+`nativeKubernetesIsolatedPod` passed on a disposable cluster in 69.6 seconds with the checkout's CLI and a private kubeconfig. The original Pods reported `ExitCode0`, `ExitCode17` and `Interrupted` respectively. No isolated VM remained. Status-update failures were injected only in the fixture.
+
 ## Interrupted waits with a preserved start time (unreleased)
 
 With inventory unavailable and a failed wait, restoring a stopped snapshot with its original start time left both `always` and `unless-stopped` idle before the fix. The eight existing lost-date cases passed in the same run. After the fix, `interruptedDatedStopRecoversOnce` checks all four policies, repeated reconciliation, and policy updates that must not start an already stopped workload.

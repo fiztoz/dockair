@@ -9,6 +9,7 @@ struct IsolatedPod: Codable, Sendable {
     let uid: UUID
     let nonce: UUID
     var created: Date?
+    var exitCode: Int32?
     var vm: String { "dockair-job-" + nonce.uuidString.lowercased() }
     var owner: String { uid.uuidString.lowercased() + "." + nonce.uuidString.lowercased() }
 
@@ -205,8 +206,15 @@ extension Kubernetes {
         try await exclusive {
             var records = try load()
             guard let record = records[name], record.uuid == original.uuid, let job = record.isolated,
-                job.nonce == expected.nonce, job.uid == expected.uid, let vm = runtime.podVM
+                job.nonce == expected.nonce, job.uid == expected.uid, job.name == expected.name, let vm = runtime.podVM
             else { throw conflict("isolated job receipt changed") }
+            // The VM may be gone by the next cleanup attempt. Save the observed
+            // result before even reading inventory, which can itself fail.
+            if let code {
+                records[name]?.isolated?.exitCode = code
+                try save(records)
+            }
+            let result = code ?? job.exitCode
             let live = try await runtime.inventory()
             guard record.owned(live) else { throw conflict("isolated job cluster ownership changed") }
             if let node = live.nodes[job.vm] {
@@ -215,14 +223,14 @@ extension Kubernetes {
             }
             let after = try await runtime.inventory()
             guard record.owned(after), after.absent(job.vm) else { throw conflict("isolated VM removal not confirmed") }
-            let reason = code.map { "ExitCode\($0)" } ?? "Interrupted"
+            let reason = result.map { "ExitCode\($0)" } ?? "Interrupted"
             let query = ["get", "pod/" + job.name, "-n", "default", "-o", "json"]
             do {
                 let pod = try JSON.decode(await runtime.kubectl(query, nil, record.id, record.root))
                 if UUID(uuidString: pod["metadata"]["uid"].string) == job.uid,
                     !["Succeeded", "Failed"].contains(pod["status"]["phase"].string)
                 {
-                    try await report(record, job, phase: code == 0 ? "Succeeded" : "Failed", reason: reason)
+                    try await report(record, job, phase: result == 0 ? "Succeeded" : "Failed", reason: reason)
                 }
             } catch let error as APIError where error.status == 404 {
                 // Already deleted by the user.

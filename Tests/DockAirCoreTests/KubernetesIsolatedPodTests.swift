@@ -4,7 +4,10 @@ import Testing
 @testable import DockAirCore
 
 private actor JobFixture: RuntimeProcess {
-    enum Fault { case none, replacePod, changeImage, attached, wrongCommand, loseCreate, loseStart, block, failCleanup }
+    enum Fault {
+        case none, replacePod, changeImage, attached, wrongCommand, loseCreate, loseStart, block, failCleanup
+        case failTerminalPatch, loseTerminalReply
+    }
     let cluster = ClusterFixture()
     let uid = UUID().uuidString.lowercased()
     var pod = JSON.null
@@ -12,8 +15,13 @@ private actor JobFixture: RuntimeProcess {
     var starts = 0
     var removed = [String]()
     var phases = [String]()
+    var reasons = [String]()
     var fault: Fault
-    init(_ fault: Fault) { self.fault = fault }
+    let exitCode: Int32
+    init(_ fault: Fault, exitCode: Int32 = 17) {
+        self.fault = fault
+        self.exitCode = exitCode
+    }
 
     nonisolated func client(_ path: String) -> Kubernetes {
         var adapter = cluster.client(path).runtime
@@ -44,7 +52,18 @@ private actor JobFixture: RuntimeProcess {
             let test: JSON = ["op": "test", "path": "/metadata/uid", "value": .string(uid)]
             #expect(patch.first == test)
             #expect(pod["metadata"]["uid"].string == uid)
-            phases.append(patch[1]["value"].string)
+            let phase = patch[1]["value"].string
+            if fault == .failTerminalPatch, ["Succeeded", "Failed"].contains(phase) {
+                fault = .none
+                throw APIError(502, "terminal status patch failed")
+            }
+            phases.append(phase)
+            reasons.append(patch[2]["value"].string)
+            pod["status"] = ["phase": .string(phase), "reason": patch[2]["value"]]
+            if fault == .loseTerminalReply, phase != "Running" {
+                fault = .none
+                throw APIError(502, "lost terminal patch reply")
+            }
         default: Issue.record("unexpected kubectl operation")
         }
         return try pod.data()
@@ -69,7 +88,7 @@ private actor JobFixture: RuntimeProcess {
 
     func wait() async throws -> Int32 {
         if fault == .block { try await Task.sleep(for: .seconds(60)) }
-        return 17
+        return exitCode
     }
     func kill() async throws { Issue.record("unverified kill") }
 
@@ -86,12 +105,13 @@ private actor JobFixture: RuntimeProcess {
     }
 }
 
-private func withJob(_ fault: JobFixture.Fault, _ test: (JobFixture, Kubernetes, String) async throws -> Void)
-    async throws
-{
+private func withJob(
+    _ fault: JobFixture.Fault, exitCode: Int32 = 17,
+    _ test: (JobFixture, Kubernetes, String) async throws -> Void
+) async throws {
     let root = try temporaryDirectory()
     defer { try? FileManager.default.removeItem(atPath: root) }
-    let fixture = JobFixture(fault)
+    let fixture = JobFixture(fault, exitCode: exitCode)
     _ = try await fixture.cluster.client(root).run(createDev)
     try await test(fixture, fixture.client(root), root)
 }
@@ -107,6 +127,42 @@ private func runJob(_ client: Kubernetes) async throws -> Int32 {
         try await fixture.client(path).cleanIsolated("dev")
         #expect(await fixture.removed.count == 1)
         #expect(try client.record("dev").isolated == nil)
+    }
+}
+
+@Test func kubernetesIsolatedLostTerminalReplyDoesNotPatchTwice() async throws {
+    try await withJob(.loseTerminalReply, exitCode: 0) { fixture, client, path in
+        await #expect(throws: APIError.self) { try await runJob(client) }
+        let reopened = fixture.client(path)
+        try await reopened.cleanIsolated("dev")
+        #expect(try reopened.record("dev").isolated == nil)
+        #expect(await fixture.phases == ["Running", "Succeeded"])
+        #expect(await fixture.reasons == ["IsolatedVM", "ExitCode0"])
+        #expect(await fixture.removed.count == 1)
+        #expect(await fixture.starts == 1)
+    }
+}
+
+@Test func kubernetesIsolatedFailedTerminalPatchPreservesExitOnCleanup() async throws {
+    for (code, phase) in [(Int32(17), "Failed"), (Int32(0), "Succeeded")] {
+        try await withJob(.failTerminalPatch, exitCode: code) { fixture, client, path in
+            await #expect(throws: APIError.self) { try await runJob(client) }
+            #expect(await fixture.removed.count == 1)
+            #expect(await fixture.phases == ["Running"])
+            #expect(await fixture.reasons == ["IsolatedVM"])
+
+            try await fixture.client(path).cleanIsolated("dev")
+            #expect(await fixture.phases == ["Running", phase])
+            #expect(await fixture.reasons == ["IsolatedVM", "ExitCode\(code)"])
+            #expect(await fixture.removed.count == 1)
+            #expect(await fixture.starts == 1)
+
+            try await fixture.client(path).cleanIsolated("dev")
+            #expect(await fixture.phases == ["Running", phase])
+            #expect(await fixture.reasons == ["IsolatedVM", "ExitCode\(code)"])
+            #expect(await fixture.removed.count == 1)
+            #expect(await fixture.starts == 1)
+        }
     }
 }
 
@@ -146,6 +202,7 @@ private func runJob(_ client: Kubernetes) async throws -> Int32 {
         await #expect(throws: APIError.self) { try await other.run(.delete("dev")) }
         task.cancel()
         await #expect(throws: CancellationError.self) { try await task.value }
+        #expect(await fixture.reasons == ["IsolatedVM", "Interrupted"])
         #expect(await fixture.removed.count == 1)
     }
 }
@@ -166,6 +223,7 @@ private func runJob(_ client: Kubernetes) async throws -> Int32 {
         #expect(await fixture.removed.isEmpty)
         await fixture.cluster.replace(live)
         try await reopened.cleanIsolated("dev")
+        #expect(await fixture.reasons == ["IsolatedVM", "ExitCode17"])
         #expect(await fixture.removed == [job.vm])
         #expect(await fixture.starts == 1)
     }
