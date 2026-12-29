@@ -67,6 +67,19 @@ In a second terminal, use the same `DOCKAIR_HOME` and checkout. Once the Pod is 
 
 The first command prints a snapshot. The second prints the last two lines and follows new bytes. Use `--tail 0 -f` for new output only. Ctrl-C in the reader leaves the job running. Treat the raw combined output as untrusted. This reads the VM log, not `kubectl logs`. Start the reader before the VM exits: cleanup removes the log, even though the Pod remains.
 
+### Run a command inside a running job
+
+**Unreleased, source build only.** While the ticker above is running, use another terminal with the same checkout and `DOCKAIR_HOME`:
+
+```sh
+.build/debug/dockair k8s isolated-exec lab ticker /bin/cat /proc/sys/kernel/random/boot_id
+printf 'hello\n' | .build/debug/dockair k8s isolated-exec -i lab ticker /bin/cat
+```
+
+Use an absolute guest executable. Arguments after the executable are passed through, not interpreted by a host shell. Only `-i` attaches stdin. There is no TTY. Output and errors go to separate streams; the CLI returns the guest command’s exit code. This is local access to the same offline VM, not `kubectl exec`. The command inherits the job’s guest user, environment and working directory. It can modify the workload and its files, so run only trusted commands and do not pass secrets.
+
+The original foreground runner must still be active. Ctrl-C requests termination of the exec process, not the job or its entire process tree. A lost connection can leave the outcome unknown. Inspect the job before retrying anything with side effects.
+
 **Interrupted run:** use the same CLI version and set DOCKAIR_HOME to the printed directory. Interrupt the original CLI first. Run `.build/debug/dockair k8s status lab`, then `.build/debug/dockair k8s isolated-clean lab`. Recovery removes only a verified VM and never reruns it. The 0.25.0 CLI saves a known exit code before cleanup. If cleanup fails, `isolated-clean` uses that receipt to finish the original Pod as `Succeeded/ExitCode0` or `Failed/ExitCodeN` for a nonzero code. Without a saved result (including 0.24.0 receipts), an unfinished Pod becomes `Failed/Interrupted`. Already terminal Pods keep their status. A deleted or replacement UID is not patched. Cluster deletion is blocked while a receipt remains. If the API is unavailable, restore cluster availability first. An interruption before recording the Pod UID may leave only a gated Pod. If creation was ambiguous and the creation time is missing, or identity changed, do not delete by name or discard the receipt. Inspect the native inventory and Pod UID manually. Do not run external native mutations concurrently: Apple does not support conditional deletion by creation date.
 
 ## Check cluster health

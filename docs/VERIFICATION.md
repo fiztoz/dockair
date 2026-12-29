@@ -16,6 +16,12 @@ Returning native status alone missed an unavailable API, absent or stale DNS Pod
 
 `nativeKubernetesDedicatedWorker` passed in 149.9 seconds on a disposable two-node cluster. After a forced guest shutdown, `doctor` exited nonzero and the cluster remained degraded. `doctor --repair` recovered the worker. Its boot ID changed while the control plane’s did not. A new Pod reached the Service by name on its first attempt, and a fresh diagnostic passed. This was a guest shutdown, not a host reboot.
 
+## Isolated job exec (unreleased)
+
+The abandoned-runner regression restored a Running Pod and matching VM, then held only the ordinary cleanup lease. The first implementation incorrectly returned guest exit 23. With a runner-only lock, the fixture rejects exec before process registration. Other tests cover replacement between registration and start, lost start replies, cancellation and malformed commands.
+
+The first native harness reached its 245-second deadline without useful stage output; the cause remains unknown. An instrumented run passed in 52.9 seconds. After removing the instrumentation and separating the runner lock, `nativeKubernetesIsolatedPod` passed in 52.8 seconds on a disposable cluster with the checkout CLI. Exec and init reported the same VM boot ID. Piped stdin, separate output/error and exit 23 worked. Interrupting the session returned 130, the guest process disappeared and a subsequent exec succeeded while the original Pod was still Running. After cleanup another exec failed. No test VMs remained.
+
 ## Isolated job logs (unreleased)
 
 `nativeKubernetesIsolatedPod` passed in 69.3 seconds with the checkout CLI and a private kubeconfig on Apple Container 1.8.0. A separate reader saw both output streams, tailed one line and followed new output with `--tail 0 -f`. Interrupting the reader returned 130 without releasing the job lease. After job interruption and cleanup, the CLI refused another read. No isolated job VMs remained. Offline fixtures cover binary output, a changed Pod image, VM replacement during open, and EOF after cleanup. This does not test the Kubernetes logs API.

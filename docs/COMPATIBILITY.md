@@ -8,6 +8,8 @@
 
 **0.25.0 cluster diagnostics:** `dockair k8s doctor NAME` checks owned cluster readiness without starting nodes or changing resources. `--repair` explicitly runs existing start recovery followed by a fresh check. [Scope and limits](KUBERNETES.md#check-cluster-health).
 
+**Unreleased:** `k8s isolated-exec [-i|--interactive] CLUSTER POD /absolute/command [args...]` starts one guest process in the running isolated VM. Requires a matching foreground runner from this build. No TTY, detach, user overrides, Kubernetes exec API or implicit shell. Standard input is opt-in. Cancellation targets the exec process only, best effort.
+
 **Unreleased:** `k8s isolated-logs CLUSTER POD [--tail N] [-f|--follow]` reads raw combined stdout and stderr only for a running isolated job started with this build. This is a local VM reader, not `kubectl logs`. No previous instance, timestamps, stream separation or post-cleanup archive. Older receipts lack the saved image and cannot authorize reads; cleanup remains supported.
 
 **0.25.0 isolated-job recovery:** `isolated-clean` preserves a saved exit code if VM removal or Pod status reporting failed. Without a saved result, recovery still reports `Failed/Interrupted`. Finish cleanup with the same version before downgrading.

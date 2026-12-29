@@ -1,8 +1,32 @@
+import Darwin
 import Foundation
 import Synchronization
 import Testing
 
 @testable import DockAirCore
+
+private actor JobExec: IsolatedExecProcess {
+    enum Mode { case normal, lostStart, block, replaceVM }
+    let mode: Mode
+    var starts = 0
+    var kills = 0
+    var waits = 0
+
+    init(_ mode: Mode) { self.mode = mode }
+
+    func start() throws {
+        starts += 1
+        if mode == .lostStart { throw APIError(502, "lost start reply") }
+    }
+
+    func wait() async throws -> Int32 {
+        waits += 1
+        if mode == .block { try await Task.sleep(for: .seconds(60)) }
+        return 23
+    }
+
+    func kill() { kills += 1 }
+}
 
 private actor JobFixture: RuntimeProcess {
     enum Fault {
@@ -15,6 +39,7 @@ private actor JobFixture: RuntimeProcess {
     var job: IsolatedPod?
     var starts = 0
     var logOpens = 0
+    var execCreates = 0
     var replaceOnOpen = false
     var removed = [String]()
     var phases = [String]()
@@ -26,14 +51,32 @@ private actor JobFixture: RuntimeProcess {
         self.exitCode = exitCode
     }
 
-    nonisolated func client(_ path: String) -> Kubernetes {
+    nonisolated func client(_ path: String, exec: JobExec? = nil) -> Kubernetes {
         var adapter = cluster.client(path).runtime
         adapter.kubectl = { args, input, _, _ in try await self.kube(args, input) }
         adapter.podVM = PodVMRuntime(
             create: { job, _, command, _ in try await self.create(job, command) },
             start: { id in try await self.start(id) }, remove: { id in try await self.remove(id) },
             logs: { id in try await self.openLogs(id, path) })
+        if let exec {
+            adapter.podVM?.prepareExec = { job, request in
+                await self.prepareExec(job, request, exec)
+                return exec
+            }
+        }
         return Kubernetes(directory: path, runtime: adapter)
+    }
+
+    func prepareExec(_ saved: IsolatedPod, _ request: IsolatedExecRequest, _ exec: JobExec) async {
+        execCreates += 1
+        #expect(saved.nonce == job?.nonce)
+        #expect(request.command == ["/bin/echo", "a b", "--flag"])
+        #expect(request.stdin == nil)
+        if exec.mode == .replaceVM {
+            var live = await cluster.live
+            live.nodes[saved.vm]?.jobLabel = "foreign"
+            await cluster.replace(live)
+        }
     }
 
     func kube(_ args: [String], _ input: Data?) throws -> Data {
@@ -209,6 +252,102 @@ private func runJob(_ client: Kubernetes) async throws -> Int32 {
         await #expect(throws: APIError.self) { try await client.cleanIsolated("dev") }
         #expect(await fixture.starts == 0)
         #expect(await fixture.removed.isEmpty)
+    }
+}
+
+private func execJob(_ client: Kubernetes, pod: String = "sample", command: [String] = ["/bin/echo", "a b", "--flag"])
+    async throws -> Int32
+{
+    try await client.isolatedExec(
+        "dev", pod: pod, command: command, stdin: nil, stdout: .nullDevice, stderr: .nullDevice)
+}
+
+@Test func kubernetesIsolatedExecGuardsAndExitCode() async throws {
+    try await withJob(.block) { fixture, client, path in
+        let task = Task { try await runJob(client) }
+        defer { task.cancel() }
+        try await eventually { await fixture.phases == ["Running"] }
+        let process = JobExec(.normal)
+        let other = fixture.client(path, exec: process)
+        for command in [[], ["sh"], ["/bin/echo", "a\0b"]] {
+            await #expect(throws: APIError.self) { try await execJob(other, command: command) }
+        }
+        await #expect(throws: APIError.self) { try await execJob(other, pod: "wrong") }
+        let original = await fixture.pod
+        var changed = original
+        changed["metadata"]["uid"] = .string(UUID().uuidString)
+        await fixture.setPod(changed)
+        await #expect(throws: APIError.self) { try await execJob(other) }
+        await fixture.setPod(original)
+        #expect(await fixture.execCreates == 0)
+        #expect(try await execJob(other) == 23)
+        #expect(await process.starts == 1)
+        #expect(await process.kills == 0)
+        #expect(await fixture.phases == ["Running"])
+        task.cancel()
+        await #expect(throws: CancellationError.self) { try await task.value }
+        await #expect(throws: APIError.self) { try await execJob(other) }
+        #expect(await fixture.execCreates == 1)
+    }
+}
+
+@Test func kubernetesIsolatedExecRejectsAbandonedRunner() async throws {
+    try await withJob(.block) { fixture, client, path in
+        let task = Task { try await runJob(client) }
+        defer { task.cancel() }
+        try await eventually { await fixture.phases == ["Running"] }
+        let original = try client.load()
+        let pod = await fixture.pod
+        let live = await fixture.cluster.live
+        task.cancel()
+        await #expect(throws: CancellationError.self) { try await task.value }
+        // Restore Running evidence without a foreground process holding the lease.
+        try client.save(original)
+        await fixture.cluster.replace(live)
+        await fixture.setPod(pod)
+        let other = fixture.client(path, exec: JobExec(.normal))
+        await #expect(throws: APIError.self) { try await execJob(other) }
+        // Simulate isolated-clean holding the normal job lease before it can update state.
+        let lease = other.directory.appendingPathComponent(try other.record("dev").id + ".job-lock").path
+        let fd = open(lease, O_RDWR | O_NOFOLLOW)
+        try #require(fd >= 0)
+        defer { close(fd) }
+        try #require(flock(fd, LOCK_EX | LOCK_NB) == 0)
+        await #expect(throws: APIError.self) { try await execJob(other) }
+        #expect(await fixture.execCreates == 0)
+        try #require(flock(fd, LOCK_UN) == 0)
+        try await other.cleanIsolated("dev")
+    }
+}
+
+@Test func kubernetesIsolatedExecNeverReplaysOrStopsJob() async throws {
+    try await withJob(.block) { fixture, client, path in
+        let task = Task { try await runJob(client) }
+        defer { task.cancel() }
+        try await eventually { await fixture.phases == ["Running"] }
+        let live = await fixture.cluster.live
+        let replaced = JobExec(.replaceVM)
+        await #expect(throws: APIError.self) { try await execJob(fixture.client(path, exec: replaced)) }
+        #expect(await replaced.starts == 0)
+        #expect(await replaced.kills == 0)
+        await fixture.cluster.replace(live)
+        let lost = JobExec(.lostStart)
+        await #expect(throws: APIError.self) { try await execJob(fixture.client(path, exec: lost)) }
+        #expect(await lost.starts == 1)
+        #expect(await lost.kills == 1)
+        let child = JobExec(.block)
+        let session = Task { try await execJob(fixture.client(path, exec: child)) }
+        defer { session.cancel() }
+        try await eventually { await child.waits == 1 }
+        session.cancel()
+        await #expect(throws: CancellationError.self) { try await session.value }
+        #expect(await child.kills == 1)
+        #expect(await fixture.execCreates == 3)
+        #expect(await fixture.removed.isEmpty)
+        #expect(await fixture.phases == ["Running"])
+        task.cancel()
+        await #expect(throws: CancellationError.self) { try await task.value }
+        #expect(await fixture.removed.count == 1)
     }
 }
 

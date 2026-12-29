@@ -8,6 +8,8 @@ This repository started as [research](docs/README.md). DockAir 0.25.0 requires *
 
 **New in 0.25.0:** `dockair start` checks runtime readiness. Use `dockair serve --wait-for-runtime` for foreground startup during an interrupted connection, `dockair resources` for guest memory and bundle sizes, and `dockair k8s doctor NAME` for read-only diagnostics. Add `--repair` only to request cluster start recovery.
 
+**Unreleased:** [Run a command inside an active isolated job VM](docs/KUBERNETES.md#run-a-command-inside-a-running-job) with `dockair k8s isolated-exec lab ticker /bin/hostname`. Use `-i` for stdin, without a TTY.
+
 **Unreleased:** Read a running [isolated job’s combined output](docs/KUBERNETES.md#read-a-running-jobs-output) with `dockair k8s isolated-logs lab probe --tail 20 -f`. No output is retained by DockAir after cleanup.
 
 **Since 0.24.0:** Run a [foreground Kubernetes job in its own offline Apple VM](docs/KUBERNETES.md#run-an-offline-job-in-a-separate-vm). The release CLI includes `isolated-run` and `isolated-clean`. Normal Pods still share their node VM.

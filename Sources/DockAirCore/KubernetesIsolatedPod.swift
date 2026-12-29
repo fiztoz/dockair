@@ -61,6 +61,7 @@ struct PodVMRuntime: Sendable {
     var start: @Sendable (String) async throws -> any RuntimeProcess
     var remove: @Sendable (String) async throws -> Void
     var logs: @Sendable (String) async throws -> FileHandle = NativeRuntime.openLogs
+    var prepareExec: (@Sendable (IsolatedPod, IsolatedExecRequest) async throws -> any IsolatedExecProcess)?
 
     static func apple(_ runner: @escaping @Sendable (String) async throws -> ProcessRunner) -> Self {
         Self(
@@ -81,15 +82,19 @@ struct PodVMRuntime: Sendable {
                 let process = NativeProcess(containerID: id, processID: initProcess.id)
                 try await process.start()
                 return process
-            }, remove: { id in try await ContainerClient().delete(id: id, force: true) })
+            }, remove: { id in try await ContainerClient().delete(id: id, force: true) },
+            prepareExec: IsolatedExecRequest.apple)
     }
 }
 
 extension Kubernetes {
-    /// One foreground job per cluster. The kernel releases the lease even on SIGKILL. An independent
-    /// process can then reclaim the journaled VM, but can never silently re-execute its command.
-    private func lease(_ record: Record) throws -> Int32 {
-        let path = directory.appendingPathComponent(record.id + ".job-lock").path
+    /// Unlike the job lease, this lock is never held by isolated-clean.
+    func runnerLock(_ record: Record) -> String {
+        directory.appendingPathComponent(record.id + ".runner-lock").path
+    }
+
+    private func lease(_ record: Record, runnerOnly: Bool = false) throws -> Int32 {
+        let path = runnerOnly ? runnerLock(record) : directory.appendingPathComponent(record.id + ".job-lock").path
         let fd = open(path, O_RDWR | O_CREAT | O_NOFOLLOW | O_CLOEXEC, 0o600)
         guard fd >= 0 else { throw invalid("could not open the isolated job lease") }
         guard flock(fd, LOCK_EX | LOCK_NB) == 0 else {
@@ -142,6 +147,10 @@ extension Kubernetes {
             }
             try await checkIsolatedPod(original, owned, manifest)
             try Task.checkCancellation()
+            // Cleanup also holds the job lease. Only the foreground runner holds this second
+            // lock, and it releases it before either successful or interrupted cleanup.
+            let runner = try lease(original, runnerOnly: true)
+            defer { unlockAndClose(runner) }
             let process = try await vm.start(owned.vm)
             try await report(original, owned, phase: "Running", reason: "IsolatedVM")
             code = try await withThrowingTaskGroup(of: Int32.self) { group in
@@ -207,10 +216,10 @@ extension Kubernetes {
         }
         // Only the initial open uses a VM name. Recheck both sides of that lookup before
         // emitting anything; never reopen by name, even after the original file is unlinked.
-        guard try await activeLogSource(name, original, job) else { throw conflict("isolated job is not running") }
+        guard try await activeJob(name, original, job) else { throw conflict("isolated job is not running") }
         let handle = try await vm.logs(job.vm)
         defer { try? handle.close() }
-        guard try await activeLogSource(name, original, job) else {
+        guard try await activeJob(name, original, job) else {
             throw conflict("isolated job ended while opening logs")
         }
         let reader = ContainerLogReader(handle: handle, separated: false)
@@ -220,7 +229,7 @@ extension Kubernetes {
         while true {
             try Task.checkCancellation()
             if follow, !drain, ContinuousClock.now >= nextCheck {
-                drain = try await !activeLogSource(name, original, job)
+                drain = try await !activeJob(name, original, job)
                 nextCheck = .now + .seconds(2)
             }
             if let chunk = try await reader.next() {
@@ -233,7 +242,7 @@ extension Kubernetes {
         }
     }
 
-    private func activeLogSource(_ name: String, _ original: Record, _ job: IsolatedPod) async throws -> Bool {
+    func activeJob(_ name: String, _ original: Record, _ job: IsolatedPod) async throws -> Bool {
         try Task.checkCancellation()
         let current = try record(name)
         guard current.uuid == original.uuid else { throw conflict("isolated job cluster changed") }

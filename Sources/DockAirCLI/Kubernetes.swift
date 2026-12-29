@@ -8,7 +8,7 @@ struct KubernetesCommand: AsyncParsableCommand {
         commandName: "k8s", abstract: "Manage Apple Kubernetes clusters owned by this DockAir directory.",
         subcommands: [
             Create.self, List.self, Status.self, Kubeconfig.self, Start.self, Load.self, Forward.self, Delete.self,
-            IsolatedRun.self, IsolatedLogs.self, IsolatedClean.self, Doctor.self,
+            IsolatedRun.self, IsolatedLogs.self, IsolatedExec.self, IsolatedClean.self, Doctor.self,
         ])
 
     struct Options: ParsableArguments {
@@ -155,6 +155,29 @@ struct KubernetesCommand: AsyncParsableCommand {
                     try FileHandle.standardOutput.write(contentsOf: data)
                 }
             }
+        }
+    }
+
+    struct IsolatedExec: AsyncParsableCommand {
+        static let configuration = CommandConfiguration(
+            commandName: "isolated-exec",
+            abstract: "Run a command in a running isolated job VM; no TTY is allocated (experimental).")
+        @OptionGroup var options: Options
+        @Argument var cluster: String
+        @Argument var pod: String
+        @Flag(name: .shortAndLong, help: "Attach standard input to the command.") var interactive = false
+        @Argument(
+            parsing: .captureForPassthrough, help: "Absolute guest executable and arguments.")
+        var command: [String]
+
+        func run() async throws {
+            let code = try await options.untilSignal(nil) {
+                try await $0.isolatedExec(
+                    cluster, pod: pod, command: command,
+                    stdin: interactive ? .standardInput : nil,
+                    stdout: .standardOutput, stderr: .standardError)
+            }
+            if code != 0 { throw ExitCode(code) }
         }
     }
 

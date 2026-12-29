@@ -99,7 +99,7 @@ func nativeKubernetesIsolatedPod() async throws {
         let failed = try await pod("err")
         #expect(failed["status"]["phase"] == "Failed")
         #expect(failed["status"]["reason"] == "ExitCode17")
-        let emit = "echo first; echo second >&2; while true; do sleep 1; echo tick; done"
+        let emit = "cat \(boot); echo first; echo second >&2; while true; do sleep 1; echo tick; done"
         let runner = try Command(
             dockairBinary(), ["k8s", "isolated-run", name, "wait", image, "/bin/sh", "-c", emit], environment)
         defer { if runner.process.isRunning { runner.process.interrupt() } }
@@ -126,6 +126,35 @@ func nativeKubernetesIsolatedPod() async throws {
         follower.process.interrupt()
         #expect(try await follower.exit(.seconds(10)) == 130)
         #expect(runner.process.isRunning)
+        let execute = ["k8s", "isolated-exec", name, "wait"]
+        let execBoot = text(try await cli.checked(execute + ["/bin/cat", boot]))
+        #expect(UUID(uuidString: execBoot) != nil)
+        #expect(text(output).split(separator: "\n").contains(Substring(execBoot)))
+        let input = Pipe()
+        try input.fileHandleForWriting.write(contentsOf: Data("from-host\n".utf8))
+        try input.fileHandleForWriting.close()
+        let echo = "read -r line; echo \"$line\"; echo separate >&2; exit 23"
+        let attached = try await cli.run(
+            ["k8s", "isolated-exec", "-i", name, "wait", "/bin/sh", "-c", echo], stdin: input.fileHandleForReading)
+        #expect(attached.code == 23)
+        #expect(text(attached.stdout) == "from-host")
+        #expect(text(attached.stderr) == "separate")
+        let sleeper = "echo $$; exec /bin/sleep 60"
+        let session = try Command(dockairBinary(), execute + ["/bin/sh", "-c", sleeper], environment)
+        defer { if session.process.isRunning { session.process.interrupt() } }
+        var pidLine = Data()
+        try await eventually {
+            guard session.process.isRunning else { throw APIError(502, "exec ended before interruption") }
+            pidLine.append(try session.readOutput())
+            return pidLine.contains(10)
+        }
+        let guestPID = try #require(Int(text(pidLine)))
+        session.process.interrupt()
+        #expect(try await session.exit(.seconds(10)) == 130)
+        let gone = try await cli.run(execute + ["/bin/sh", "-c", "test ! -d /proc/\(guestPID)"])
+        #expect(gone.code == 0)
+        #expect(runner.process.isRunning)
+        #expect(try await pod("wait")["status"]["phase"] == "Running")
         #expect(try await cli.run(["k8s", "isolated-clean", name]).code != 0)
         runner.process.interrupt()
         #expect(try await runner.exit(.seconds(30)) != 0)
@@ -133,6 +162,7 @@ func nativeKubernetesIsolatedPod() async throws {
         #expect(interrupted["status"]["phase"] == "Failed")
         #expect(interrupted["status"]["reason"] == "Interrupted")
         #expect(try await cli.run(logs).code != 0)
+        #expect(try await cli.run(execute + ["/bin/true"]).code != 0)
         _ = try await run(["isolated-clean", name])
         _ = try await run(["delete", name])
     } catch {
