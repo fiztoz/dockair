@@ -203,6 +203,157 @@ private struct ForwardSetup {
     }
 }
 
+private func balancerService(_ first: Int, _ second: Int) -> JSON {
+    let ports: JSON = [
+        ["protocol": "TCP", "port": 80, "nodePort": .integer(Int64(first))],
+        ["protocol": "TCP", "port": 443, "nodePort": .integer(Int64(second))],
+    ]
+    return [
+        "metadata": ["namespace": "apps", "name": "web", "uid": .string(UUID().uuidString.lowercased())],
+        "spec": ["type": "LoadBalancer", "ports": ports, "selector": ["app": "web"]],
+    ]
+}
+
+private func openBalancer(_ client: Kubernetes) async throws -> (task: Task<Void, any Error>, ports: [Int]) {
+    let (results, result) = AsyncStream.makeStream(of: [String].self)
+    let task = Task {
+        defer { result.finish() }
+        try await client.loadBalancer("dev", service: "web", namespace: "apps", ephemeral: true) { result.yield($0) }
+    }
+    guard let mappings = await results.first(where: { _ in true }) else {
+        try await task.value
+        throw APIError(500, "load balancer ended before ready")
+    }
+    let ports = mappings.compactMap { Int($0.split(separator: " ")[0].split(separator: ":")[1]) }
+    try #require(ports.count == 2 && ports[0] != ports[1])
+    #expect(mappings == ["127.0.0.1:\(ports[0]) -> apps/web:80", "127.0.0.1:\(ports[1]) -> apps/web:443"])
+    return (task, ports)
+}
+
+@Test func kubernetesLoadBalancerPinsServiceAcrossPorts() async throws {
+    let setup = try await ForwardSetup()
+    let second = try await Backend.start()
+    let first = setup.backend.port
+    let service = balancerService(first, second.port)
+    await setup.fixture.serve(first, ["apps/web": service])
+    let group = try await openBalancer(setup.client)
+    defer { group.task.cancel() }
+    for port in group.ports {
+        #expect(try await exchange(port, Data([0, 255])) == Data([0, 255]))
+    }
+    let status = try await setup.client.run(.status("dev"))
+    #expect(group.ports.allSatisfy { status.contains("Forward: 127.0.0.1:\($0) ") })
+    // Same names and node ports, but a different UID: no traffic to the replacement.
+    await setup.fixture.serve(first, ["apps/web": balancerService(first, second.port)])
+    let reply = try? await exchange(group.ports[0], Data([1]))
+    #expect(reply != Data([1]))
+    try await eventually { group.ports.allSatisfy { refuses($0) } }
+    await #expect(throws: APIError.self) { try await group.task.value }
+    #expect(try setup.files().isEmpty)
+    #expect(await setup.fixture.kubectlCalls.allSatisfy { $0[0] == "get" })
+    try await second.listener.close()
+    try await setup.finish()
+}
+
+@Test func kubernetesLoadBalancerClosesOnSpecChangeCancellationAndDeletion() async throws {
+    let setup = try await ForwardSetup()
+    let first = setup.backend.port
+    var service = balancerService(first, first == 65535 ? first - 1 : first + 1)
+    await setup.fixture.serve(first, ["apps/web": service])
+    let idle = try await openBalancer(setup.client)
+    defer { idle.task.cancel() }
+    service["spec"]["selector"] = ["app": "other"]
+    await setup.fixture.serve(first, ["apps/web": service])
+    try await eventually { try setup.files().isEmpty }
+    await #expect(throws: APIError.self) { try await idle.task.value }
+    #expect(idle.ports.allSatisfy { refuses($0) })
+    let cancelled = try await openBalancer(setup.client)
+    cancelled.task.cancel()
+    try await cancelled.task.value
+    #expect(cancelled.ports.allSatisfy { refuses($0) })
+    let deleted = try await openBalancer(setup.client)
+    defer { deleted.task.cancel() }
+    _ = try await setup.client.run(.delete("dev"))
+    try await deleted.task.value
+    #expect(deleted.ports.allSatisfy { refuses($0) })
+    #expect(try setup.files().isEmpty)
+    try await setup.finish()
+}
+
+@Test func kubernetesLoadBalancerMatchesUnprivilegedServicePort() async throws {
+    let setup = try await ForwardSetup()
+    let free = try await Backend.start()
+    let host = free.port
+    let node = setup.backend.port
+    var service = balancerService(node, 30102)
+    service["spec"]["ports"] = [["port": .integer(Int64(host)), "nodePort": .integer(Int64(node)), "protocol": "TCP"]]
+    await setup.fixture.serve(node, ["apps/web": service])
+    let client = setup.client
+    let (opened, ready) = AsyncStream.makeStream(of: [String].self)
+    try await free.listener.close()
+    let task = Task {
+        defer { ready.finish() }
+        try await client.loadBalancer("dev", service: "web", namespace: "apps", ephemeral: false) { ready.yield($0) }
+    }
+    defer { task.cancel() }
+    let mappings = await opened.first(where: { _ in true })
+    try #require(mappings == ["127.0.0.1:\(host) -> apps/web:\(host)"])
+    #expect(try await exchange(host, Data([42])) == Data([42]))
+    task.cancel()
+    try await task.value
+    #expect(refuses(host))
+    try await setup.finish()
+}
+
+@Test func kubernetesLoadBalancerRefusesUnsupportedServicesAndRollsBackBusyPort() async throws {
+    let setup = try await ForwardSetup()
+    let client = setup.client
+    let valid = balancerService(30101, 30102)
+    func reject(_ service: JSON, ephemeral: Bool = true) async throws {
+        await setup.fixture.serve(setup.backend.port, ["apps/web": service])
+        let task = Task {
+            try await client.loadBalancer("dev", service: "web", namespace: "apps", ephemeral: ephemeral) { _ in
+                Issue.record("unexpected LoadBalancer listener")
+                withUnsafeCurrentTask { $0?.cancel() }
+            }
+        }
+        await #expect(throws: APIError.self) { try await task.value }
+        #expect(try setup.files().isEmpty)
+    }
+    try await reject(valid, ephemeral: false)
+    let unsupported: [String: JSON] = [
+        "type": "ClusterIP", "externalTrafficPolicy": "Local", "loadBalancerClass": "example.org/cloud",
+        "selector": .null,
+        "allocateLoadBalancerNodePorts": false, "loadBalancerSourceRanges": ["192.0.2.0/24"],
+        "ports": [["port": 53, "nodePort": 30102, "protocol": "UDP"]],
+    ]
+    for (key, value) in unsupported {
+        var service = valid
+        service["spec"][key] = value
+        try await reject(service)
+    }
+    var missing = valid
+    missing["spec"]["ports"] = [["port": 8080, "protocol": "TCP"]]
+    try await reject(missing)
+    var deleting = valid
+    deleting["metadata"]["deletionTimestamp"] = "2026-01-01T00:00:00Z"
+    try await reject(deleting)
+    var invalid = valid
+    invalid["metadata"]["uid"] = .null
+    try await reject(invalid)
+    let free = try await Backend.start()
+    var busy = valid
+    busy["spec"]["ports"] = [
+        ["port": .integer(Int64(free.port)), "nodePort": 30101, "protocol": "TCP"],
+        ["port": .integer(Int64(setup.backend.port)), "nodePort": 30102, "protocol": "TCP"],
+    ]
+    try await free.listener.close()
+    try await reject(busy, ephemeral: false)
+    #expect(refuses(free.port))
+    #expect(try await exchange(setup.backend.port, Data([42])) == Data([42]))
+    try await setup.finish()
+}
+
 @Test func kubernetesForwardRelaysANodePortServiceWithoutChangingTheCluster() async throws {
     let setup = try await ForwardSetup()
     let (task, port) = try await setup.open("direct")

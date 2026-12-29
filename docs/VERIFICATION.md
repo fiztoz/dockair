@@ -16,6 +16,14 @@ Returning native status alone missed an unavailable API, absent or stale DNS Pod
 
 `nativeKubernetesDedicatedWorker` passed in 149.9 seconds on a disposable two-node cluster. After a forced guest shutdown, `doctor` exited nonzero and the cluster remained degraded. `doctor --repair` recovered the worker. Its boot ID changed while the control plane’s did not. A new Pod reached the Service by name on its first attempt, and a fresh diagnostic passed. This was a guest shutdown, not a host reboot.
 
+## Local LoadBalancer (unreleased)
+
+`KubernetesForwardTests` passed 18 tests. The new two-port test failed against the unsupported stub. It then exposed a premature NIO `isActive` check that blocked both clients before child initialization completed. Removing that check restored binary half-close exchanges. The existing refusal test counted two callbacks instead of one with a new optional closure parameter; keeping the original overload restored its callback behavior. Additional fixtures cover same-name UID replacement before a connection, idle spec changes, fixed and ephemeral ports, unsupported configurations, rollback on a busy second port, cancellation and deletion.
+
+`nativeKubernetesLoadBalancer` passed in 50.6 seconds and, with the final admission checks, 53.8 seconds. On separate disposable Apple Container clusters, the checkout CLI opened two ephemeral loopback ports for a two-replica BusyBox Deployment's LoadBalancer Service (ports 80 and 8081). HTTP requests through both returned web Pod hostnames. Service UID, spec and status remained unchanged. Service deletion produced the expected nonzero exit and both ports refused connections. No test cluster remained. This verifies reachability, not a distribution ratio or a provisioned external IP.
+
+With real `DOCKAIR_TEST_RUNTIME` and `DOCKAIR_TEST_KUBECTL` paths, run `DOCKAIR_TEST_K8S=1 DOCKAIR_TEST_K8S_BALANCER=1 make test-native FILTER=nativeKubernetesLoadBalancer`.
+
 ## Isolated Pod scheduling and runtime selection (unreleased)
 
 Before the fix, `kubernetesIsolatedRejectsUnsafeCreatedPod` returned the fixture VM's exit code 17 when admission injected a runtime class. The verifier checked the scheduler and gate but not `runtimeClassName`. With the check in place, all three create-response mutations (class injection, scheduler replacement, gate removal) fail before a Pod GET, job receipt or VM creation.

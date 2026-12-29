@@ -12,14 +12,18 @@ public struct KubernetesForward: Sendable {
     /// `ports` follows `kubectl port-forward`: `HOST:PORT`, `PORT` for the same port on both sides, or
     /// `:PORT` for a free loopback port.
     public init(service: String, namespace: String, ports: String) throws {
+        try Self.validateNames(service, namespace)
+        self.service = service
+        self.namespace = namespace
+        (hostPort, port) = try Self.parsePorts(ports)
+    }
+
+    static func validateNames(_ service: String, _ namespace: String) throws {
         for name in [service, namespace] {
             guard name.utf8.count <= 63, name.wholeMatch(of: /[a-z0-9](?:[a-z0-9-]*[a-z0-9])?/) != nil else {
                 throw invalid("invalid Kubernetes Service or namespace name: \(name)")
             }
         }
-        self.service = service
-        self.namespace = namespace
-        (hostPort, port) = try Self.parsePorts(ports)
     }
 
     static func parsePorts(_ ports: String) throws -> (Int, Int) {
@@ -39,7 +43,7 @@ public struct KubernetesForward: Sendable {
 /// The record of one open host port, `DATA_DIR/k8s/<native name>.forward-<id>`. The forwarding process
 /// holds its lock, which the kernel releases however that process ends. Renaming the file asks the
 /// process to close the port. An unlocked file records a temporary Service that may still exist.
-private final class ForwardLease: Sendable {
+final class ForwardLease: Sendable {
     struct Contents: Codable {
         let namespace: String
         let service: String
@@ -310,7 +314,7 @@ extension Kubernetes {
         } catch { return nil }
     }
 
-    private func service(_ name: String, _ namespace: String, _ record: Record) async throws -> JSON {
+    func service(_ name: String, _ namespace: String, _ record: Record) async throws -> JSON {
         do {
             let args = ["get", "service", name, "--namespace=" + namespace, "--output=json"]
             return try JSON.decode(try await runtime.kubectl(args, nil, record.id, record.root))

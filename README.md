@@ -129,6 +129,7 @@ DockAir’s executable, gateway, runtime adapter and unit tests are Swift; exist
 | `dockair k8s start NAME` | Restart a stopped cluster or recover only its dedicated worker. [Start a cluster](docs/KUBERNETES.md#start-a-cluster-after-a-reboot) |
 | `dockair k8s doctor NAME` | [Check cluster health](docs/KUBERNETES.md#check-cluster-health) without changes. Add `--repair` to run start recovery and check again. |
 | `dockair k8s load NAME IMAGE...` | Copy local ARM64 images into every node of the cluster, so pods can run them without a registry. [Run a local image](docs/KUBERNETES.md#run-a-local-image) |
+| `dockair k8s load-balancer NAME SERVICE [-n NAMESPACE] [--ephemeral]` | **Unreleased:** Open [all TCP ports of a LoadBalancer](docs/KUBERNETES.md#open-a-local-loadbalancer) together on `127.0.0.1`, without assigning an external IP. |
 | `dockair k8s forward NAME SERVICE [HOST:]PORT [-n NAMESPACE]` | Open a TCP Service on `127.0.0.1` until interrupted or until the cluster is deleted. [Services from the Mac](docs/KUBERNETES.md#reach-services-from-the-mac) |
 | `dockair compose up -d --wait` / `down` | Build a missing local service image, start the project and wait for health. Use `up -d --wait --build` after changing a Dockerfile or its inputs. [Runnable example](examples/compose-build/compose.yaml) · [Project options](docs/COMPOSE.md) |
 | `dockair compose stop [SERVICE…]` | Stop selected services while retaining their containers, files and volumes. Resume them with `up -d`. [Stop and resume](docs/COMPOSE.md#stop-and-resume-services) |

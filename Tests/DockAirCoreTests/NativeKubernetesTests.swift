@@ -237,6 +237,14 @@ func nativeKubernetesIsolatedPod() async throws {
 /// Exercise admission, scheduling and CRI separately. Never remove a real isolated job's gate.
 @Test(.enabled(if: enabled && ProcessInfo.processInfo.environment["DOCKAIR_TEST_K8S_SCHEDULING"] == "1"))
 func nativeKubernetesScheduling() async throws {
+    try await withProbeCluster { client, options, directory, _, _ in
+        try await probeScheduling(client, options, directory)
+    }
+}
+
+private func withProbeCluster(
+    _ probe: (ProcessRunner, [String], String, String, [String: String]) async throws -> Void
+) async throws {
     let env = ProcessInfo.processInfo.environment
     let runtime = try #require(env["DOCKAIR_TEST_RUNTIME"])
     let kubectl = try executablePath(env["DOCKAIR_TEST_KUBECTL"] ?? "kubectl")
@@ -261,7 +269,7 @@ func nativeKubernetesScheduling() async throws {
         defer { free(resolved) }
         try #require(String(cString: resolved) == expected && clusters.privateFile(path))
         let options = ["--kubeconfig=" + path, "--cache-dir=" + directory + "/cache", "--request-timeout=15s"]
-        try await probeScheduling(client, options, directory)
+        try await probe(client, options, directory, name, environment)
     } catch {
         if (try? await cli.checked(["k8s", "delete", name], timeout: .seconds(800))) != nil {
             try? FileManager.default.removeItem(atPath: directory)
@@ -272,6 +280,64 @@ func nativeKubernetesScheduling() async throws {
     }
     _ = try await cli.checked(["k8s", "delete", name], timeout: .seconds(800))
     try FileManager.default.removeItem(atPath: directory)
+}
+
+@Test(.enabled(if: enabled && ProcessInfo.processInfo.environment["DOCKAIR_TEST_K8S_BALANCER"] == "1"))
+func nativeKubernetesLoadBalancer() async throws {
+    try await withProbeCluster { client, options, directory, name, environment in
+        func kube(_ args: [String]) async throws -> Data {
+            try await client.checked(options + args, timeout: .seconds(120))
+        }
+        let serve = "hostname > /tmp/pod; exec httpd -f -p 8080 -h /tmp"
+        _ = try await kube([
+            "create", "deployment", "web", "--image=docker.io/library/busybox:1.37.0", "--replicas=2", "--", "sh",
+            "-c", serve,
+        ])
+        let manifest: JSON = [
+            "apiVersion": "v1", "kind": "Service", "metadata": ["name": "local-web"],
+            "spec": [
+                "type": "LoadBalancer", "selector": ["app": "web"],
+                "ports": [
+                    ["name": "one", "port": 80, "targetPort": 8080],
+                    ["name": "two", "port": 8081, "targetPort": 8080],
+                ],
+            ],
+        ]
+        let file = URL(fileURLWithPath: directory + "/service.json")
+        try manifest.data().write(to: file)
+        _ = try await kube(["create", "-f", file.path])
+        _ = try await kube(["rollout", "status", "deployment/web", "--timeout=90s"])
+        let get = ["get", "service/local-web", "-o", "json"]
+        let before = try JSON.decode(await kube(get))
+        let args = ["k8s", "load-balancer", name, "local-web", "--ephemeral"]
+        let command = try Command(dockairBinary(), args, environment)
+        defer { if command.process.isRunning { command.process.interrupt() } }
+        var output = Data()
+        try await eventually {
+            output.append(try command.readOutput())
+            return output.filter { $0 == 10 }.count == 2 || !command.process.isRunning
+        }
+        let lines = String(decoding: output, as: UTF8.self).split(separator: "\n")
+        try #require(lines.count == 2)
+        let curl = ProcessRunner(binary: "/usr/bin/curl", environment: environment)
+        var ports = [Int]()
+        for (line, expected) in zip(lines, [80, 8081]) {
+            let mapping = #/Forwarding 127\.0\.0\.1:([0-9]+) -> default/local-web:([0-9]+)/#
+            let match = try #require(line.wholeMatch(of: mapping))
+            let port = try #require(Int(match.1))
+            #expect(Int(match.2) == expected)
+            ports.append(port)
+            let args = ["--noproxy", "*", "-fsS", "--max-time", "10", "http://127.0.0.1:\(port)/pod"]
+            let data = try await curl.checked(args)
+            #expect(String(decoding: data, as: UTF8.self).hasPrefix("web-"))
+        }
+        let after = try JSON.decode(await kube(get))
+        #expect(after["metadata"]["uid"] == before["metadata"]["uid"])
+        #expect(after["spec"] == before["spec"] && after["status"] == before["status"])
+        _ = try await kube(["delete", "service/local-web"])
+        #expect(try await command.exit(.seconds(20)) != 0)
+        #expect(ports.allSatisfy { refuses($0) })
+    }
 }
 
 private func probeScheduling(_ client: ProcessRunner, _ options: [String], _ directory: String) async throws {

@@ -25,6 +25,15 @@ final class LoopbackRelay: Sendable {
         port: Int, host: String, targetPort: Int, retryRefusedFor: TimeAmount = .seconds(0),
         unreachable: @escaping @Sendable () -> Void = {}
     ) async throws -> LoopbackRelay {
+        try await start(
+            port: port, host: host, targetPort: targetPort, retryRefusedFor: retryRefusedFor, authorize: nil,
+            unreachable: unreachable)
+    }
+
+    static func start(
+        port: Int, host: String, targetPort: Int, retryRefusedFor: TimeAmount,
+        authorize: (@Sendable () async throws -> Void)?, unreachable: @escaping @Sendable () -> Void
+    ) async throws -> LoopbackRelay {
         guard (0...65535).contains(port), (1...65535).contains(targetPort) else { throw invalid("invalid relay port") }
         let target = try SocketAddress(ipAddress: host, port: targetPort)
         // One thread: both ends of a connection share an event loop, so a splice needs no locking.
@@ -43,7 +52,24 @@ final class LoopbackRelay: Sendable {
                     guard connections.register(client) else {
                         return client.eventLoop.makeFailedFuture(ChannelError.ioOnClosedChannel)
                     }
-                    let connected = connect(from: client, to: target, retryUntil: deadline)
+                    let connected: EventLoopFuture<any Channel>
+                    if let authorize {
+                        let allowed = client.eventLoop.makePromise(of: Void.self)
+                        let task = connections.startRequest {
+                            do {
+                                try await authorize()
+                                try Task.checkCancellation()
+                                allowed.succeed(())
+                            } catch { allowed.fail(error) }
+                        }
+                        if task == nil { allowed.fail(ChannelError.ioOnClosedChannel) }
+                        // Accepted channels become active only after this initializer completes.
+                        connected = allowed.futureResult.flatMap {
+                            connect(from: client, to: target, retryUntil: deadline)
+                        }
+                    } else {
+                        connected = connect(from: client, to: target, retryUntil: deadline)
+                    }
                     connected.whenFailure { error in
                         if case EventLoopError.cancelled = error { return }
                         unreachable()

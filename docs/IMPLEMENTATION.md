@@ -177,6 +177,10 @@ The API can return a new node port before kube-proxy has installed it. For a tem
 
 After a final connection failure the forwarder checks, at most once a second, that the cluster, node address and node port are still the ones it started with, and ends with an error if not. Before binding a chosen port it tries to connect to it, because macOS lets a loopback listener with `SO_REUSEADDR` silently shadow another process's wildcard listener, such as a cluster's published API port.
 
+**Local LoadBalancer (unreleased).** `KubernetesLoadBalancer.swift` reads one named Service, not a cluster-wide watch. It holds the mutation lock during setup and one ordinary forward lease per listener. It validates the Service before binding, rechecks after binding the group and rolls back on failure. A shared guard prevents backend connections until activation. The NIO child initializer waits for authorization before connecting; an accepted channel is not yet active there. The original relay overload keeps trailing closures bound to the refusal callback.
+
+Before each upstream connection and after each one-second idle polling interval, the guard checks the cluster receipt, native ownership, node address, Service UID, namespace, name, deletion state and complete spec. Concurrent checks share one in-flight read, not a cache. The first error stops authorization and the foreground monitor closes all ports. Kubernetes still chooses endpoints; neither endpoint readiness nor external traffic distribution is inferred. Verification adds a node-side kubectl read and is not atomic with external changes or NodePort reuse. No companion, status patch, automatic reconnection or application replay.
+
 The optional `examples/kubernetes/ingress` manifests keep HTTP routing inside the VM. Traefik watches the `dockair-http` class in one namespace. A `LoadBalancer` Service with no external address takes the same TCP path as any other Service: its own node port if allocated, otherwise the temporary twin. The Mac listener does not inspect HTTP, resolve hostnames, or publish an Ingress address.
 
 ## Ownership and concurrency

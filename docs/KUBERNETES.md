@@ -322,6 +322,25 @@ Unlike `kubectl port-forward`, which stays on one pod and ends with it, connecti
 
 **Limits.** TCP only. Services without a selector (including `ExternalName`) are refused. macOS reserves loopback ports below 1024 for root. A connected corporate VPN can block Mac-to-node traffic, and forwarded connections then fail.
 
+## Open a local LoadBalancer
+
+**Unreleased.** For an existing `type: LoadBalancer` Service, run one foreground command for all its ports:
+
+```sh
+# Choose a free loopback port for each Service port, including 80 and 443.
+dockair k8s load-balancer dev web -n apps --ephemeral
+# Or match the Service ports when all are 1024 or higher and available.
+dockair k8s load-balancer dev api
+```
+
+Use the printed `127.0.0.1` addresses, not the NodePorts. Each connection goes through the existing NodePort to Kubernetes, which selects the backend. The announcement means the listeners are open, not that a Pod is ready. Other local processes can connect; DockAir does not authenticate them. Use trusted development clusters only.
+
+The Service must have a selector, 1–16 distinct TCP ports with allocated NodePorts, Cluster external traffic policy, no load balancer class and no source ranges. Mixed protocols, a missing NodePort or a busy host port fail the entire command. For one custom port mapping or a Service without NodePorts, see [single-port forwarding](#reach-services-from-the-mac).
+
+`dockair k8s status dev` lists each mapping. Ctrl-C or cluster deletion closes the group. A change to the Service UID or spec, deletion, a changed node address or a failed verification also ends the command. Inspect the Service before restarting. Changes to backend Pods alone do not require a restart.
+
+This command creates no companion Service, installs no controller and changes no routes, DNS, firewall or Kubernetes status. **EXTERNAL-IP can remain pending.** The loopback addresses work only on this Mac.
+
 ## Route local HTTP with Ingress
 
 Use this [Traefik controller](../examples/kubernetes/ingress/controller.yaml) and [two-route demo](../examples/kubernetes/ingress/demo.yaml) on a **fresh, trusted development cluster**. They are optional: DockAir does not install an Ingress controller by default.

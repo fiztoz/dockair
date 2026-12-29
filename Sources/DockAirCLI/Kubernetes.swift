@@ -7,9 +7,9 @@ struct KubernetesCommand: AsyncParsableCommand {
     static let configuration = CommandConfiguration(
         commandName: "k8s", abstract: "Manage Apple Kubernetes clusters owned by this DockAir directory.",
         subcommands: [
-            Create.self, List.self, Status.self, Kubeconfig.self, Start.self, Load.self, Forward.self, Delete.self,
-            IsolatedRun.self, IsolatedLogs.self, IsolatedExec.self, IsolatedForward.self, IsolatedClean.self,
-            IsolatedVolume.self, Doctor.self,
+            Create.self, List.self, Status.self, Kubeconfig.self, Start.self, Load.self, Forward.self,
+            LoadBalancer.self, Delete.self, IsolatedRun.self, IsolatedLogs.self, IsolatedExec.self,
+            IsolatedForward.self, IsolatedClean.self, IsolatedVolume.self, Doctor.self,
         ])
 
     struct Options: ParsableArguments {
@@ -283,6 +283,31 @@ struct KubernetesCommand: AsyncParsableCommand {
                 try await clusters.forward(name, request) { port in
                     print("Forwarding \(port)")
                     fflush(stdout)
+                }
+            }
+        }
+    }
+
+    struct LoadBalancer: AsyncParsableCommand {
+        static let configuration = CommandConfiguration(
+            commandName: "load-balancer",
+            abstract: "Open a TCP LoadBalancer Service on 127.0.0.1 using its existing NodePorts.")
+        @OptionGroup var options: Options
+        @Argument(help: "Local cluster name.") var name: String
+        @Argument(help: "Kubernetes LoadBalancer Service.") var service: String
+        @Option(name: .shortAndLong, help: "Kubernetes namespace of the Service.") var namespace = "default"
+        @Flag(name: .long, help: "Pick free host ports instead of matching Service ports (1024 and up).")
+        var ephemeral = false
+
+        func run() async throws {
+            try await options.untilSignal(nil) { clusters in
+                try await clusters.loadBalancer(
+                    name, service: service, namespace: namespace, ephemeral: ephemeral
+                ) { ports in
+                    for port in ports {
+                        print("Forwarding \(port)")
+                        fflush(stdout)
+                    }
                 }
             }
         }
