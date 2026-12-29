@@ -204,9 +204,27 @@ func nativeKubernetesIsolatedPod() async throws {
         #expect(try await cli.run(logs).code != 0)
         #expect(try await cli.run(execute + ["/bin/true"]).code != 0)
         _ = try await run(["isolated-clean", name])
+        _ = try await run(["isolated-volume", "create", name, "cache"])
+        let disks = try await run(["isolated-volume", "list", name])
+        let diskID = try #require(disks.firstMatch(of: /cache\tverified\t(dockair-disk-[a-f0-9-]+)/)?.1)
+        let mounted = ["isolated-run", "--volume", "cache", name]
+        let marker = UUID().uuidString
+        let write = "set -e; echo \(marker) > /data/value; sync; cat \(boot)"
+        let writer = try await run(mounted + ["writer", image, "/bin/sh", "-c", write])
+        try #require(UUID(uuidString: writer) != nil)
+        _ = try await run(["isolated-clean", name])
+        try #require(try await cli.run(["k8s", "delete", name]).code != 0)
+        let read = "set -e; test \"$(cat /data/value)\" = \(marker); cat \(boot)"
+        let reader = try await run(mounted + ["reader", image, "/bin/sh", "-c", read])
+        #expect(UUID(uuidString: reader) != nil && reader != writer)
+        #expect(try await run(["isolated-volume", "list", name]) == disks)
+        _ = try await run(["isolated-volume", "delete", name, "cache"])
+        #expect(try await native.run(["volume", "inspect", String(diskID)]).code != 0)
         _ = try await run(["delete", name])
     } catch {
-        if (try? await run(["isolated-clean", name])) != nil, (try? await run(["delete", name])) != nil {
+        _ = try? await run(["isolated-clean", name])
+        _ = try? await run(["isolated-volume", "delete", name, "cache"])
+        if (try? await run(["delete", name])) != nil {
             try? FileManager.default.removeItem(atPath: directory)
         } else {
             Issue.record("preserved private cluster \(name) in \(directory)")

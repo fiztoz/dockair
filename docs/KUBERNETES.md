@@ -48,7 +48,26 @@ xcrun swift build --product dockair
 )
 ```
 
-One foreground job per cluster, one container, one CPU and 512 MiB. Use a unique DNS label and an absolute guest executable. The Apple host image store is used, not the node store; the host may pull an image. Prefer a digest for repeatability. The VM has no network or DNS, host bind mounts or service account token. The full command is visible in the Pod; **do not put secrets in arguments**. Output goes to the terminal. The CLI returns the exit code and records Running, Succeeded or Failed in Pod status. The unbound Pod remains for inspection. This is not CRI, a RuntimeClass, or a scheduler: no CNI, volumes, Services, Kubernetes logs/exec, automatic restarts or resource accounting. Do not remove the scheduling gate or manually bind the Pod.
+One foreground job per cluster, one container, one CPU and 512 MiB. Use a unique DNS label and an absolute guest executable. The Apple host image store is used, not the node store; the host may pull an image. Prefer a digest for repeatability. The VM has no network or DNS, host bind mounts or service account token. The full command is visible in the Pod; **do not put secrets in arguments**. Output goes to the terminal. The CLI returns the exit code and records Running, Succeeded or Failed in Pod status. The unbound Pod remains for inspection. This is not CRI, a RuntimeClass, or a scheduler: no CNI, Kubernetes volumes, Services, Kubernetes logs/exec, automatic restarts or resource accounting. Do not remove the scheduling gate or manually bind the Pod.
+
+### Keep data across isolated jobs
+
+**Unreleased, source build only.** Use an existing disposable cluster, the same private `DOCKAIR_HOME` and a fresh Pod name for each job. The optional disk belongs to this cluster, not to an individual Pod. Without `--volume` the VM still has no data mount.
+
+```sh
+da=.build/debug/dockair
+image=docker.io/library/python:3.12-alpine
+"$da" k8s isolated-volume create lab cache
+"$da" k8s isolated-volume list lab
+"$da" k8s isolated-run --volume cache lab writer "$image" /bin/sh -c 'echo hello > /data/value && sync'
+"$da" k8s isolated-run --volume cache lab reader "$image" /bin/cat /data/value
+```
+
+Expect `hello` in the second VM. The volume name must be 1–63 lowercase letters, digits or internal hyphens. DockAir accepts one named, writable 1 GiB Apple ext4 disk at `/data`, never a host path. This is not a PVC, a node directory or a Docker volume. Use it only for jobs that trust each other. Sync important writes before exiting; there is no replication or backup.
+
+Job completion and `isolated-clean` preserve the disk. **Only when the data is disposable**, run `"$da" k8s isolated-volume delete lab cache`. This permanently destroys its contents. Finish or clean any pending job first. Recorded volumes block cluster deletion. Do not downgrade or use older CLIs to rewrite cluster records while volumes exist.
+
+After an interrupted operation, inspect `isolated-volume list`. A `missing` disk cannot be mounted; explicit deletion can clear its record after confirming absence. For `unverified`, inspect the listed native ID and preserve the ownership file. DockAir will not adopt or delete a disk whose identity it cannot verify. Avoid concurrent native volume changes or pruning: Apple attaches and deletes by name.
 
 ### Read a running job’s output
 

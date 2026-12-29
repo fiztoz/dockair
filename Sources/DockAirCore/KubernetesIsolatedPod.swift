@@ -11,6 +11,7 @@ struct IsolatedPod: Codable, Sendable {
     var created: Date?
     var exitCode: Int32?
     var image: String?
+    var volume: IsolatedVolume?
     var vm: String { "dockair-job-" + nonce.uuidString.lowercased() }
     var owner: String { uid.uuidString.lowercased() + "." + nonce.uuidString.lowercased() }
 
@@ -66,11 +67,12 @@ struct PodVMRuntime: Sendable {
     static func apple(_ runner: @escaping @Sendable (String) async throws -> ProcessRunner) -> Self {
         Self(
             create: { job, image, command, root in
-                let args = [
+                var args = [
                     "create", "--name", job.vm, "--network", "none", "--no-dns", "--cpus", "1",
                     "--memory", "512m", "--label", IsolatedPod.label + "=" + job.owner, "--entrypoint", command[0],
-                    image,
                 ]
+                if let disk = job.volume { args += ["--volume", disk.id + ":/data"] }
+                args.append(image)
                 let result = try await runner(root).run(args + command.dropFirst(), timeout: .seconds(180))
                 guard result.code == 0 else { throw APIError(502, "isolated VM creation failed (exit \(result.code))") }
             },
@@ -104,7 +106,9 @@ extension Kubernetes {
         return fd
     }
 
-    public func isolatedRun(_ name: String, pod: String, image: String, command: [String]) async throws -> Int32 {
+    public func isolatedRun(
+        _ name: String, pod: String, image: String, command: [String], volume: String? = nil
+    ) async throws -> Int32 {
         let manifest = try IsolatedPod.manifest(pod, image: image, command: command)
         try prepare()
         let original = try record(name)
@@ -117,11 +121,19 @@ extension Kubernetes {
             guard let record = records[name], record.uuid == original.uuid, record.isolated == nil,
                 record.owned(live), record.state(live) == "running"
             else { throw conflict("expected an owned running cluster without a pending isolated job") }
+            var disk: IsolatedVolume?
+            if let volume {
+                guard let saved = record.volumes?[volume], saved.name == volume else {
+                    throw missing("isolated volume", volume)
+                }
+                try await verifyVolume(saved, record, live)
+                disk = saved
+            }
             let data = try await runtime.kubectl(
                 ["create", "-f", "-", "-o", "json"], manifest.data(), record.id, record.root)
             let result = try JSON.decode(data)
             guard let uid = UUID(uuidString: result["metadata"]["uid"].string) else { throw invalid("missing Pod UID") }
-            let job = IsolatedPod(name: pod, uid: uid, nonce: UUID(), image: image)
+            let job = IsolatedPod(name: pod, uid: uid, nonce: UUID(), image: image, volume: disk)
             try job.verify(result, against: manifest)
             guard live.absent(job.vm) else { throw conflict("isolated VM name collision") }
             records[name]?.isolated = job
@@ -131,6 +143,9 @@ extension Kubernetes {
         let code: Int32
         do {
             try Task.checkCancellation()
+            if let disk = job.volume {
+                try await verifyVolume(disk, original, runtime.inventory())
+            }
             try await vm.create(job, image, command, original.root)
             let owned: IsolatedPod = try await exclusive {
                 var records = try load()
@@ -179,6 +194,7 @@ extension Kubernetes {
         guard record.owned(live), let node = live.nodes[job.vm], job.matches(node) else {
             throw conflict("isolated VM or cluster changed")
         }
+        try await verifyMount(job, record, live)
         guard let command = node.offlineCommand, let expected = manifest["spec"]["containers"].array.first,
             JSON.strings(command) == expected["command"]
         else { throw conflict("isolated VM has unexpected attachments, runtime or guest command") }
@@ -248,7 +264,7 @@ extension Kubernetes {
         guard current.uuid == original.uuid else { throw conflict("isolated job cluster changed") }
         guard let saved = current.isolated else { return false }
         guard saved.nonce == job.nonce, saved.uid == job.uid, saved.created == job.created,
-            saved.name == job.name, let image = job.image, saved.image == image
+            saved.name == job.name, saved.volume == job.volume, let image = job.image, saved.image == image
         else {
             throw conflict("isolated job receipt changed")
         }
@@ -260,6 +276,7 @@ extension Kubernetes {
         }
         guard job.matches(node), let command = node.offlineCommand else { throw conflict("isolated VM changed") }
         guard node.status == .running else { return false }
+        try await verifyMount(job, current, live)
         let query = ["get", "pod/" + job.name, "-n", "default", "-o", "json"]
         let pod = try JSON.decode(await runtime.kubectl(query, nil, original.id, original.root))
         let manifest = try IsolatedPod.manifest(job.name, image: image, command: command)

@@ -16,6 +16,12 @@ Returning native status alone missed an unavailable API, absent or stale DNS Pod
 
 `nativeKubernetesDedicatedWorker` passed in 149.9 seconds on a disposable two-node cluster. After a forced guest shutdown, `doctor` exited nonzero and the cluster remained degraded. `doctor --repair` recovered the worker. Its boot ID changed while the control plane’s did not. A new Pod reached the Service by name on its first attempt, and a fresh diagnostic passed. This was a guest shutdown, not a host reboot.
 
+## Isolated job volumes (unreleased)
+
+On Apple Container 1.8.0, `nativeKubernetesIsolatedPod` passed in 54.0 seconds with a private cluster and the checkout CLI. One offline VM wrote a unique marker at `/data/value` and ran `sync`. After job cleanup, cluster deletion was refused. A second VM with a different boot ID read the marker from the same disk. Explicit deletion removed the disk, confirmed with native volume inspection. No test VMs or job disks remained. This verifies normal job turnover, not recovery of unsynced writes or Kubernetes PVC support.
+
+Fixture tests reject invalid names, missing disks, changed labels, timestamps and sources, wrong mount destinations and deletion during a job. A lost create reply cannot authorize adoption. A lost delete reply followed by confirmed absence clears the receipt without another native delete.
+
 ## Isolated job TCP forwarding (unreleased)
 
 The initial native test timed out reading a six-byte reply through the shared socket. Two probes received the correct bytes but no EOF, both with an immediate client half-close and after reading the guest greeting first. Instrumentation showed SHUT_RDWR returning ENOTCONN (57) with a valid descriptor. SHUT_WR returned success and both clients received EOF in about 0.35 seconds.

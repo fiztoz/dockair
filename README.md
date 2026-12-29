@@ -8,6 +8,8 @@ This repository started as [research](docs/README.md). DockAir 0.25.0 requires *
 
 **New in 0.25.0:** `dockair start` checks runtime readiness. Use `dockair serve --wait-for-runtime` for foreground startup during an interrupted connection, `dockair resources` for guest memory and bundle sizes, and `dockair k8s doctor NAME` for read-only diagnostics. Add `--repair` only to request cluster start recovery.
 
+**Unreleased:** [Keep data across isolated job VMs](docs/KUBERNETES.md#keep-data-across-isolated-jobs) with an explicitly created 1 GiB Apple disk. Pass `--volume NAME` to mount it at `/data`. This is local storage, not a Kubernetes PVC.
+
 **Unreleased:** [Forward one guest TCP port](docs/KUBERNETES.md#forward-a-port-to-an-isolated-job) with `dockair k8s isolated-forward lab web :8080`. The VM stays offline. Other local processes can connect while the forward runs.
 
 **Unreleased:** [Run a command inside an active isolated job VM](docs/KUBERNETES.md#run-a-command-inside-a-running-job) with `dockair k8s isolated-exec lab ticker /bin/hostname`. Use `-i` for stdin, without a TTY.

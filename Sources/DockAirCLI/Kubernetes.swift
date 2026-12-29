@@ -9,7 +9,7 @@ struct KubernetesCommand: AsyncParsableCommand {
         subcommands: [
             Create.self, List.self, Status.self, Kubeconfig.self, Start.self, Load.self, Forward.self, Delete.self,
             IsolatedRun.self, IsolatedLogs.self, IsolatedExec.self, IsolatedForward.self, IsolatedClean.self,
-            Doctor.self,
+            IsolatedVolume.self, Doctor.self,
         ])
 
     struct Options: ParsableArguments {
@@ -125,6 +125,8 @@ struct KubernetesCommand: AsyncParsableCommand {
         static let configuration = CommandConfiguration(
             commandName: "isolated-run", abstract: "Run a one-shot Pod in a separate offline VM (experimental).")
         @OptionGroup var options: Options
+        @Option(help: "Named Apple disk mounted at /data in the job VM. No host paths are accepted.")
+        var volume: String?
         @Argument var cluster: String
         @Argument var pod: String
         @Argument var image: String
@@ -134,7 +136,7 @@ struct KubernetesCommand: AsyncParsableCommand {
 
         func run() async throws {
             let code = try await options.untilSignal("Stopping the isolated job…") {
-                try await $0.isolatedRun(cluster, pod: pod, image: image, command: command)
+                try await $0.isolatedRun(cluster, pod: pod, image: image, command: command, volume: volume)
             }
             if code != 0 { throw ExitCode(code) }
         }
@@ -209,6 +211,54 @@ struct KubernetesCommand: AsyncParsableCommand {
         @Argument var cluster: String
         func run() async throws {
             try await options.untilSignal(nil) { try await $0.cleanIsolated(cluster) }
+        }
+    }
+
+    struct IsolatedVolume: AsyncParsableCommand {
+        static let configuration = CommandConfiguration(
+            commandName: "isolated-volume",
+            abstract: "Manage named Apple disks mounted at /data in isolated VMs (experimental).",
+            discussion: "No host paths. Deleting a volume permanently destroys its data.",
+            subcommands: [Create.self, List.self, Delete.self])
+
+        struct Create: AsyncParsableCommand {
+            static let configuration = CommandConfiguration(
+                abstract: "Create a named Apple disk for isolated jobs at /data. No host paths are exposed.")
+            @OptionGroup var options: Options
+            @Argument(help: "Local cluster name.") var cluster: String
+            @Argument(help: "Volume name.") var name: String
+
+            func run() async throws {
+                let result = try await options.untilSignal(nil) {
+                    try await $0.isolatedVolume(cluster, action: .create(name))
+                }
+                print(result)
+            }
+        }
+
+        struct List: AsyncParsableCommand {
+            static let configuration = CommandConfiguration(abstract: "List isolated volumes for a cluster.")
+            @OptionGroup var options: Options
+            @Argument(help: "Local cluster name.") var cluster: String
+
+            func run() async throws {
+                print(try await options.untilSignal(nil) { try await $0.isolatedVolume(cluster, action: .list) })
+            }
+        }
+
+        struct Delete: AsyncParsableCommand {
+            static let configuration = CommandConfiguration(
+                abstract: "Delete a named isolated volume. Permanently destroys its data.")
+            @OptionGroup var options: Options
+            @Argument(help: "Local cluster name.") var cluster: String
+            @Argument(help: "Volume name.") var name: String
+
+            func run() async throws {
+                let result = try await options.untilSignal(nil) {
+                    try await $0.isolatedVolume(cluster, action: .delete(name))
+                }
+                print(result)
+            }
         }
     }
 

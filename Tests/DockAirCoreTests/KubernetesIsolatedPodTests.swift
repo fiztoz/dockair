@@ -1,3 +1,4 @@
+import ContainerResource
 import Darwin
 import Foundation
 import Synchronization
@@ -31,7 +32,7 @@ private actor JobExec: IsolatedExecProcess {
 private actor JobFixture: RuntimeProcess {
     enum Fault {
         case none, replacePod, changeImage, attached, wrongCommand, loseCreate, loseStart, block, failCleanup
-        case failTerminalPatch, loseTerminalReply
+        case failTerminalPatch, loseTerminalReply, wrongMount, loseDiskCreate, loseDiskDelete
     }
     let cluster = ClusterFixture()
     let uid = UUID().uuidString.lowercased()
@@ -40,6 +41,25 @@ private actor JobFixture: RuntimeProcess {
     var starts = 0
     var logOpens = 0
     var execCreates = 0
+    var disks: [VolumeConfiguration] = []
+    var diskDeletes = 0
+
+    func createDisk(_ id: String, _ owner: String) throws -> VolumeConfiguration {
+        let disk = VolumeConfiguration(
+            name: id, source: "/test/runtime/volumes/\(id)/volume.img",
+            labels: ["io.dockair.isolated-volume": owner], options: ["size": "1g"], sizeInBytes: 1 << 30)
+        disks.append(disk)
+        if fault == .loseDiskCreate { throw APIError(502, "lost create reply") }
+        return disk
+    }
+
+    func setDisks(_ value: [VolumeConfiguration]) { disks = value }
+
+    func deleteDisk(_ id: String) throws {
+        diskDeletes += 1
+        disks.removeAll { $0.name == id }
+        if fault == .loseDiskDelete { throw APIError(502, "lost delete reply") }
+    }
     var replaceOnOpen = false
     var removed = [String]()
     var phases = [String]()
@@ -54,6 +74,9 @@ private actor JobFixture: RuntimeProcess {
     nonisolated func client(_ path: String, exec: JobExec? = nil) -> Kubernetes {
         var adapter = cluster.client(path).runtime
         adapter.kubectl = { args, input, _, _ in try await self.kube(args, input) }
+        adapter.volumeRuntime = IsolatedVolumeRuntime(
+            create: { try await self.createDisk($0, $1) }, list: { await self.disks },
+            delete: { try await self.deleteDisk($0) })
         adapter.podVM = PodVMRuntime(
             create: { job, _, command, _ in try await self.create(job, command) },
             start: { id in try await self.start(id) }, remove: { id in try await self.remove(id) },
@@ -121,6 +144,13 @@ private actor JobFixture: RuntimeProcess {
         #expect(job.uid.uuidString.lowercased() == uid)
         var live = await cluster.live
         live.nodes[job.vm] = .init(created: Date(), isCluster: false, status: .stopped, jobLabel: job.owner)
+        if let volume = job.volume {
+            live.nodes[job.vm]?.mounts = [
+                .volume(
+                    name: volume.id, format: "ext4", source: volume.source(live.root),
+                    destination: fault == .wrongMount ? "/wrong" : "/data", options: [])
+            ]
+        }
         if fault != .attached { live.nodes[job.vm]?.offlineCommand = fault == .wrongCommand ? ["/bin/true"] : command }
         await cluster.replace(live)
         if fault == .loseCreate { throw APIError(502, "ambiguous create") }
@@ -182,6 +212,113 @@ private func withJob(
 
 private func runJob(_ client: Kubernetes) async throws -> Int32 {
     try await client.isolatedRun("dev", pod: "sample", image: "alpine", command: ["/bin/false"])
+}
+
+private func volumeJob(_ client: Kubernetes, volume: String = "cache") async throws -> Int32 {
+    try await client.isolatedRun("dev", pod: "sample", image: "alpine", command: ["/bin/false"], volume: volume)
+}
+
+@Test func kubernetesIsolatedVolumeOutlivesJob() async throws {
+    try await withJob(.none) { fixture, client, path in
+        for key in ["/tmp", "../test", "v:/data", "", "foo,bar"] {
+            await #expect(throws: APIError.self) { try await client.isolatedVolume("dev", action: .create(key)) }
+        }
+        await #expect(throws: APIError.self) { try await volumeJob(client) }
+        #expect(await fixture.pod == .null)
+        #expect(await fixture.disks.isEmpty)
+        _ = try await client.isolatedVolume("dev", action: .create("cache"))
+        let other = fixture.client(path)
+        #expect(try await other.isolatedVolume("dev", action: .list).contains("cache"))
+        await #expect(throws: APIError.self) { try await other.isolatedVolume("dev", action: .create("cache")) }
+        let original = await fixture.disks
+        #expect(try await volumeJob(other) == 17)
+        try await other.cleanIsolated("dev")
+        #expect(await fixture.disks == original)
+        await #expect(throws: APIError.self) { try await client.run(.delete("dev")) }
+        _ = try await other.isolatedVolume("dev", action: .delete("cache"))
+        #expect(await fixture.diskDeletes == 1)
+        #expect(await fixture.disks.isEmpty)
+        _ = try await client.run(.delete("dev"))
+    }
+}
+
+@Test func kubernetesIsolatedVolumeRejectsUnexpectedMountAndActiveDelete() async throws {
+    try await withJob(.wrongMount) { fixture, client, _ in
+        _ = try await client.isolatedVolume("dev", action: .create("cache"))
+        await #expect(throws: APIError.self) { try await volumeJob(client) }
+        #expect(await fixture.starts == 0)
+        #expect(await fixture.removed.count == 1)
+        #expect(await fixture.diskDeletes == 0)
+    }
+    try await withJob(.block) { fixture, client, path in
+        _ = try await client.isolatedVolume("dev", action: .create("cache"))
+        let task = Task { try await volumeJob(client) }
+        defer { task.cancel() }
+        try await eventually { await fixture.phases == ["Running"] }
+        let other = fixture.client(path)
+        await #expect(throws: APIError.self) { try await other.isolatedVolume("dev", action: .delete("cache")) }
+        task.cancel()
+        await #expect(throws: CancellationError.self) { try await task.value }
+        #expect(await fixture.diskDeletes == 0)
+        #expect(await fixture.disks.count == 1)
+    }
+}
+
+@Test func kubernetesIsolatedVolumeLostRepliesNeverReplay() async throws {
+    try await withJob(.loseDiskCreate) { fixture, client, path in
+        await #expect(throws: APIError.self) { try await client.isolatedVolume("dev", action: .create("cache")) }
+        let other = fixture.client(path)
+        let listing = try await other.isolatedVolume("dev", action: .list)
+        #expect(listing.contains("unverified"))
+        await #expect(throws: APIError.self) { try await other.isolatedVolume("dev", action: .create("cache")) }
+        await #expect(throws: APIError.self) { try await other.isolatedVolume("dev", action: .delete("cache")) }
+        await #expect(throws: APIError.self) { try await volumeJob(other) }
+        #expect(await fixture.disks.count == 1)
+        #expect(await fixture.diskDeletes == 0)
+    }
+    try await withJob(.loseDiskDelete) { fixture, client, path in
+        _ = try await client.isolatedVolume("dev", action: .create("cache"))
+        await #expect(throws: APIError.self) { try await client.isolatedVolume("dev", action: .delete("cache")) }
+        let other = fixture.client(path)
+        let listing = try await other.isolatedVolume("dev", action: .list)
+        #expect(listing.contains("missing"))
+        _ = try await other.isolatedVolume("dev", action: .delete("cache"))
+        #expect(await fixture.diskDeletes == 1)
+    }
+}
+
+@Test func kubernetesIsolatedVolumeRefusesAnotherAttachment() async throws {
+    try await withJob(.none) { fixture, client, _ in
+        _ = try await client.isolatedVolume("dev", action: .create("cache"))
+        let disk = try #require(await fixture.disks.first)
+        var live = await fixture.cluster.live
+        let mount = Filesystem.volume(
+            name: disk.name, format: disk.format, source: disk.source, destination: "/other", options: [])
+        live.nodes["other"] = .init(created: Date(), isCluster: false, mounts: [mount])
+        await fixture.cluster.replace(live)
+        await #expect(throws: APIError.self) { try await volumeJob(client) }
+        await #expect(throws: APIError.self) { try await client.isolatedVolume("dev", action: .delete("cache")) }
+        #expect(await fixture.pod == .null)
+        #expect(await fixture.diskDeletes == 0)
+    }
+}
+
+@Test func kubernetesIsolatedVolumeRejectsReplacement() async throws {
+    try await withJob(.none) { fixture, client, _ in
+        _ = try await client.isolatedVolume("dev", action: .create("cache"))
+        let disk = try #require(await fixture.disks.first)
+        for change in 0..<3 {
+            var other = disk
+            if change == 0 { other.creationDate.addTimeInterval(1) }
+            if change == 1 { other.labels = [:] }
+            if change == 2 { other.source = "/other/volume.img" }
+            await fixture.setDisks([other])
+            await #expect(throws: APIError.self) { try await volumeJob(client) }
+            await #expect(throws: APIError.self) { try await client.isolatedVolume("dev", action: .delete("cache")) }
+        }
+        #expect(await fixture.diskDeletes == 0)
+        #expect(await fixture.pod == .null)
+    }
 }
 
 @Test func kubernetesIsolatedExitAndIdempotentCleanup() async throws {

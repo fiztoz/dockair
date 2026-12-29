@@ -25,6 +25,7 @@ struct KubernetesRuntime: Sendable {
         var role: String?
         var status: RuntimeStatus = .running
         var jobLabel: String?
+        var mounts: [Filesystem] = []
         /// Non-nil only for an isolated VM whose actual launch configuration is offline.
         var offlineCommand: [String]?
     }
@@ -68,6 +69,7 @@ struct KubernetesRuntime: Sendable {
     /// The ID of the image that Kubernetes would run: reference, native name, runtime root.
     var imageID: @Sendable (String, String, String) async throws -> String?
     var podVM: PodVMRuntime?
+    var volumeRuntime: IsolatedVolumeRuntime?
 
     static func apple(
         _ binary: String, environment inherited: [String: String] = ProcessInfo.processInfo.environment
@@ -118,9 +120,9 @@ struct KubernetesRuntime: Sendable {
                         isCluster: config.labels[ResourceLabelKeys.plugin] == ResourcePluginValues.cluster,
                         address: item.networks.first?.ipv4Address.address.description, started: item.startedDate,
                         role: config.labels[ResourceLabelKeys.role], status: item.status,
-                        jobLabel: config.labels[IsolatedPod.label])
+                        jobLabel: config.labels[IsolatedPod.label], mounts: config.mounts)
                     if config.labels[IsolatedPod.label] != nil, config.runtimeHandler == "container-runtime-linux",
-                        config.networks.isEmpty, item.networks.isEmpty, config.mounts.isEmpty,
+                        config.networks.isEmpty, item.networks.isEmpty,
                         config.publishedPorts.isEmpty, config.publishedSockets.isEmpty, !config.ssh,
                         !config.virtualization
                     {
@@ -230,7 +232,7 @@ struct KubernetesRuntime: Sendable {
                 guard result.code == 0 else { return nil }
                 return String(decoding: result.stdout, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
             },
-            podVM: .apple { try await runner($0) })
+            podVM: .apple { try await runner($0) }, volumeRuntime: .apple)
     }
 }
 
@@ -271,6 +273,7 @@ public struct Kubernetes: Sendable {
         /// remains eligible if another power loss interrupts an endpoint update.
         var recoveryAddresses: [String]?
         var isolated: IsolatedPod?
+        var volumes: [String: IsolatedVolume]?
         var id: String { "dockair-k8s-" + uuid.uuidString.lowercased() }
 
         var workerID: String { ClusterConfiguration.workerName(cluster: id, index: 1) }
@@ -794,6 +797,9 @@ public struct Kubernetes: Sendable {
         let state = record.state(inventory)
         guard record.isolated == nil else {
             throw conflict("isolated job recorded; finish it or run dockair k8s isolated-clean \(name) first")
+        }
+        guard record.volumes?.isEmpty != false else {
+            throw conflict("isolated volumes recorded; inspect dockair k8s isolated-volume list \(name) first")
         }
         guard state == "missing" || record.owned(inventory) else {
             throw conflict("refusing to delete \(name): \(state); inspect \(record.id) manually")

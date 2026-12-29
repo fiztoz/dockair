@@ -8,6 +8,8 @@
 
 **0.25.0 cluster diagnostics:** `dockair k8s doctor NAME` checks owned cluster readiness without starting nodes or changing resources. `--repair` explicitly runs existing start recovery followed by a fresh check. [Scope and limits](KUBERNETES.md#check-cluster-health).
 
+**Unreleased:** [Isolated job volumes](KUBERNETES.md#keep-data-across-isolated-jobs) are cluster-scoped 1 GiB Apple ext4 disks, one per job at `/data` when requested. No bind paths, CSI, PVCs or replication. Job cleanup retains the disk. Explicit volume deletion destroys data; recorded volumes block cluster deletion. Do not use 0.25.0 or older to mutate this data directory while disks are recorded: older writers can discard their ownership records.
+
 **Unreleased:** `k8s isolated-forward CLUSTER POD [HOST]:PORT` relays one TCP connection at a time from host to guest IPv4 loopback. A bare port selects the same port on both sides. Requires the active isolated runner and guest `/usr/local/bin/python3` (3.8+). No listener authentication, UDP, general network access or `kubectl port-forward` support. See the [local access limits](KUBERNETES.md#forward-a-port-to-an-isolated-job).
 
 **Unreleased:** `k8s isolated-exec [-i|--interactive] CLUSTER POD /absolute/command [args...]` starts one guest process in the running isolated VM. Requires a matching foreground runner from this build. No TTY, detach, user overrides, Kubernetes exec API or implicit shell. Standard input is opt-in. Cancellation targets the exec process only, best effort.
