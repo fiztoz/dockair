@@ -60,7 +60,7 @@ struct IsolatedPod: Codable, Sendable {
 
 struct PodVMRuntime: Sendable {
     var create: @Sendable (IsolatedPod, String, [String], String) async throws -> Void
-    var start: @Sendable (String) async throws -> any RuntimeProcess
+    var start: @Sendable (IsolatedPod) async throws -> any RuntimeProcess
     var remove: @Sendable (String) async throws -> Void
     var logs: @Sendable (String) async throws -> FileHandle = NativeRuntime.openLogs
     var prepareExec: (@Sendable (IsolatedPod, IsolatedExecRequest) async throws -> any IsolatedExecProcess)?
@@ -77,11 +77,17 @@ struct PodVMRuntime: Sendable {
                 let result = try await runner(root).run(args + command.dropFirst(), timeout: .seconds(180))
                 guard result.code == 0 else { throw APIError(502, "isolated VM creation failed (exit \(result.code))") }
             },
-            start: { id in
+            start: { job in
+                let id = job.vm
                 let client = ContainerClient()
                 let initProcess = try await client.bootstrap(
                     id: id,
                     stdio: xpcTransferStdio([nil, .standardOutput, .standardError]))
+                let snapshot = try await client.get(id: id)
+                guard snapshot.id == id, snapshot.configuration.creationDate == job.created,
+                    snapshot.configuration.labels[IsolatedPod.label] == job.owner
+                else { throw conflict("isolated VM changed during bootstrap") }
+                try Task.checkCancellation()
                 let process = NativeProcess(containerID: id, processID: initProcess.id)
                 try await process.start()
                 return process
@@ -167,7 +173,10 @@ extension Kubernetes {
             // lock, and it releases it before either successful or interrupted cleanup.
             let runner = try lease(original, runnerOnly: true)
             defer { unlockAndClose(runner) }
-            let process = try await vm.start(owned.vm)
+            // Pod admission and the runner lease can take time. Don't bootstrap from the earlier inventory.
+            try await checkIsolatedVM(original, owned, manifest, beforeStart: true)
+            try Task.checkCancellation()
+            let process = try await vm.start(owned)
             try await report(original, owned, phase: "Running", reason: "IsolatedVM")
             code = try await withThrowingTaskGroup(of: Int32.self) { group in
                 group.addTask { try await process.wait() }
@@ -190,15 +199,23 @@ extension Kubernetes {
         return code
     }
 
-    private func checkIsolatedPod(_ record: Record, _ job: IsolatedPod, _ manifest: JSON) async throws {
+    private func checkIsolatedVM(
+        _ record: Record, _ job: IsolatedPod, _ manifest: JSON, beforeStart: Bool = false
+    ) async throws {
         let live = try await runtime.inventory()
-        guard record.owned(live), let node = live.nodes[job.vm], job.matches(node) else {
+        guard record.owned(live), let node = live.nodes[job.vm], job.matches(node),
+            !beforeStart || node.status == .stopped
+        else {
             throw conflict("isolated VM or cluster changed")
         }
         try await verifyMount(job, record, live)
         guard let command = node.offlineCommand, let expected = manifest["spec"]["containers"].array.first,
             JSON.strings(command) == expected["command"]
         else { throw conflict("isolated VM has unexpected attachments, runtime or guest command") }
+    }
+
+    private func checkIsolatedPod(_ record: Record, _ job: IsolatedPod, _ manifest: JSON) async throws {
+        try await checkIsolatedVM(record, job, manifest)
         let query = ["get", "pod/" + job.name, "-n", "default", "-o", "json"]
         let pod = try JSON.decode(await runtime.kubectl(query, nil, record.id, record.root))
         try job.verify(pod, against: manifest)

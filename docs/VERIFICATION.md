@@ -1,5 +1,9 @@
 # Swift verification record
 
+## Isolated VM identity at startup
+
+The pre-start check inspected the VM before reading the Pod. A replacement during that GET could reach name-based bootstrap and the Running status patch before cleanup detected the ownership change. Earlier fixtures replaced the Pod or the VM at other stages. In `kubernetesIsolatedRechecksVMBeforeBootstrap`, changing the native owner during that GET reproduced both an unexpected start and a status update. The runner now rechecks the stopped VM, cluster, command and mounts after the Pod read and runner lock, and verifies creation date and label again after bootstrap before starting init. The regression passed with no start, patch or removal. All 21 isolated fixtures passed; `nativeKubernetesIsolatedPod` passed in 55.2 seconds. External changes can still race name-based Apple operations. Never race another native client or delete a VM or disk whose creation time could not be confirmed.
+
 ## Installer-only preview recovery (0.25.0)
 
 Read-only replay of attempts [one](https://github.com/fiztoz/dockair/actions/runs/52264819926/attempts/1) and [two](https://github.com/fiztoz/dockair/actions/runs/52264819926/attempts/2) of the 0.24.0 manual preview selected the same attempt-one upload despite different package job IDs. Both verifier jobs had zero steps and no assigned runner. The final successful preview is not eligible. No live rerun was requested during this check.

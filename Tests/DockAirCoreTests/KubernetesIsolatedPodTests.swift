@@ -33,7 +33,7 @@ private actor JobFixture: RuntimeProcess {
     enum Fault {
         case none, replacePod, changeImage, attached, wrongCommand, loseCreate, loseStart, block, failCleanup
         case failTerminalPatch, loseTerminalReply, wrongMount, loseDiskCreate, loseDiskDelete
-        case injectRuntimeClass, replaceScheduler, dropSchedulingGates
+        case injectRuntimeClass, replaceScheduler, dropSchedulingGates, replaceDuringPodCheck
     }
     let cluster = ClusterFixture()
     let uid = UUID().uuidString.lowercased()
@@ -82,7 +82,7 @@ private actor JobFixture: RuntimeProcess {
             delete: { try await self.deleteDisk($0) })
         adapter.podVM = PodVMRuntime(
             create: { job, _, command, _ in try await self.create(job, command) },
-            start: { id in try await self.start(id) }, remove: { id in try await self.remove(id) },
+            start: { job in try await self.start(job.vm) }, remove: { id in try await self.remove(id) },
             logs: { id in try await self.openLogs(id, path) })
         if let exec {
             adapter.podVM?.prepareExec = { job, request in
@@ -105,7 +105,7 @@ private actor JobFixture: RuntimeProcess {
         }
     }
 
-    func kube(_ args: [String], _ input: Data?) throws -> Data {
+    func kube(_ args: [String], _ input: Data?) async throws -> Data {
         switch args.first {
         case "create":
             pod = try JSON.decode(#require(input))
@@ -127,6 +127,11 @@ private actor JobFixture: RuntimeProcess {
             }
         case "get":
             podGets += 1
+            if fault == .replaceDuringPodCheck, let job {
+                var live = await cluster.live
+                live.nodes[job.vm]?.jobLabel = "foreign"
+                await cluster.replace(live)
+            }
             if fault == .replacePod { pod["metadata"]["uid"] = .string(UUID().uuidString.lowercased()) }
             if fault == .changeImage { pod["spec"]["containers"] = [["name": "job", "image": "other"]] }
         case "patch":
@@ -428,6 +433,16 @@ private func volumeJob(_ client: Kubernetes, volume: String = "cache") async thr
             #expect(await fixture.removed.count == 1)
             if fault == .replacePod { #expect(await fixture.phases.isEmpty) }
         }
+    }
+}
+
+@Test func kubernetesIsolatedRechecksVMBeforeBootstrap() async throws {
+    try await withJob(.replaceDuringPodCheck) { fixture, client, _ in
+        await #expect(throws: APIError.self) { try await runJob(client) }
+        #expect(await fixture.podGets == 1)
+        #expect(await fixture.starts == 0)
+        #expect(await fixture.phases.isEmpty)
+        #expect(await fixture.removed.isEmpty)
     }
 }
 
