@@ -1,5 +1,11 @@
 # Swift verification record
 
+## Kubernetes diagnostics (unreleased)
+
+Returning native status alone missed an unavailable API, absent or stale DNS Pods and a stale worker proxy in fixtures. `kubernetesDoctorChecksWithoutMutationsAndRepairsOnlyOnRequest` checks read-only operation, single-node start and proxy repair, and refusal to operate on a replacement VM. The worker fixture checks the failing proxy stage.
+
+`nativeKubernetesDedicatedWorker` passed in 149.9 seconds on a disposable two-node cluster. After a forced guest shutdown, `doctor` exited nonzero and the cluster remained degraded. `doctor --repair` recovered the worker. Its boot ID changed while the control plane’s did not. A new Pod reached the Service by name on its first attempt, and a fresh diagnostic passed. This was a guest shutdown, not a host reboot.
+
 ## Isolated job cleanup after status failures (unreleased)
 
 Before the fix, a failed terminal status patch after VM removal caused a new client's `isolated-clean` to report `Failed/Interrupted` for both exit 0 and exit 17. The fixture now verifies `Succeeded/ExitCode0` and `Failed/ExitCode17` after recovery, no second launch or removal, and no duplicate patch when the API applied the update but lost the reply. A separate removal failure test verifies the result survives ownership checks against replacement VMs.

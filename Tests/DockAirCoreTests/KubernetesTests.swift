@@ -326,6 +326,51 @@ private func proxyConfig(_ address: String) -> String {
     "clusters:\n- cluster:\n    server: https://\(address):6443\n  name: default\n"
 }
 
+@Test func kubernetesDoctorChecksWithoutMutationsAndRepairsOnlyOnRequest() async throws {
+    let root = try temporaryDirectory()
+    defer { try? FileManager.default.removeItem(atPath: root) }
+    let fixture = ClusterFixture()
+    var client = fixture.client(root)
+    client.readyTimeout = .zero
+    _ = try await client.run(createDev)
+    let before = await fixture.synced
+    let check = Kubernetes.Action.doctor("dev", repair: false)
+    let missingHome = root + "/unused"
+    await #expect(throws: APIError.self) { try await fixture.client(missingHome).run(check) }
+    #expect(!FileManager.default.fileExists(atPath: missingHome))
+    await fixture.boot(unreadyChecks: 1)
+    let api = await #expect(throws: APIError.self) { try await client.run(check) }
+    #expect(api?.message.contains("API server") == true)
+    for pods in [[], [dnsPod(after: -60)], [dnsPod(ready: "False", after: 1)]] {
+        await fixture.network(proxyConfig: nil, dnsPods: pods)
+        let dns = await #expect(throws: APIError.self) { try await client.run(check) }
+        #expect(dns?.message.contains("cluster DNS") == true)
+    }
+    await fixture.network(proxyConfig: nil, dnsPods: [dnsPod(after: 1)])
+    #expect(try await client.run(check).contains("API server: ready"))
+    await fixture.setState("stopped")
+    let stopped = await #expect(throws: APIError.self) { try await client.run(check) }
+    #expect(stopped?.message.contains("--repair") == true)
+    #expect(await fixture.starts.isEmpty)
+    #expect(await fixture.synced == before)
+    #expect(await fixture.kubectlCalls.allSatisfy { $0.first == "get" })
+    await fixture.network(proxyConfig: proxyConfig("192.0.2.7"), dnsPods: [dnsPod(after: 1)])
+    let report = try await client.run(.doctor("dev", repair: true))
+    #expect(await fixture.proxyRestarts == 1)
+    #expect(report.contains("cluster DNS: ready"))
+    let id = await fixture.id
+    #expect(await fixture.starts == [id])
+    var replaced = try await fixture.inventory()
+    replaced.nodes[id] = .init(created: .distantFuture, isCluster: true)
+    await fixture.replace(replaced)
+    let calls = await fixture.kubectlCalls
+    for repair in [false, true] {
+        await #expect(throws: APIError.self) { try await client.run(.doctor("dev", repair: repair)) }
+    }
+    #expect(await fixture.kubectlCalls == calls)
+    #expect(await fixture.starts == [id])
+}
+
 @Test func kubernetesLifecycleIsScopedAndPersistent() async throws {
     let root = try temporaryDirectory()
     defer { try? FileManager.default.removeItem(atPath: root) }
@@ -589,6 +634,8 @@ func kubernetesResumesBothBootsWithoutReplayingThem(secondOutage: Bool) async th
         #expect(error?.message.contains("cross-node pod routing") == true)
     }
     await fixture.setRoutes(worker: [toControl], control: [toWorker])
+    let diagnosis = await #expect(throws: APIError.self) { try await client.run(.doctor("dev", repair: false)) }
+    #expect(diagnosis?.message.contains("worker Service proxy") == true)
     let oldProxy = await #expect(throws: APIError.self) { try await client.run(.start("dev")) }
     #expect(oldProxy?.message.contains("worker Service proxy") == true)
     await fixture.reportWorkerBoot(freshProxy: true)

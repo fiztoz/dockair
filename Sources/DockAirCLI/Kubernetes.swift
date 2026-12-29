@@ -8,7 +8,7 @@ struct KubernetesCommand: AsyncParsableCommand {
         commandName: "k8s", abstract: "Manage Apple Kubernetes clusters owned by this DockAir directory.",
         subcommands: [
             Create.self, List.self, Status.self, Kubeconfig.self, Start.self, Load.self, Forward.self, Delete.self,
-            IsolatedRun.self, IsolatedClean.self,
+            IsolatedRun.self, IsolatedClean.self, Doctor.self,
         ])
 
     struct Options: ParsableArguments {
@@ -38,6 +38,22 @@ struct KubernetesCommand: AsyncParsableCommand {
             }
             defer { for source in sources { source.cancel() } }
             do { return try await task.value } catch is CancellationError { throw ExitCode(130) }
+        }
+    }
+
+    struct Doctor: AsyncParsableCommand {
+        static let configuration = CommandConfiguration(
+            abstract: "Check a cluster's health without changing it; --repair runs the guarded start recovery.")
+        @OptionGroup var options: Options
+        @Argument(help: "Local cluster name.") var name: String
+        @Flag(name: .long, help: "Repair by running the guarded start recovery.") var repair = false
+
+        func run() async throws {
+            try await options.execute(
+                .doctor(name, repair: repair),
+                interrupted: repair
+                    ? "Interrupted. \(name) keeps starting; run dockair k8s doctor \(name) --repair again to wait for it."
+                    : "Interrupted.")
         }
     }
 

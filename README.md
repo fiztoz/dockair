@@ -117,6 +117,7 @@ DockAir’s executable, gateway, runtime adapter and unit tests are Swift; exist
 | `dockair doctor` | Check the host, runtime and Docker CLI |
 | `dockair k8s create --name NAME` / `list` / `status` / `kubeconfig` / `delete` | Manage Apple Kubernetes clusters with private kubeconfigs (one node, or one node plus a dedicated worker). [Local Kubernetes](docs/KUBERNETES.md) |
 | `dockair k8s start NAME` | Restart a stopped cluster or recover only its dedicated worker. [Start a cluster](docs/KUBERNETES.md#start-a-cluster-after-a-reboot) |
+| `dockair k8s doctor NAME` (unreleased) | [Check cluster health](docs/KUBERNETES.md#check-cluster-health-unreleased) without changes. Add `--repair` to run start recovery and check again. |
 | `dockair k8s load NAME IMAGE...` | Copy local ARM64 images into every node of the cluster, so pods can run them without a registry. [Run a local image](docs/KUBERNETES.md#run-a-local-image) |
 | `dockair k8s forward NAME SERVICE [HOST:]PORT [-n NAMESPACE]` | Open a TCP Service on `127.0.0.1` until interrupted or until the cluster is deleted. [Services from the Mac](docs/KUBERNETES.md#reach-services-from-the-mac) |
 | `dockair compose up -d --wait` / `down` | Build a missing local service image, start the project and wait for health. Use `up -d --wait --build` after changing a Dockerfile or its inputs. [Runnable example](examples/compose-build/compose.yaml) · [Project options](docs/COMPOSE.md) |

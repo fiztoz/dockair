@@ -248,6 +248,7 @@ public struct Kubernetes: Sendable {
         case create(String, cpus: Int64, memory: String, workers: Int = 0)
         case list
         case status(String)
+        case doctor(String, repair: Bool)
         case kubeconfig(String)
         case start(String)
         case delete(String)
@@ -358,12 +359,19 @@ public struct Kubernetes: Sendable {
         guard fsync(opened) == 0 else { throw POSIXError(.EIO) }
     }
 
-    func prepare() throws {
+    func prepare(readOnly: Bool = false) throws {
         // Apple splits KUBECONFIG on ':'. Never let a path select a second file.
         guard !directory.path.contains(":"), !directory.path.contains(where: \.isNewline) else {
             throw invalid("Kubernetes data directory must not contain a colon or newline")
         }
-        try privateDirectory(directory.path)
+        if readOnly {
+            var info = stat()
+            guard lstat(directory.path, &info) == 0, info.st_mode & S_IFMT == S_IFDIR,
+                info.st_uid == getuid(), info.st_mode & 0o077 == 0
+            else { throw invalid("missing or unsafe Kubernetes state directory") }
+        } else {
+            try privateDirectory(directory.path)
+        }
     }
 
     /// Serializes changes. Apple's CLI runs in its own process group and keeps going if DockAir exits,
@@ -385,7 +393,11 @@ public struct Kubernetes: Sendable {
 
     /// Reads need no lock: records are replaced atomically, so `status` works during a long `create`.
     public func run(_ action: Action) async throws -> String {
-        try prepare()
+        if case .doctor = action {
+            try prepare(readOnly: true)
+        } else {
+            try prepare()
+        }
         switch action {
         case .create(let name, let cpus, let memory, let workers):
             let interrupted = Mutex(false)
@@ -398,13 +410,14 @@ public struct Kubernetes: Sendable {
             } onCancel: {
                 interrupted.withLock { $0 = true }
             }
+        case .doctor(let name, let repair):
+            if repair {
+                let (started, _) = try await recover(name)
+                return try await diagnose(name, started)
+            }
+            return try await diagnose(name, record(name))
         case .start(let name):
-            let (record, booted) = try await exclusive { try await start(name) }
-            // Outside the lock and cancellable: an interrupted wait leaves the node starting.
-            if record.recoveryAddresses != nil { try await resumeWorker(name, record) }
-            try await waitUntilReady(name, record)
-            // Apple's entrypoint and the repairs rewrote certificates and configuration during this boot.
-            for node in record.nodeIDs { try await runtime.sync(node, record.root) }
+            let (_, booted) = try await recover(name)
             return booted ? "Started \(name)" : "\(name) is already running"
         case .delete(let name):
             return try await exclusive { try await delete(name) }
@@ -517,6 +530,58 @@ public struct Kubernetes: Sendable {
                     + "run dockair k8s delete \(name) and create it again")
         }
         return "Created \(name) (\(record.id))\nKubeconfig: \(path)"
+    }
+
+    private func recover(_ name: String) async throws -> (Record, Bool) {
+        let (record, booted) = try await exclusive { try await start(name) }
+        // Outside the lock and cancellable: an interrupted wait leaves the node starting.
+        if record.recoveryAddresses != nil { try await resumeWorker(name, record) }
+        try await waitUntilReady(name, record)
+        // Apple's entrypoint and the repairs rewrote certificates and configuration during this boot.
+        for node in record.nodeIDs { try await runtime.sync(node, record.root) }
+        return (record, booted)
+    }
+
+    /// One snapshot, not the mutating readiness loop used by start.
+    private func diagnose(_ name: String, _ expected: Record) async throws -> String {
+        let current = try record(name)
+        let live = try await runtime.inventory()
+        let state = current.state(live)
+        guard current.uuid == expected.uuid, current.owned(live) else {
+            throw conflict("\(name): cannot verify ownership (\(state)); inspect \(expected.id) manually")
+        }
+        let hint = "run dockair k8s doctor \(name) --repair to attempt start recovery"
+        guard current.recoveryAddresses == nil else { throw conflict("\(name): unfinished recovery; \(hint)") }
+        guard state == "running", current.nodeIDs.allSatisfy({ live.nodes[$0]?.status == .running }),
+            let boot = live.nodes[current.id]?.started
+        else { throw conflict("\(name): native nodes not ready (\(state)); \(hint)") }
+        guard privateFile(config(current)) else { throw invalid("\(name): missing or unsafe private kubeconfig") }
+        try await runtime.checkCLI(current.root)
+        var stage = "API server"
+        var lines = ["Cluster: \(name)", "Native nodes: \(current.nodeIDs.count) running", "Kubeconfig: private"]
+        do {
+            let response = try await runtime.kubectl(["get", "--raw=/readyz"], nil, current.id, current.root)
+            guard response == Data("ok".utf8) else { throw APIError(502, "not ready") }
+            lines.append("API server: ready")
+            if current.identity?.worker != nil {
+                stage = "worker readiness"
+                if let pending = try await workerPending(current, live) {
+                    stage = pending
+                    throw APIError(502, "not ready")
+                }
+                lines.append("Worker registration, routes and Service proxy: ready")
+            } else {
+                stage = "cluster DNS"
+                guard try await answersDNS(current, since: boot - 2, allowMissing: false) else {
+                    throw APIError(502, "not ready")
+                }
+            }
+        } catch {
+            try Task.checkCancellation()
+            throw APIError(502, "\(name): \(stage) not ready or unreachable; \(hint)")
+        }
+        lines.append("cluster DNS: ready")
+        return lines.joined(separator: "\n")
     }
 
     private func start(_ name: String) async throws -> (Record, Bool) {
@@ -706,10 +771,10 @@ public struct Kubernetes: Sendable {
     }
 
     /// Until the kubelet reports, pods keep the status they had before the node stopped.
-    private func answersDNS(_ record: Record, since boot: Date) async throws -> Bool {
+    private func answersDNS(_ record: Record, since boot: Date, allowMissing: Bool = true) async throws -> Bool {
         let query = ["get", "pods", "--namespace=kube-system", "--selector=k8s-app=kube-dns", "--output=json"]
         let pods = try JSON.decode(try await runtime.kubectl(query, nil, record.id, record.root))["items"].array
-        return pods.isEmpty || pods.contains { readyPod($0, since: boot) }
+        return (allowMissing && pods.isEmpty) || pods.contains { readyPod($0, since: boot) }
     }
 
     private func readyPod(_ pod: JSON, since boot: Date) -> Bool {

@@ -237,6 +237,10 @@ private func verifyClusterLifecycle(dedicatedWorker: Bool, wholeCluster: Bool = 
                 }
             }
             try await powerOff(worker, state: "degraded")
+            let diagnosis = try await cli.run(["k8s", "doctor", name])
+            #expect(diagnosis.code != 0)
+            #expect(String(decoding: diagnosis.stderr, as: UTF8.self).contains("degraded"))
+            #expect(try await run(["status", name]).contains("State: degraded"))
             #expect(try await kube(["get", "--raw=/readyz"]) == "ok")
             if wholeCluster {
                 try await powerOff(native, state: "stopped")
@@ -253,7 +257,12 @@ private func verifyClusterLifecycle(dedicatedWorker: Bool, wholeCluster: Bool = 
                 "run", "worker-client", "--image=docker.io/library/busybox:1.37.0", "--restart=Never",
                 "--image-pull-policy=Never", "--command", "--", "wget", "-qO-", "-T", "10", "http://web/pod",
             ]
-            #expect(try await run(["start", name]) == "Started \(name)")
+            if wholeCluster {
+                #expect(try await run(["start", name]) == "Started \(name)")
+            } else {
+                let repaired = try await run(["doctor", name, "--repair"])
+                #expect(repaired.contains("Worker registration, routes and Service proxy: ready"))
+            }
             _ = try await kube(probe)
             let after = try await kube(boot)
             try #require(!after.isEmpty && after != before)
@@ -261,6 +270,7 @@ private func verifyClusterLifecycle(dedicatedWorker: Bool, wholeCluster: Bool = 
                 "wait", "--for=jsonpath={.status.phase}=Succeeded", "pod/worker-client", "--timeout=60s",
             ])
             #expect(try await kube(["logs", "worker-client"]).hasPrefix("web-"))
+            #expect(try await run(["doctor", name]).contains("cluster DNS: ready"))
             #expect(try await run(["start", name]) == "\(name) is already running")
             let currentBoot = try await kube(controlBoot)
             #expect(!currentBoot.isEmpty && (currentBoot != originalBoot) == wholeCluster)
