@@ -4,9 +4,11 @@ A working Docker Engine API gateway for **Apple Container 1.8.x** on Apple Silic
 
 DockAir is an independent project. It is not affiliated with Apple or Docker, and it is not a complete Docker Engine. The [compatibility contract](docs/COMPATIBILITY.md) is the support boundary. See [Contributing](CONTRIBUTING.md), [Security](SECURITY.md) and the [Apache License 2.0](LICENSE).
 
-This repository started as [research](docs/README.md). DockAir 0.24.0 requires **Apple Container 1.8.x** (Swift packages pinned to apple/container 1.8.0 and apple/containerization 0.60.1). For **1.7.x**, use the [DockAir 0.21.0 release](https://github.com/fiztoz/dockair/releases/tag/v0.21.0).
+This repository started as [research](docs/README.md). DockAir 0.25.0 requires **Apple Container 1.8.x** (Swift packages pinned to apple/container 1.8.0 and apple/containerization 0.60.1). For **1.7.x**, use the [DockAir 0.21.0 release](https://github.com/fiztoz/dockair/releases/tag/v0.21.0).
 
-**New in 0.24.0:** Run a [foreground Kubernetes job in its own offline Apple VM](docs/KUBERNETES.md#run-an-offline-job-in-a-separate-vm). The release CLI includes `isolated-run` and `isolated-clean`. Normal Pods still share their node VM.
+**New in 0.25.0:** `dockair start` checks runtime readiness. Use `dockair serve --wait-for-runtime` for foreground startup during an interrupted connection, `dockair resources` for guest memory and bundle sizes, and `dockair k8s doctor NAME` for read-only diagnostics. Add `--repair` only to request cluster start recovery.
+
+**Since 0.24.0:** Run a [foreground Kubernetes job in its own offline Apple VM](docs/KUBERNETES.md#run-an-offline-job-in-a-separate-vm). The release CLI includes `isolated-run` and `isolated-clean`. Normal Pods still share their node VM.
 
 **Since 0.23.0:** Add a [dedicated Kubernetes worker](docs/KUBERNETES.md#add-a-dedicated-worker) with `dockair k8s create --name dev --workers 1`. `dockair k8s start dev` can recover the worker alone or both stopped VMs. `create`, `load` and `start` now flush node files before reporting success. Clusters still default to one node with no optional add-ons.
 
@@ -110,14 +112,14 @@ DockAir’s executable, gateway, runtime adapter and unit tests are Swift; exist
 | Command | Purpose |
 | --- | --- |
 | `dockair start` / `serve` | Background / foreground gateway |
-| `dockair serve --wait-for-runtime` (unreleased) | Wait in the foreground for Apple Container if the initial XPC connection is interrupted. Does not start Apple Container. |
+| `dockair serve --wait-for-runtime` | Wait in the foreground for Apple Container if the initial XPC connection is interrupted. Does not start Apple Container. |
 | `dockair start --host-dns-domain dockair.test` | Serve Compose service names and container names to the Mac. Register the domain once to use those names with ordinary apps. [Mac DNS setup](docs/SERVICE_DNS.md) |
 | `dockair stop` / `status` | Stop the gateway / inspect readiness |
 | `dockair env` | Print the shell export for this socket |
 | `dockair doctor` | Check the host, runtime and Docker CLI |
 | `dockair k8s create --name NAME` / `list` / `status` / `kubeconfig` / `delete` | Manage Apple Kubernetes clusters with private kubeconfigs (one node, or one node plus a dedicated worker). [Local Kubernetes](docs/KUBERNETES.md) |
 | `dockair k8s start NAME` | Restart a stopped cluster or recover only its dedicated worker. [Start a cluster](docs/KUBERNETES.md#start-a-cluster-after-a-reboot) |
-| `dockair k8s doctor NAME` (unreleased) | [Check cluster health](docs/KUBERNETES.md#check-cluster-health-unreleased) without changes. Add `--repair` to run start recovery and check again. |
+| `dockair k8s doctor NAME` | [Check cluster health](docs/KUBERNETES.md#check-cluster-health) without changes. Add `--repair` to run start recovery and check again. |
 | `dockair k8s load NAME IMAGE...` | Copy local ARM64 images into every node of the cluster, so pods can run them without a registry. [Run a local image](docs/KUBERNETES.md#run-a-local-image) |
 | `dockair k8s forward NAME SERVICE [HOST:]PORT [-n NAMESPACE]` | Open a TCP Service on `127.0.0.1` until interrupted or until the cluster is deleted. [Services from the Mac](docs/KUBERNETES.md#reach-services-from-the-mac) |
 | `dockair compose up -d --wait` / `down` | Build a missing local service image, start the project and wait for health. Use `up -d --wait --build` after changing a Dockerfile or its inputs. [Runnable example](examples/compose-build/compose.yaml) · [Project options](docs/COMPOSE.md) |
@@ -222,7 +224,7 @@ Inspection uses private APFS clones, read-only mounts and a network-disabled hel
 
 ## Resource usage and filesystem export
 
-**Unreleased:** Run `dockair resources` for a snapshot of this gateway’s native containers, sorted by name. `MEMORY` and `LIMIT` come from the running guest, not macOS process memory. `BUNDLE` includes the VM root disk and logs, not just changed files. Stopped containers still show disk usage. A dash means unavailable, not zero. Use `dockair resources --json` for integer bytes or `null`. Both the CLI and gateway must support this command.
+**Since 0.25.0:** Run `dockair resources` for a snapshot of this gateway’s native containers, sorted by name. `MEMORY` and `LIMIT` come from the running guest, not macOS process memory. `BUNDLE` includes the VM root disk and logs, not just changed files. Stopped containers still show disk usage. A dash means unavailable, not zero. Use `dockair resources --json` for integer bytes or `null`. Both the CLI and gateway must support this command.
 
 ```sh
 docker stats                           # live table for running containers

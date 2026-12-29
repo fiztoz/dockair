@@ -1,34 +1,34 @@
 # Swift verification record
 
-## Installer-only preview recovery (unreleased)
+## Installer-only preview recovery (0.25.0)
 
 Read-only replay of attempts [one](https://github.com/fiztoz/dockair/actions/runs/52264819926/attempts/1) and [two](https://github.com/fiztoz/dockair/actions/runs/52264819926/attempts/2) of the 0.24.0 manual preview selected the same attempt-one upload despite different package job IDs. Both verifier jobs had zero steps and no assigned runner. The final successful preview is not eligible. No live rerun was requested during this check.
 
 Offline tests in `scripts/tests/release-runner.test.ts` cover both carried and newly built packages, allocation-only failures, missing or changed artifacts, stale confirmation, and lost POST responses. The fake API records the target job and rejects unintended calls. These tests do not provision runners or verify GitHub capacity.
 
-## Native container resource report (unreleased)
+## Native container resource report (0.25.0)
 
 `ResourceReportTests.swift` distinguishes zero from unknown, checks ownership and simulates VM replacement while a disk measurement is pending. `nativeDockerContainerSize` used the checkout CLI, a private gateway and one cached, network-disabled Alpine VM. The table and JSON reported the running VM, with positive guest usage, limit and bundle size. After exit both memory fields were null. The stopped bundle measurement matched Apple’s disk usage, Docker inspect and the container list and disk usage API. The test removed the VM.
 
-## Kubernetes diagnostics (unreleased)
+## Kubernetes diagnostics (0.25.0)
 
 Returning native status alone missed an unavailable API, absent or stale DNS Pods and a stale worker proxy in fixtures. `kubernetesDoctorChecksWithoutMutationsAndRepairsOnlyOnRequest` checks read-only operation, single-node start and proxy repair, and refusal to operate on a replacement VM. The worker fixture checks the failing proxy stage.
 
 `nativeKubernetesDedicatedWorker` passed in 149.9 seconds on a disposable two-node cluster. After a forced guest shutdown, `doctor` exited nonzero and the cluster remained degraded. `doctor --repair` recovered the worker. Its boot ID changed while the control plane’s did not. A new Pod reached the Service by name on its first attempt, and a fresh diagnostic passed. This was a guest shutdown, not a host reboot.
 
-## Isolated job cleanup after status failures (unreleased)
+## Isolated job cleanup after status failures (0.25.0)
 
 Before the fix, a failed terminal status patch after VM removal caused a new client's `isolated-clean` to report `Failed/Interrupted` for both exit 0 and exit 17. The fixture now verifies `Succeeded/ExitCode0` and `Failed/ExitCode17` after recovery, no second launch or removal, and no duplicate patch when the API applied the update but lost the reply. A separate removal failure test verifies the result survives ownership checks against replacement VMs.
 
 `nativeKubernetesIsolatedPod` passed on a disposable cluster in 69.6 seconds with the checkout's CLI and a private kubeconfig. The original Pods reported `ExitCode0`, `ExitCode17` and `Interrupted` respectively. No isolated VM remained. Status-update failures were injected only in the fixture.
 
-## Interrupted waits with a preserved start time (unreleased)
+## Interrupted waits with a preserved start time (0.25.0)
 
 With inventory unavailable and a failed wait, restoring a stopped snapshot with its original start time left both `always` and `unless-stopped` idle before the fix. The eight existing lost-date cases passed in the same run. After the fix, `interruptedDatedStopRecoversOnce` checks all four policies, repeated reconciliation, and policy updates that must not start an already stopped workload.
 
 `nativeInterruptedDatedStop` uses a private gateway, an already cached `docker.io/library/python:3.12-alpine` and a network-disabled VM. The test substitutes a failing wait, stops only the disposable VM via Apple Container, and confirms that the native start time was retained. Docker inspect reported `0 restarting -1` (count, state, exit code), then `1 running` (count, state). The test removed the VM. This exercises the recovery path, not actual Mac sleep, reboot or a shared service outage.
 
-## Gateway startup (unreleased)
+## Gateway startup (0.25.0)
 
 A private fixture gateway returned 200 for `/_ping` while runtime health failed. The old CLI reported success. The updated CLI failed, then recognized the same gateway after health recovered. A separate Unix listener accepted and dropped the status request: this previously reached runtime preflight, but now stops with a status error. Missing and refused sockets still reach preflight.
 

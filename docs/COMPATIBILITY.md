@@ -1,20 +1,20 @@
-# DockAir 0.24.0 compatibility contract
+# DockAir 0.25.0 compatibility contract
 
-**Unreleased resource report:** `dockair resources [--json]` reads `GET /dockair/resources` on the selected gateway. The `containers` array contains `id`, `name`, `state`, `memoryUsageBytes`, `memoryLimitBytes` and `diskBytes`. Measurements are nonnegative integers or `null`. The memory fields are guest statistics, not host RSS. Disk is Apple’s bundle measurement, not a writable diff or reclaimable total. The report excludes shared LinuxPod members, Kubernetes nodes, external VMs, images and separate volumes. A missing VM is `dead`; ambiguous ownership or a changed sample is `unverified`. Inventory failure fails the request. Measurements are sequential, not an atomic snapshot. Docker API fields are unchanged.
+**0.25.0 resource report:** `dockair resources [--json]` reads `GET /dockair/resources` on the selected gateway. The `containers` array contains `id`, `name`, `state`, `memoryUsageBytes`, `memoryLimitBytes` and `diskBytes`. Measurements are nonnegative integers or `null`. The memory fields are guest statistics, not host RSS. Disk is Apple’s bundle measurement, not a writable diff or reclaimable total. The report excludes shared LinuxPod members, Kubernetes nodes, external VMs, images and separate volumes. A missing VM is `dead`; ambiguous ownership or a changed sample is `unverified`. Inventory failure fails the request. Measurements are sequential, not an atomic snapshot. Docker API fields are unchanged.
 
-**Unreleased startup changes:** `dockair start` requires a ready runtime, not just a live Docker socket. `dockair serve --wait-for-runtime` waits indefinitely on interrupted startup connections until Apple Container responds or you stop the process. Other errors still fail. Neither command starts Apple Container.
+**0.25.0 startup changes:** `dockair start` requires a ready runtime, not just a live Docker socket. `dockair serve --wait-for-runtime` waits indefinitely on interrupted startup connections until Apple Container responds or you stop the process. Other errors still fail. Neither command starts Apple Container.
 
-**Unreleased workload recovery:** If DockAir loses the exit notification but Apple still reports the same owned run as stopped with its original start time, `always` and `unless-stopped` can now restart it. A manual stop still suppresses retries. The unknown exit code (`-1`) does not trigger `on-failure`.
+**0.25.0 workload recovery:** If DockAir loses the exit notification but Apple still reports the same owned run as stopped with its original start time, `always` and `unless-stopped` can now restart it. A manual stop still suppresses retries. The unknown exit code (`-1`) does not trigger `on-failure`.
 
-**Unreleased cluster diagnostics:** `dockair k8s doctor NAME` checks owned cluster readiness without starting nodes or changing resources. `--repair` explicitly runs existing start recovery followed by a fresh check. [Scope and limits](KUBERNETES.md#check-cluster-health-unreleased).
+**0.25.0 cluster diagnostics:** `dockair k8s doctor NAME` checks owned cluster readiness without starting nodes or changing resources. `--repair` explicitly runs existing start recovery followed by a fresh check. [Scope and limits](KUBERNETES.md#check-cluster-health).
 
-**Unreleased isolated-job recovery:** `isolated-clean` preserves a saved exit code if VM removal or Pod status reporting failed. Without a saved result, recovery still reports `Failed/Interrupted`. Finish cleanup with the same version before downgrading.
+**0.25.0 isolated-job recovery:** `isolated-clean` preserves a saved exit code if VM removal or Pod status reporting failed. Without a saved result, recovery still reports `Failed/Interrupted`. Finish cleanup with the same version before downgrading.
 
 **Experimental in the release CLI:** [isolated-run](KUBERNETES.md#run-an-offline-job-in-a-separate-vm) is a host-launched job, not a CRI handler. Finish or clean jobs before using older versions in the same data directory.
 
 **Source builds only:** [Desktop](DESKTOP.md) controls DockAir containers, not arbitrary Apple machines. [Cloud](CLOUD.md) controls an existing Linux VMM, not the Docker API or a cloud account. The macOS downloads do not include these two executables.
 
-Target: Apple Container **1.8.x** only (verified with signed release 1.8.0), Docker Engine API **1.41–1.45**, macOS 26+ on Apple Silicon. The adapter links apple/container 1.8.0 and apple/containerization 0.60.1 and checks the running service through XPC. This is the contract of DockAir 0.24.0. DockAir 0.21.0 targets 1.7.x, 0.20.0 targets 1.6.x and 0.19.0 targets 1.3.x. [Migration checks](VERIFICATION.md#apple-container-180-migration) cover a subset of this contract; historical test results retain their original runtime versions.
+Target: Apple Container **1.8.x** only (verified with signed release 1.8.0), Docker Engine API **1.41–1.45**, macOS 26+ on Apple Silicon. The adapter links apple/container 1.8.0 and apple/containerization 0.60.1 and checks the running service through XPC. This is the contract of DockAir 0.25.0. DockAir 0.21.0 targets 1.7.x, 0.20.0 targets 1.6.x and 0.19.0 targets 1.3.x. [Migration checks](VERIFICATION.md#apple-container-180-migration) cover a subset of this contract; historical test results retain their original runtime versions.
 
 ## Supported surface
 
