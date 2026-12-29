@@ -78,15 +78,17 @@ struct Serve: AsyncParsableCommand {
     static let configuration = CommandConfiguration(abstract: "Run the gateway in the foreground.")
     @OptionGroup var options: CommonOptions
     @OptionGroup var dns: GatewayDNSOptions
+    @Flag(help: "Wait for Apple Container after an interrupted startup connection. Does not start the service.")
+    var waitForRuntime = false
     @Flag(help: .hidden) var daemonized = false
     mutating func run() async throws {
         if daemonized { _ = setsid() }
         signal(SIGPIPE, SIG_IGN)
         let config = try dns.settings()
-        let runtime = try await NativeRuntime()
-        let store = try Store(directory: options.directory)
         let enginePodProject = ProcessInfo.processInfo.environment["DOCKAIR_ENGINE_POD_PROJECT"]
         if let enginePodProject { try ComposePodPlan.validateProjectName(enginePodProject) }
+        let runtime = try await NativeRuntime(waitForRuntime: waitForRuntime)
+        let store = try Store(directory: options.directory)
         let gateway = Gateway(
             store: store, runtime: runtime, containerBinary: options.binary,
             bridgePolicy: .cli(override: ProcessInfo.processInfo.environment["DOCKAIR_DEFAULT_NETWORK_ANCHOR"]),
@@ -112,12 +114,16 @@ struct Start: AsyncParsableCommand {
         let selectedProject = ProcessInfo.processInfo.environment["DOCKAIR_ENGINE_POD_PROJECT"]
         if let selectedProject { try ComposePodPlan.validateProjectName(selectedProject) }
         func ready() async throws -> Bool {
-            let route = config.domain == nil && selectedProject == nil ? "/_ping" : "/dockair/status"
-            guard let response = try? await requestDaemon(socket: socket, path: route), response.status == 200 else {
-                return false
+            guard let response = try await existingGatewayStatus(socket: socket) else { return false }
+            guard response.status == 200 else {
+                throw ValidationError("the socket did not return a DockAir status; check --socket")
+            }
+            let status = try JSON.decode(response.body)
+            guard status["runtime"] == "ready" else {
+                throw ValidationError("the gateway is running but its runtime is unavailable; check dockair status")
             }
             if let domain = config.domain {
-                let listener = try JSON.decode(response.body)["hostDNS"]
+                let listener = status["hostDNS"]
                 guard listener["domain"].string == domain, config.port == 0 || listener["port"].int == config.port
                 else {
                     throw ValidationError(
@@ -125,7 +131,7 @@ struct Start: AsyncParsableCommand {
                     )
                 }
             }
-            if let selectedProject, try JSON.decode(response.body)["enginePodProject"] != .string(selectedProject) {
+            if let selectedProject, status["enginePodProject"] != .string(selectedProject) {
                 throw ValidationError(
                     "the running gateway uses a different Compose pod project; start a separate gateway or restart with DOCKAIR_ENGINE_POD_PROJECT="
                         + selectedProject)
@@ -135,6 +141,9 @@ struct Start: AsyncParsableCommand {
         if try await ready() {
             print("DockAir is already running.")
             return
+        }
+        guard !Store.isHeld(options.directory) else {
+            throw ValidationError("the data directory is in use; check the gateway socket or wait for shutdown")
         }
         _ = try await NativeRuntime()
         try privateDirectory(options.directory)

@@ -537,6 +537,18 @@ private final class ClientHandler: ChannelInboundHandler, @unchecked Sendable {
         }
     }
 }
+/// Only an absent or refused socket permits start to launch a new gateway.
+/// A listener that failed to reply may still be serving other clients.
+public func existingGatewayStatus(socket: String) async throws -> HTTPResult? {
+    do {
+        return try await requestDaemon(socket: socket)
+    } catch let error as IOError where error.errnoCode == ENOENT || error.errnoCode == ECONNREFUSED {
+        return nil
+    } catch {
+        throw APIError(502, "could not verify gateway status: \(error)")
+    }
+}
+
 public func requestDaemon(
     socket: String, method: String = "GET", path: String = "/dockair/status", json: JSON? = nil,
     timeoutSeconds: Int64 = 15, deadline: NIODeadline = .distantFuture

@@ -110,6 +110,7 @@ DockAir’s executable, gateway, runtime adapter and unit tests are Swift; exist
 | Command | Purpose |
 | --- | --- |
 | `dockair start` / `serve` | Background / foreground gateway |
+| `dockair serve --wait-for-runtime` (unreleased) | Wait in the foreground for Apple Container if the initial XPC connection is interrupted. Does not start Apple Container. |
 | `dockair start --host-dns-domain dockair.test` | Serve Compose service names and container names to the Mac. Register the domain once to use those names with ordinary apps. [Mac DNS setup](docs/SERVICE_DNS.md) |
 | `dockair stop` / `status` | Stop the gateway / inspect readiness |
 | `dockair env` | Print the shell export for this socket |

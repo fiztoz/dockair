@@ -202,7 +202,12 @@ actor FixtureRuntime: ContainerRuntime {
     func replaceSnapshot(_ name: String, with snapshot: JSON) { records[name] = snapshot }
     func replaceNetwork(_ name: String, with snapshot: JSON) { networkRecords[name] = snapshot }
     func useLog(_ path: String) { logPath = path }
-    func health() -> JSON { ["apiServerVersion": "1.8.0"] }
+    private var runtimeAvailable = true
+    func setRuntimeAvailable(_ available: Bool) { runtimeAvailable = available }
+    func health() throws -> JSON {
+        guard runtimeAvailable else { throw APIError(503, "fixture runtime offline") }
+        return ["apiServerVersion": "1.8.0"]
+    }
     enum InventoryFailure { case networks, containers }
     private var inventoryFailure: InventoryFailure?
     func failInventory(_ failure: InventoryFailure) { inventoryFailure = failure }

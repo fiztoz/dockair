@@ -1,5 +1,13 @@
 # Swift verification record
 
+## Gateway startup (unreleased)
+
+A private fixture gateway returned 200 for `/_ping` while runtime health failed. The old CLI reported success. The updated CLI failed, then recognized the same gateway after health recovered. A separate Unix listener accepted and dropped the status request: this previously reached runtime preflight, but now stops with a status error. Missing and refused sockets still reach preflight.
+
+`runtimeStartup` tests cover simulated interruptions, capped delays, cancellation, version and non-interruption failures. The opt-in `nativeRuntimeStartupAfterUnavailableXPC` first contacted a nonexistent service and then obtained real Apple health on the next attempt. This verifies error classification, not an actual Apple service restart, sleep/wake or reboot.
+
+With Apple Container already running, both `serve --wait-for-runtime` and background `start` passed a live smoke test using a private store, socket and Docker configuration with the default network anchor disabled. In each case `status` reported ready, a second `start` recognized the gateway, `docker version` reported Engine 26.1.0/API 1.45, and `stop` removed the private socket.
+
 ## Phase 5 verification for 0.24.0
 
 - **Kubernetes:** Apple Container 1.8.0's stock worker did not expose /dev/kvm. Two disposable Apple guests with and without the virtualization option also lacked the device on this setup. This is not a claim about all guest kernels. The [host-run prototype](KUBERNETES.md#run-an-offline-job-in-a-separate-vm) passed five offline tests and nativeKubernetesIsolatedPod (49.512 s, then 48.402 s with the native attachment and command checks enabled). The job boot ID differed from the node’s, only loopback was allowed, and the Pod stayed unbound. Checked success, exit 17, active-lease rejection, interrupt and cleanup. The initial status patch failed: both kubectl clients rejected escaped JSON slashes during YAML parsing. Server dry-runs isolated the difference. Encoding unescaped paths let isolated-clean recover the original Pod as Failed/Interrupted and the test cluster was deleted.

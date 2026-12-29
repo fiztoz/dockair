@@ -1,5 +1,7 @@
 # DockAir 0.24.0 compatibility contract
 
+**Unreleased startup changes:** `dockair start` requires a ready runtime, not just a live Docker socket. `dockair serve --wait-for-runtime` waits indefinitely on interrupted startup connections until Apple Container responds or you stop the process. Other errors still fail. Neither command starts Apple Container.
+
 **Experimental in the release CLI:** [isolated-run](KUBERNETES.md#run-an-offline-job-in-a-separate-vm) is a host-launched job, not a CRI handler. Finish or clean jobs before using older versions in the same data directory.
 
 **Source builds only:** [Desktop](DESKTOP.md) controls DockAir containers, not arbitrary Apple machines. [Cloud](CLOUD.md) controls an existing Linux VMM, not the Docker API or a cloud account. The macOS downloads do not include these two executables.

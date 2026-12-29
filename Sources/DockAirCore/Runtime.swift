@@ -217,16 +217,45 @@ public struct NativeRuntime: ContainerRuntime {
     private let initImage: String?
     private let logger = Logger(label: "io.dockair.runtime")
 
-    public init(initImage: String? = nil) async throws {
+    /// Wait only on the read-only startup handshake, never on a workload operation.
+    static func startupHealth(
+        waitForRuntime: Bool,
+        ping: () async throws -> SystemHealth = { try await ClientHealthCheck.ping(timeout: .seconds(10)) },
+        pause: (Duration) async throws -> Void = { try await Task.sleep(for: $0) }
+    ) async throws -> SystemHealth {
+        var delay = 1
+        while true {
+            try Task.checkCancellation()
+            do {
+                let health = try await ping()
+                try Task.checkCancellation()
+                return try checkedHealth(health)
+            } catch let error as ContainerizationError where waitForRuntime && error.code == .interrupted {
+                try Task.checkCancellation()
+                if delay == 1 {
+                    let message = "Waiting for Apple Container before listening. Check container system status.\n"
+                    try? FileHandle.standardError.write(contentsOf: Data(message.utf8))
+                }
+                try await pause(.seconds(delay))
+                delay = min(delay * 2, 10)
+            }
+        }
+    }
+
+    private static func checkedHealth(_ health: SystemHealth) throws -> SystemHealth {
+        guard compatibleRuntimeVersion(health.apiServerVersion) else {
+            throw APIError(502, "DockAir requires Apple Container 1.8.x; found \(health.apiServerVersion)")
+        }
+        return health
+    }
+
+    public init(initImage: String? = nil, waitForRuntime: Bool = false) async throws {
         let selectedInit = initImage ?? ProcessInfo.processInfo.environment["DOCKAIR_INIT_IMAGE"]
         if let selectedInit, selectedInit.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             throw invalid("DOCKAIR_INIT_IMAGE must name a guest init image")
         }
-        let health = try await ClientHealthCheck.ping(timeout: .seconds(10))
+        let health = try await Self.startupHealth(waitForRuntime: waitForRuntime)
         self.appRoot = health.appRoot
-        guard compatibleRuntimeVersion(health.apiServerVersion) else {
-            throw APIError(502, "DockAir requires Apple Container 1.8.x; found \(health.apiServerVersion)")
-        }
         let loaded = try await ConfigurationLoader.load(configurationFiles: [
             ConfigurationLoader.configurationFile(in: FilePath(health.appRoot.path), of: .appRoot),
             ConfigurationLoader.configurationFile(in: FilePath(health.installRoot.path), of: .installRoot),
@@ -261,7 +290,10 @@ public struct NativeRuntime: ContainerRuntime {
             memory: Int64(config.container.memory.measurement.converted(to: .mebibytes).value) << 20,
             cpus: Int64(config.container.cpus))
     }
-    public func health() async throws -> JSON { try JSON.encode(await ClientHealthCheck.ping(timeout: .seconds(5))) }
+    public func health() async throws -> JSON {
+        let health = try await ClientHealthCheck.ping(timeout: .seconds(5))
+        return try JSON.encode(Self.checkedHealth(health))
+    }
     public func containers() async throws -> [JSON] {
         try await client.list().map { try JSON.encode(ManagedContainer($0)) }
     }

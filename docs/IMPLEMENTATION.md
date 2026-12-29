@@ -194,6 +194,12 @@ New interactive TTY runs use a mode-0600 named FIFO inside the private `terminal
 
 Apple's XPC serializer (1.3.1 through 1.8.0) closes supplied stdio descriptors with POSIX close without invalidating the FileHandle wrappers. The adapter supplies independent descriptor copies with non-closing wrappers for transfer. Original owners can then close safely; this correction also covers sandbox IO. Log descriptors are adopted into owning wrappers so failed HTTP handshakes release them. The store lock uses close-on-exec and explicitly unlocks on destruction, so a child between fork and exec cannot extend the lock's lifetime.
 
+## Gateway startup (unreleased)
+
+`start` checks `/dockair/status`, not Docker's `/_ping`. Only a missing or refused Unix socket permits a launch attempt, and a held store lock vetoes it. The child still takes the exclusive store lock and checks the socket before binding. A dropped reply, bad status, unavailable runtime or configuration mismatch is an error, not permission to start another gateway.
+
+`serve --wait-for-runtime` retries only the initial read-only Apple health check on an interrupted XPC connection. Each attempt uses a fresh client. It reports the wait once, sleeps for 1, 2, 4, 8 and then 10 seconds between attempts, and opens neither store nor listener while waiting. Version, configuration, timeout and decoding failures propagate. The foreground process can be terminated while waiting. This does not install a supervisor or retry workload operations.
+
 ## Exit status
 
 After bootstrap, the adapter submits a native wait synchronously before sending start on the same dedicated XPC connection. Apple's service removes the runtime client during teardown, so waiting only after terminal setup, inspection and metadata persistence can lose a short-lived run's exit. A buffered reply survives those delays and repeated consumption. Exec and sandbox execution use the same observer. Cancelling or dropping observation closes that connection without killing the container. Results carry a run identifier and native start timestamp. The gateway registers its monitor even if inspecting or persisting the new run fails. Waiters also observe an in-memory completion/failure table, so a state-save failure cannot hang `/wait` and an interrupted observation reports an error. Native wait can complete before VM teardown updates the snapshot: a confirmed exit for that exact start takes precedence in Docker inspection, listing and counts.
