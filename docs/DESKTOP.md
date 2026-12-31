@@ -21,6 +21,14 @@ Select a row for details. Returning to Overview stops detail polling. Changing t
 
 Select a DockAir container to see its state, full ID, CPU percentage (can exceed 100%), memory in MiB and the last 200 log lines, capped at 256 KiB of combined output. Standard output and error are collected separately, not chronologically merged. The app polls about two seconds after each refresh and keeps up to 90 samples for the current selection. It does not request unsupported log timestamps. Confirm Start or Stop only for the intended container. The app looks up its identity and state again before sending the action. It does not control Kubernetes nodes, isolated jobs, cloud VMs or unrelated Apple containers.
 
+## Live logs and shell (unreleased)
+
+Select a running container. **Follow** starts with the last 200 lines, then displays new output until the stream ends or you choose **Stop Following**. **Snapshot** disconnects and resumes periodic log reads. Statistics still refresh while following. Live output is plain text in arrival order, not a timestamped merge. Turn off **Auto-scroll** to read older output; the buffer retains at most 256 KiB of input bytes.
+
+**Open Shell** asks before running `/bin/sh` in the selected container. It must already have that shell. Send one line at a time (up to 1,024 UTF-8 bytes); **Ctrl-C** and **Ctrl-D** send interrupt and EOF characters. This is line input with a guest TTY, not a full-screen terminal emulator. Input is visible: never type secrets. Commands can change mounted files. Use `exit` to end the shell normally. **Disconnect** cancels the local client, not necessarily every guest process.
+
+Changing selection clears output. Observed stops, renames, missing containers or failed inventory checks close the session. There is no automatic reconnect or command replay. The check and Docker request are separate; a restart of the same ID between observations may go unnoticed.
+
 ## Manage resources (unreleased)
 
 Select a container and open **Actions** for **Inspect**, **Restart** (running) or **Remove** (created or exited). Inspect shows selected fields, including guest mount destinations, not raw environment, command arguments or host paths. Container removal drops the writable layer without requesting volume deletion.

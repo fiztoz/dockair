@@ -8,6 +8,10 @@ The first bounded run passed the three earlier failures but reported EADDRINUSE 
 
 The final bounded offline check passed (36 Desktop, 1,243 Core, 12 Cloud Swift tests reported including skipped opt-ins, 183 Node and 70 Bun); Python passed separately (59). This is evidence for the bounded configuration, not a diagnosis of each previous timing failure or a claim of reliability at unrestricted width.
 
+## Desktop console (unreleased)
+
+The isolated nativeDesktopFleet test passed in 16.979 s with a private gateway, cached Python image, pulls disabled and no guest networking. The follower saw the initial marker and a second line triggered after subscription. Guest shell arithmetic produced guest-42 only after both stdin and stdout tested as terminals. The CLI returned exit 17. The test also exercised rename, stop, start and removal. This covers the model, not interactive SwiftUI controls, terminal emulation or process-tree cleanup.
+
 ## Desktop management (unreleased)
 
 Offline request fixtures exercise restart and non-force removal, allowlisted container inspection, tag changes, volume markers and concurrent replacement, and network/created-container checks. A real Docker CLI against a temporary scripted Unix socket returned the expected list fields (71-character image ID, volume name, 64-character network ID). This is not evidence of live resource mutation or SwiftUI interaction.

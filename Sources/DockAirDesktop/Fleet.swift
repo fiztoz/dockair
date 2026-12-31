@@ -95,11 +95,13 @@ struct DesktopClient: Sendable {
 @MainActor @Observable final class Fleet {
     typealias Request = @Sendable ([String]) async throws -> Data
     private let request: Request
+    let console = Console()
     private var generation = 0
     private(set) var machines: [Machine] = []
     var selected: String? {
         didSet {
             if selected != oldValue {
+                console.reset()
                 generation += 1
                 samples.removeAll()
                 logs = ""
@@ -145,6 +147,9 @@ struct DesktopClient: Sendable {
             machines = list
             checkedAt = Date()
             if current == nil { selected = nil }
+            if let target = console.target, current?.name != target.name || current?.running != true {
+                console.reset()
+            }
             problem = nil
             guard let machine = current else { return }
             await update(machine)
@@ -161,16 +166,24 @@ struct DesktopClient: Sendable {
         try Machine.list(await request(["ps", "--all", "--no-trunc", "--format", "json"]))
     }
 
+    func open(_ mode: Console.Mode, for machine: Machine, stream: @escaping Console.Stream) {
+        guard !busy, current?.id == machine.id, current?.name == machine.name, current?.running == true else { return }
+        console.start(
+            mode, machine: machine, inventory: { [weak self] in try await self?.inventory() ?? [] }, stream: stream)
+    }
+
     private func update(_ machine: Machine) async {
         let ticket = generation
-        do {
-            let tail = try await request(["logs", "--tail", "200", machine.id])
-            guard ticket == generation, !Task.isCancelled else { return }
-            logs = String(decoding: tail, as: UTF8.self)
-        } catch {
-            guard ticket == generation, !Task.isCancelled else { return }
-            logs = ""
-            problem = error.localizedDescription
+        if console.mode == nil {
+            do {
+                let tail = try await request(["logs", "--tail", "200", machine.id])
+                guard ticket == generation, !Task.isCancelled else { return }
+                logs = String(decoding: tail, as: UTF8.self)
+            } catch {
+                guard ticket == generation, !Task.isCancelled else { return }
+                logs = ""
+                problem = error.localizedDescription
+            }
         }
         guard machine.running else { return }
         do {
@@ -202,6 +215,7 @@ struct DesktopClient: Sendable {
     func change(_ machine: Machine, action requested: Action? = nil) async {
         let action = requested ?? (machine.running ? Action.stop : .start)
         guard !busy, action.allowed(machine), current?.id == machine.id else { return }
+        console.reset()
         actionError = nil
         busy = true
         generation += 1

@@ -127,6 +127,27 @@ private actor Engine {
     #expect(fleet.sidebarStatus == nil && fleet.machines.count == 1)
 }
 
+@MainActor @Test func desktopConsoleStopsOnSelectionChangeAndSuppressesLogPolling() async throws {
+    let engine = Engine()
+    let fleet = Fleet { try await engine.run($0) }
+    fleet.selected = machineID
+    await fleet.refresh()
+    let target = try #require(fleet.current)
+    defer { fleet.console.reset() }
+    fleet.open(.logs, for: target) { _, _, output in
+        try await output(Data("stream".utf8))
+        try await Task.sleep(for: .seconds(10))
+        return 0
+    }
+    try await waitForConsole(fleet.console) { fleet.console.text == "stream" }
+    await fleet.refresh()
+    #expect(await engine.requests == ["ps", "logs", "stats", "ps", "ps", "stats"])
+    await engine.replaceContainer()
+    await fleet.refresh()
+    #expect(fleet.selected == nil && !fleet.console.active)
+    #expect(fleet.console.text.isEmpty && fleet.console.mode == nil)
+}
+
 @MainActor @Test func desktopOverviewNeverFollowsReplacementOrFetchesUnselectedLogs() async throws {
     let engine = Engine()
     let fleet = Fleet { try await engine.run($0) }

@@ -28,6 +28,10 @@ struct ContentView: View {
         }
         .frame(minWidth: 880, minHeight: 600)
         .task(id: fleet.selected) { await fleet.watch() }
+        .onDisappear { fleet.console.reset() }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.willTerminateNotification)) { _ in
+            fleet.console.reset()
+        }
         .toolbar {
             if section == nil {
                 Button("Refresh", systemImage: "arrow.clockwise") { Task { await fleet.refresh() } }
@@ -117,7 +121,7 @@ struct MachineDetail: View {
                 MetricChart(title: "CPU", unit: "%", samples: fleet.samples, value: \.cpu)
                 MetricChart(title: "Memory", unit: "MiB", samples: fleet.samples, value: \.memory)
             }
-            logsPane
+            ConsolePane(fleet: fleet, machine: machine)
         }
         .padding(20)
         .navigationTitle(machine.name)
@@ -189,22 +193,7 @@ struct MachineDetail: View {
     private var confirmationPresented: Binding<Bool> {
         Binding(get: { pendingAction != nil }, set: { if !$0 { pendingAction = nil } })
     }
-    private var logsPane: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Text("Logs").font(.headline)
-            ScrollView {
-                Text(fleet.logs.isEmpty ? "No logs yet." : fleet.logs)
-                    .font(.system(.caption, design: .monospaced))
-                    .foregroundStyle(fleet.logs.isEmpty ? Color.secondary : Color.primary)
-                    .textSelection(.enabled)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(10)
-            }
-            .background(Color.secondary.opacity(0.08), in: RoundedRectangle(cornerRadius: 8))
-            .accessibilityLabel("Logs for \(machine.name)")
-        }
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-    }
+
 }
 private struct PendingAction {
     let machine: Machine
