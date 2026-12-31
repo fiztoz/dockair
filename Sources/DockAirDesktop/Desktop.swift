@@ -20,6 +20,7 @@ struct DockAirDesktopApp: App {
 struct ContentView: View {
     @Bindable var fleet: Fleet
     @State private var section: ResourceKind?
+    @State private var workspace: String?
     var body: some View {
         NavigationSplitView {
             sidebar
@@ -33,7 +34,7 @@ struct ContentView: View {
             fleet.console.reset()
         }
         .toolbar {
-            if section == nil {
+            if section == nil && workspace == nil {
                 Button("Refresh", systemImage: "arrow.clockwise") { Task { await fleet.refresh() } }
                     .keyboardShortcut("r").disabled(fleet.busy)
             }
@@ -50,6 +51,7 @@ struct ContentView: View {
     private var sidebar: some View {
         List(selection: route) {
             Label("Overview", systemImage: "square.grid.2x2").tag("overview")
+            Label("Compose", systemImage: "square.3.layers.3d").tag("compose")
             ForEach(ResourceKind.allCases) { kind in
                 Label(kind.title, systemImage: kind.symbol).tag(kind.rawValue)
             }
@@ -82,16 +84,19 @@ struct ContentView: View {
     // Container IDs are full hex strings; the overview route cannot alias one.
     private var route: Binding<String?> {
         Binding(
-            get: { section?.rawValue ?? fleet.selected ?? "overview" },
+            get: { workspace ?? section?.rawValue ?? fleet.selected ?? "overview" },
             set: { value in
                 guard !fleet.busy else { return }
+                workspace = value == "compose" ? value : nil
                 section = value.flatMap(ResourceKind.init(rawValue:))
-                fleet.selected = section != nil || value == "overview" ? nil : value
+                fleet.selected = workspace != nil || section != nil || value == "overview" ? nil : value
             })
     }
 
     @ViewBuilder private var detail: some View {
-        if let section {
+        if workspace == "compose" {
+            ComposeBrowser(fleet: fleet) { route.wrappedValue = $0 }
+        } else if let section {
             ResourceBrowser(kind: section, fleet: fleet).id(section)
         } else if let machine = fleet.current {
             MachineDetail(fleet: fleet, machine: machine).id(machine.id)

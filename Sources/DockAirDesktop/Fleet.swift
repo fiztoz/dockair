@@ -211,6 +211,35 @@ struct DesktopClient: Sendable {
         }
     }
 
+    func projects() async throws -> [ComposeProject] {
+        try ComposeProject.parse(await request(ComposeProject.arguments))
+    }
+
+    func apply(_ plan: ComposeProject.Plan) async throws {
+        guard !busy, selected == nil else { throw APIError(409, "Return to Compose and confirm again.") }
+        busy = true
+        generation += 1
+        let ticket = generation
+        defer { busy = false }
+        var completed = Set<String>()
+        for member in plan.targets {
+            do {
+                try Task.checkCancellation()
+                let current = try await projects()
+                try plan.verify(current, completed: completed)
+                guard generation == ticket, selected == nil else { throw CancellationError() }
+                try Task.checkCancellation()
+                _ = try await request([plan.action.command, member.id])
+                completed.insert(member.id)
+            } catch {
+                throw APIError(
+                    409,
+                    "\(completed.count) of \(plan.targets.count) confirmed. Stopped at \(member.name): \(error.localizedDescription) Check current state before trying again."
+                )
+            }
+        }
+    }
+
     /// Re-read identity and state after the user confirms. Never reverse the requested action on stale state.
     func change(_ machine: Machine, action requested: Action? = nil) async {
         let action = requested ?? (machine.running ? Action.stop : .start)

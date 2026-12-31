@@ -8,6 +8,10 @@ The first bounded run passed the three earlier failures but reported EADDRINUSE 
 
 The final bounded offline check passed (36 Desktop, 1,243 Core, 12 Cloud Swift tests reported including skipped opt-ins, 183 Node and 70 Bun); Python passed separately (59). This is evidence for the bounded configuration, not a diagnosis of each previous timing failure or a claim of reliability at unrestricted width.
 
+## Desktop Compose (unreleased)
+
+With a cached Python image and Docker Compose 5.8.1, `nativeDesktopCompose` passed in 57.791 s. The test used a private gateway, fresh CLI configuration, pulls disabled and two network-disabled services. After removal of its temporary YAML file it discovered both services, read replica logs, restarted one service, stopped, started and stopped both, then removed the exited containers. The store was empty and no matching native containers or temporary directories remained. Run separately with `DOCKAIR_DEFAULT_NETWORK_ANCHOR=0 DOCKAIR_TEST_DESKTOP_COMPOSE=1 DOCKAIR_TEST_RUNTIME=/usr/local/bin/container make test-native FILTER=nativeDesktopCompose`. Offline fixtures cover health, one-offs, stale labels, conflicting origins, replacement during a batch and lost replies. This verifies the model, not GUI interaction.
+
 ## Desktop console (unreleased)
 
 The isolated nativeDesktopFleet test passed in 16.979 s with a private gateway, cached Python image, pulls disabled and no guest networking. The follower saw the initial marker and a second line triggered after subscription. Guest shell arithmetic produced guest-42 only after both stdin and stdout tested as terminals. The CLI returned exit 17. The test also exercised rename, stop, start and removal. This covers the model, not interactive SwiftUI controls, terminal emulation or process-tree cleanup.

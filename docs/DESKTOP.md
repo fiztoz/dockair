@@ -17,7 +17,7 @@ By default this opens the local gateway at ~/.dockair/docker.sock. To select ano
 
 The window opens on **Overview**. Across all workspaces, the Containers sidebar distinguishes a pending check, unavailable inventory and a successful empty result. For error details and a manual retry, choose Overview. Search by name, image or any part of the container ID. The counts cover the whole inventory, not just search results. Stopped counts created and exited containers; paused, restarting and unrecognized states appear under Other. An unavailable inventory is not an empty one.
 
-Select a row for details. Returning to Overview stops detail polling. Changing the selected container invalidates pending validation, even if you immediately return. An action already sent can still complete. If the selected container disappears, DockAir returns to Overview rather than following a same-name replacement. Use **⌘R** to refresh. The menu bar shows the last successful inventory count and check time, not a continuous health signal. Use **Refresh** for a new snapshot or **Open DockAir** to show the window. Quitting the app does not stop the gateway.
+Select a row for details. Returning to Overview stops detail polling. Changing the selected container invalidates pending validation, even if you immediately return. An action already sent can still complete. A Compose batch stops before sending the next action if the container selection changed. If the selected container disappears, DockAir returns to Overview rather than following a same-name replacement. Use **⌘R** to refresh. The menu bar shows the last successful inventory count and check time, not a continuous health signal. Use **Refresh** for a new snapshot or **Open DockAir** to show the window. Quitting the app does not stop the gateway.
 
 Select a DockAir container to see its state, full ID, CPU percentage (can exceed 100%), memory in MiB and the last 200 log lines, capped at 256 KiB of combined output. Standard output and error are collected separately, not chronologically merged. The app polls about two seconds after each refresh and keeps up to 90 samples for the current selection. It does not request unsupported log timestamps. Confirm Start or Stop only for the intended container. The app looks up its identity and state again before sending the action. It does not control Kubernetes nodes, isolated jobs, cloud VMs or unrelated Apple containers.
 
@@ -28,6 +28,14 @@ Select a running container. **Follow** starts with the last 200 lines, then disp
 **Open Shell** asks before running `/bin/sh` in the selected container. It must already have that shell. Send one line at a time (up to 1,024 UTF-8 bytes); **Ctrl-C** and **Ctrl-D** send interrupt and EOF characters. This is line input with a guest TTY, not a full-screen terminal emulator. Input is visible: never type secrets. Commands can change mounted files. Use `exit` to end the shell normally. **Disconnect** cancels the local client, not necessarily every guest process.
 
 Changing selection clears output. Observed stops, renames, missing containers or failed inventory checks close the session. There is no automatic reconnect or command replay. The check and Docker request are separate; a restart of the same ID between observations may go unnoticed.
+
+## Compose projects (unreleased)
+
+Select **Compose** to see existing projects, services and replicas, including stopped containers. The list refreshes every five seconds or with **⌘R**. Health appears when Docker reports it. Select a replica for its individual logs, metrics and shell. One-off runs and projects with no service containers do not appear.
+
+Use **Project** or **Service** to start created or exited containers, stop or restart running ones, or remove an entirely exited selection. Check the full IDs in the confirmation sheet. Removal deletes writable layers but retains networks and volumes. If labels are incomplete or inconsistent, the project header explains the first reason actions are unavailable, such as duplicate replica numbers or different configuration hashes within a service. It does not display the recorded paths or hash values.
+
+Desktop does not read Compose files or environment files. Missing YAML does not prevent managing existing containers, and edits to YAML are not detected or applied. Use the Compose CLI for dependency ordering, builds, recreation or project teardown. Labels are not proof of origin. Actions run one at a time and stop at the first mismatch or failed request. Earlier actions are not rolled back. Refresh before trying again.
 
 ## Manage resources (unreleased)
 
