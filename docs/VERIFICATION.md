@@ -8,6 +8,12 @@ The first bounded run passed the three earlier failures but reported EADDRINUSE 
 
 The final bounded offline check passed (36 Desktop, 1,243 Core, 12 Cloud Swift tests reported including skipped opt-ins, 183 Node and 70 Bun); Python passed separately (59). This is evidence for the bounded configuration, not a diagnosis of each previous timing failure or a claim of reliability at unrestricted width.
 
+## Desktop overview (unreleased)
+
+The first selection regression reproduced automatic log reads on launch and after a same-name replacement. Offline model tests now cover explicit selection, replacement, empty versus failed inventory, stale refresh ordering, mixed states and search. The window and menu have compiled but have not been exercised interactively. The earlier native result predates this change.
+
+One earlier parallel check failed at the post-close refusal assertion in `kubernetesIsolatedForwardPinsOriginalJob`. It passed independently and under temporary instrumentation in the full suite (close returned zero and the probe was refused). Cause unresolved; no forwarding change or relaxed assertion.
+
 ## Desktop app packaging (unreleased)
 
 The positive bundle test failed before the builder existed. Four macOS Bun tests then passed: packaging and strict signature validation, invalid version, missing Developer ID configuration and existing output. The actual SwiftUI release build produced an ARM64 `bin/DockAir.app` with identifier `io.dockair.desktop`, version 0.26.0, Hardened Runtime and an ad-hoc signature. No GUI launch, Developer ID signature, notarization or Gatekeeper acceptance was tested.

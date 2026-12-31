@@ -22,7 +22,7 @@
 
 **Experimental in the release CLI:** [isolated-run](KUBERNETES.md#run-an-offline-job-in-a-separate-vm) is a host-launched job, not a CRI handler. Finish or clean jobs before using older versions in the same data directory.
 
-**Desktop and Cloud:** [Desktop](DESKTOP.md) controls DockAir containers, not arbitrary Apple machines. [Cloud](CLOUD.md) controls an existing Linux VMM, not the Docker API or a cloud account. Published 0.26.0 macOS downloads include neither. Cloud remains separate. The checkout can build a standalone `DockAir.app` with `make desktop-app`; it still requires the DockAir gateway and Docker CLI.
+**Desktop and Cloud:** [Desktop](DESKTOP.md) controls DockAir containers, not arbitrary Apple machines. [Cloud](CLOUD.md) controls an existing Linux VMM, not the Docker API or a cloud account. Published 0.26.0 macOS downloads include neither. Cloud remains separate. The checkout can build a standalone `DockAir.app` with `make desktop-app`; it still requires the DockAir gateway and Docker CLI. The overview and menu bar report container inventory, not runtime readiness. The sidebar distinguishes unavailable inventory from a successful empty list. Logs and charts require an explicit selection.
 
 Target: Apple Container **1.8.x** only (verified with signed release 1.8.0), Docker Engine API **1.41–1.45**, macOS 26+ on Apple Silicon. The adapter links apple/container 1.8.0 and apple/containerization 0.60.1 and checks the running service through XPC. This is the contract of DockAir 0.25.0. DockAir 0.21.0 targets 1.7.x, 0.20.0 targets 1.6.x and 0.19.0 targets 1.3.x. [Migration checks](VERIFICATION.md#apple-container-180-migration) cover a subset of this contract; historical test results retain their original runtime versions.
 

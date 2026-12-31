@@ -10,6 +10,9 @@ struct DockAirDesktopApp: App {
     var body: some Scene {
         Window("DockAir", id: "main") { ContentView(fleet: fleet) }
             .defaultSize(width: 1120, height: 760)
+        MenuBarExtra("DockAir", systemImage: "shippingbox") {
+            InventoryMenu(fleet: fleet)
+        }
     }
 }
 
@@ -23,52 +26,68 @@ struct ContentView: View {
             detail
         }
         .frame(minWidth: 880, minHeight: 600)
-        .task { await fleet.watch() }
+        .task(id: fleet.selected) { await fleet.watch() }
+        .toolbar {
+            Button("Refresh", systemImage: "arrow.clockwise") { Task { await fleet.refresh() } }
+                .keyboardShortcut("r").disabled(fleet.busy)
+        }
+        .alert(
+            "Container action failed",
+            isPresented: Binding(get: { fleet.actionError != nil }, set: { if !$0 { fleet.actionError = nil } })
+        ) {
+            Button("OK") { fleet.actionError = nil }
+        } message: {
+            Text(fleet.actionError ?? "")
+        }
     }
     private var sidebar: some View {
-        List(selection: $fleet.selected) {
-            ForEach(fleet.machines) { machine in
-                HStack(spacing: 10) {
-                    Circle().fill(machine.running ? Color.green : Color.secondary)
-                        .frame(width: 8, height: 8).accessibilityHidden(true)
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(machine.name).font(.body.weight(.medium)).lineLimit(1)
-                        Text(machine.image).font(.caption).foregroundStyle(.secondary).lineLimit(1)
-                    }
+        List(selection: route) {
+            Label("Overview", systemImage: "square.grid.2x2").tag("overview")
+            Section("Containers") {
+                if let status = fleet.sidebarStatus {
+                    Label(status, systemImage: fleet.problem == nil ? "shippingbox" : "exclamationmark.triangle")
+                        .foregroundStyle(.secondary)
+                        .selectionDisabled()
                 }
-                .tag(machine.id)
-                .accessibilityElement(children: .combine)
-                .accessibilityLabel("\(machine.name), \(machine.running ? "running" : "stopped"), \(machine.status)")
+                ForEach(fleet.machines) { machine in
+                    Label {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(machine.name).fontWeight(.medium).lineLimit(1)
+                            Text(machine.image).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                        }
+                    } icon: {
+                        Image(systemName: machine.running ? "play.circle.fill" : "circle")
+                            .foregroundStyle(machine.running ? Color.green : Color.secondary)
+                    }
+                    .tag(machine.id)
+                    .accessibilityElement(children: .combine)
+                    .accessibilityLabel("\(machine.name), \(machine.state), \(machine.status)")
+                }
             }
         }
         .navigationTitle("DockAir")
         .navigationSplitViewColumnWidth(min: 240, ideal: 280, max: 360)
-        .overlay {
-            if fleet.machines.isEmpty {
-                if fleet.busy {
-                    ProgressView("Loading machines…")
-                } else {
-                    ContentUnavailableView(
-                        "No Machines", systemImage: "shippingbox", description: Text("No DockAir machines were found."))
-                }
-            }
-        }
     }
+
+    // Container IDs are full hex strings; the overview route cannot alias one.
+    private var route: Binding<String?> {
+        Binding(
+            get: { fleet.selected ?? "overview" },
+            set: { value in
+                guard !fleet.busy else { return }
+                fleet.selected = value == "overview" ? nil : value
+            })
+    }
+
     @ViewBuilder private var detail: some View {
         if let machine = fleet.current {
             MachineDetail(fleet: fleet, machine: machine).id(machine.id)
         } else {
-            if let error = fleet.problem {
-                ContentUnavailableView(
-                    "DockAir unavailable", systemImage: "exclamationmark.triangle", description: Text(error))
-            } else {
-                ContentUnavailableView(
-                    "Select a container", systemImage: "shippingbox",
-                    description: Text("Start a container with DockAir to see its activity here."))
-            }
+            InventoryDashboard(fleet: fleet)
         }
     }
 }
+
 @MainActor
 struct MachineDetail: View {
     let fleet: Fleet

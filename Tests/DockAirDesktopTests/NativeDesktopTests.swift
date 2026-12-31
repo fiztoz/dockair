@@ -30,6 +30,9 @@ func nativeDesktopFleet() async throws {
         )
         .trimmingCharacters(in: .whitespacesAndNewlines)
         await fleet.refresh()
+        #expect(fleet.current == nil && fleet.summary?.running == 1)
+        fleet.selected = id
+        await fleet.refresh()
         let running = try #require(fleet.current)
         #expect(running.id == id && running.running)
         #expect(fleet.problem == nil)

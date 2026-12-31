@@ -112,6 +112,14 @@ struct DesktopClient: Sendable {
     private(set) var logs = ""
     private(set) var problem: String?
     private(set) var busy = false
+    var actionError: String?
+    private(set) var checkedAt: Date?
+    var summary: InventorySummary? { checkedAt == nil ? nil : InventorySummary(machines) }
+    var sidebarStatus: String? {
+        guard machines.isEmpty else { return nil }
+        if checkedAt != nil { return "No containers" }
+        return problem == nil ? "Checking containers…" : "Inventory unavailable"
+    }
 
     init(request: @escaping Request = DesktopClient().run) { self.request = request }
 
@@ -123,18 +131,27 @@ struct DesktopClient: Sendable {
     }
 
     func refresh() async {
+        guard !busy else { return }
+        await refreshInventory()
+    }
+
+    private func refreshInventory() async {
+        // A manual refresh can overtake the background poll. Only the newest result may publish.
+        generation += 1
         let ticket = generation
         do {
             let list = try await inventory()
             guard generation == ticket, !Task.isCancelled else { return }
             machines = list
-            if current == nil { selected = machines.first?.id }
+            checkedAt = Date()
+            if current == nil { selected = nil }
             problem = nil
             guard let machine = current else { return }
             await update(machine)
         } catch {
             guard generation == ticket, !Task.isCancelled else { return }
             machines = []
+            checkedAt = nil
             selected = nil
             problem = error.localizedDescription
         }
@@ -169,19 +186,24 @@ struct DesktopClient: Sendable {
     /// Re-read identity and state after the user confirms. Never reverse the requested action on stale state.
     func change(_ machine: Machine) async {
         guard !busy, machine.controllable, current?.id == machine.id else { return }
+        actionError = nil
         busy = true
         generation += 1
+        let ticket = generation
         defer { busy = false }
         do {
             let live = try await inventory()
-            guard selected == machine.id, let same = live.first(where: { $0.id == machine.id }),
+            guard generation == ticket, selected == machine.id, let same = live.first(where: { $0.id == machine.id }),
                 same.state == machine.state, same.name == machine.name
             else {
                 throw APIError(409, "The container changed. Refresh and confirm again.")
             }
             try Task.checkCancellation()
             _ = try await request([machine.running ? "stop" : "start", machine.id])
-            await refresh()
-        } catch { problem = error.localizedDescription }
+            await refreshInventory()
+        } catch {
+            actionError = error.localizedDescription
+            if generation == ticket && selected == machine.id { problem = actionError }
+        }
     }
 }
