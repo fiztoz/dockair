@@ -1,5 +1,9 @@
 # Swift verification record
 
+## Offline scheduling and DNS rollback (unreleased)
+
+A separate 24-test Swift 6.4.4 probe measured 24 overlapping bodies with `-j 8`, eight with maximum parallelization width eight, and one with `--no-parallel`. Start messages alone do not measure overlap: even the bounded probe printed 24 starts before the first completion. Local Make targets now request width eight where available and otherwise serialize tests, preserving explicit CI flags. A deterministic health test checks failure accounting just before, at and just after the ten-second startup boundary. No existing timeouts changed.
+
 ## Isolated VM identity at startup
 
 The pre-start check inspected the VM before reading the Pod. A replacement during that GET could reach name-based bootstrap and the Running status patch before cleanup detected the ownership change. Earlier fixtures replaced the Pod or the VM at other stages. In `kubernetesIsolatedRechecksVMBeforeBootstrap`, changing the native owner during that GET reproduced both an unexpected start and a status update. The runner now rechecks the stopped VM, cluster, command and mounts after the Pod read and runner lock, and verifies creation date and label again after bootstrap before starting init. The regression passed with no start, patch or removal. All 21 isolated fixtures passed; `nativeKubernetesIsolatedPod` passed in 55.2 seconds. External changes can still race name-based Apple operations. Never race another native client or delete a VM or disk whose creation time could not be confirmed.

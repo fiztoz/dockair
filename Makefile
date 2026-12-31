@@ -17,8 +17,16 @@ build:
 pod-bundle: build
 	/usr/bin/python3 -B runtime/pod/build_bundle.py
 
+# -j limits the compiler, not Swift Testing. Bound simultaneous fixtures while
+# retaining each test's own parallel clients. Explicit scheduling (including CI) wins.
+WIDTH_FLAG := --experimental-maximum-parallelization-width
+ifeq ($(filter --parallel --no-parallel $(WIDTH_FLAG) $(WIDTH_FLAG)=%,$(SWIFT_TEST_FLAGS)),)
+TEST_SCHEDULE = $(if $(findstring $(WIDTH_FLAG),$(shell $(SWIFT) test --help-hidden)),$(WIDTH_FLAG) 8,--no-parallel)
+endif
+RUN_TESTS = $(SWIFT) test -j $(JOBS) $(TEST_SCHEDULE) $(SWIFT_TEST_FLAGS) $(if $(FILTER),--filter "$(FILTER)")
+
 test:
-	$(SWIFT) test -j $(JOBS) $(SWIFT_TEST_FLAGS) $(if $(FILTER),--filter "$(FILTER)")
+	$(RUN_TESTS)
 
 # --check is parse-only in Node, but can execute scripts in compatibility runtimes.
 # Refuse those runtimes before enumerating any repository entry points.
@@ -47,7 +55,7 @@ test-k8s:
 
 check: test-scripts
 	$(SWIFT) format lint --strict --recursive Sources Tests Package.swift
-	$(SWIFT) test -j $(JOBS) $(SWIFT_TEST_FLAGS) $(if $(FILTER),--filter "$(FILTER)")
+	$(RUN_TESTS)
 
 format:
 	$(SWIFT) format format --in-place --recursive Sources Tests Package.swift
