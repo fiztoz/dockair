@@ -2,6 +2,8 @@
 
 Apple Container can run a single-node Kubernetes cluster alongside DockAir, or one with a dedicated worker. The `dockair k8s` command creates, lists and deletes such clusters, each with a private kubeconfig (Phase 5.2), opens their Services on `127.0.0.1` (Phase 5.3), copies local images into them (Phase 5.4) and restarts stopped clusters (Phase 5.5). A pod can run an image built through DockAir **without publishing it or sharing the host image store**. Kubernetes is not part of the Docker API gateway.
 
+The unreleased [Desktop Kubernetes view](DESKTOP.md#kubernetes-unreleased) shows recorded clusters and opens verified cluster inventories. It does not use your current kubectl context.
+
 ## Manage clusters
 
 ```sh

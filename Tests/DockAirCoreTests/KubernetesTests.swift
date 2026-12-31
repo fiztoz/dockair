@@ -326,6 +326,24 @@ private func proxyConfig(_ address: String) -> String {
     "clusters:\n- cluster:\n    server: https://\(address):6443\n  name: default\n"
 }
 
+@Test func kubernetesDashboardRepairsOnlyAfterExplicitRequest() async throws {
+    let root = try temporaryDirectory()
+    defer { try? FileManager.default.removeItem(atPath: root) }
+    let fixture = ClusterFixture()
+    var client = fixture.client(root)
+    client.readyTimeout = .zero
+    _ = try await client.run(createDev)
+    await fixture.setState("stopped")
+    let clusters = try await client.dashboardClusters()
+    let cluster = try #require(clusters.first)
+    await #expect(throws: APIError.self) { try await client.dashboardDoctor(cluster) }
+    #expect(await fixture.starts.isEmpty)
+    await fixture.network(proxyConfig: proxyConfig("192.0.2.7"), dnsPods: [dnsPod(after: 1)])
+    let report = try await client.dashboardDoctor(cluster, repair: true)
+    #expect(report.contains("cluster DNS: ready"))
+    #expect(await fixture.starts == [cluster.id])
+}
+
 @Test func kubernetesDoctorChecksWithoutMutationsAndRepairsOnlyOnRequest() async throws {
     let root = try temporaryDirectory()
     defer { try? FileManager.default.removeItem(atPath: root) }

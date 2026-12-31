@@ -29,6 +29,14 @@ Select a running container. **Follow** starts with the last 200 lines, then disp
 
 Changing selection clears output. Observed stops, renames, missing containers or failed inventory checks close the session. There is no automatic reconnect or command replay. The check and Docker request are separate; a restart of the same ID between observations may go unnoticed.
 
+## Kubernetes (unreleased)
+
+Choose **Kubernetes**, then a DockAir cluster. **⌘R** refreshes the snapshot. The control plane and worker indicators describe native VM state. Select **Nodes** for Kubernetes readiness, or browse namespaces, Pods, Deployments, Services, persistent volumes and claims. The namespace picker applies only to namespaced resources. If your namespace disappears, choose another explicitly. The log title uses the namespace of the verified Pod. Recorded isolated jobs and named disks reflect saved ownership records, not verified live availability or Kubernetes volumes.
+
+Select **Logs** on an ordinary Pod and choose a container to read up to 200 lines and 256 KiB. This is a snapshot, not a stream. Logs may contain sensitive application output. Use the CLI for isolated job logs. The app uses the selected control-plane VM's administrative configuration, not your Mac's current Kubernetes context. It expects Apple Container at `/usr/local/bin/container` or an absolute `DOCKAIR_CONTAINER` path.
+
+**Diagnose** runs the read-only doctor. **Repair** asks you to confirm the cluster name and native ID before attempting start recovery and networking repairs. It can interrupt traffic. An unverified cluster cannot be queried or repaired. No cluster creation, deletion, add-on installation or arbitrary manifests are available here.
+
 ## Compose projects (unreleased)
 
 Select **Compose** to see existing projects, services and replicas, including stopped containers. The list refreshes every five seconds or with **⌘R**. Health appears when Docker reports it. Select a replica for its individual logs, metrics and shell. One-off runs and projects with no service containers do not appear.

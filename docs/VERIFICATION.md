@@ -1,5 +1,15 @@
 # Swift verification record
 
+## Desktop sidebar and Accessibility (unreleased)
+
+A temporary ad-hoc test app ran the Desktop executable with a private data directory and a read-only Docker CLI fixture. macOS Accessibility exposed the running and exited rows, the selected container's log marker, an Open Shell confirmation sheet and the Networks inventory. The Cancel action reported an Accessibility error; the sheet disappeared but the navigation sequence was ambiguous. No shell or mutation request reached the fixture. This was not a visual layout check or a live gateway test.
+
+During an inventory failure on Networks, the sidebar cleared its rows with no indication that the list was unavailable. The sidebar now distinguishes initial loading, failed refresh and empty success. The rebuilt app exposed “Inventory unavailable” and then “No containers” in both Overview and the sidebar, and restored both rows when the fixture recovered. See `desktopSidebarSeparatesOutagesFromEmptyInventoryAndRecovers()`. A subsequent window-only pass visually checked Overview, CPU and memory charts, logs, Compose grouping and health, and the Kubernetes empty state in a private directory. With short fixture hashes, Compose originally showed only a generic label warning. The rebuilt app showed “Read-only: Missing or invalid configuration hash” and opened the selected web replica's expected log marker. The same guard controls action planning and the displayed explanation. Tests cover malformed and conflicting hashes, duplicate replica numbers and path mismatches.
+
+Cancel again returned an Accessibility error; the sheet disappeared without a shell request. Setting the search field's Accessibility value changed the displayed text but did not filter the list. Neither result establishes normal keyboard behavior. Verify typed search, cancellation and menu-bar reopening separately. No managing actions or populated Kubernetes screens were exercised in this pass.
+
+**Earlier parallel run.** After correcting test formatting, the offline check passed Desktop (36 reported), Cloud (12), Node (183) and Bun (68), but failed Core at `ReadChunkTests.swift:68`, `EnginePodHealthTests.swift:72` and `BuildKitTests.swift:88–89`. The BuildKit fixture reported socket timeouts. The same three tests passed together in 0.869 s without changing deadlines. This does not explain or supersede the full-suite failure. Python passed separately (59).
+
 ## Offline scheduling and DNS rollback (unreleased)
 
 A separate 24-test Swift 6.4.4 probe measured 24 overlapping bodies with `-j 8`, eight with maximum parallelization width eight, and one with `--no-parallel`. Start messages alone do not measure overlap: even the bounded probe printed 24 starts before the first completion. Local Make targets now request width eight where available and otherwise serialize tests, preserving explicit CI flags. A deterministic health test checks failure accounting just before, at and just after the ten-second startup boundary. No existing timeouts changed.
@@ -7,6 +17,12 @@ A separate 24-test Swift 6.4.4 probe measured 24 overlapping bodies with `-j 8`,
 The first bounded run passed the three earlier failures but reported EADDRINUSE in `hostDNSUnwindsTCPWhenUDPPortIsOccupied`. An independent loopback probe demonstrated that reserving UDP first allowed another listener to own TCP on the same port. Both the initial TCP bind and the subsequent rebind could then fail without exercising UDP rollback. The saved run does not identify the owner. The revised test reserves UDP after the actual TCP listener has bound, checks EADDRINUSE and the original channels' states, and still requires a fresh TCP bind. Both focused loopback tests passed.
 
 The final bounded offline check passed (36 Desktop, 1,243 Core, 12 Cloud Swift tests reported including skipped opt-ins, 183 Node and 70 Bun); Python passed separately (59). This is evidence for the bounded configuration, not a diagnosis of each previous timing failure or a claim of reliability at unrestricted width.
+
+## Desktop Kubernetes (unreleased)
+
+The first native dashboard probe failed parsing a Pod after 45.693 s. Validation incorrectly imposed the 63-byte container label limit on each Pod name component. A 72-byte controller-manager mirror Pod fixture reproduced the failure. The corrected parser validates the subdomain syntax and 253-byte total length while retaining the 63-byte namespace and container checks. The fresh native probe passed in 35.751 s, including a real long mirror Pod name, all seven resource lists, read-only doctor and a bounded CoreDNS log snapshot. PV and PVC lists were empty. No matching native clusters or nodes remained.
+
+Run only `FILTER=nativeKubernetesDashboard` with the existing native Kubernetes settings and `DOCKAIR_TEST_K8S_DASHBOARD=1`. This uses one disposable control plane. Fixtures exercise namespace and UID validation, a replacement Pod during log collection and same-name cluster replacement before repair. The native run did not test live repair or interactive SwiftUI controls.
 
 ## Desktop Compose (unreleased)
 

@@ -52,6 +52,7 @@ struct ContentView: View {
         List(selection: route) {
             Label("Overview", systemImage: "square.grid.2x2").tag("overview")
             Label("Compose", systemImage: "square.3.layers.3d").tag("compose")
+            Label("Kubernetes", systemImage: "point.3.connected.trianglepath.dotted").tag("kubernetes")
             ForEach(ResourceKind.allCases) { kind in
                 Label(kind.title, systemImage: kind.symbol).tag(kind.rawValue)
             }
@@ -87,14 +88,16 @@ struct ContentView: View {
             get: { workspace ?? section?.rawValue ?? fleet.selected ?? "overview" },
             set: { value in
                 guard !fleet.busy else { return }
-                workspace = value == "compose" ? value : nil
+                workspace = value == "compose" || value == "kubernetes" ? value : nil
                 section = value.flatMap(ResourceKind.init(rawValue:))
                 fleet.selected = workspace != nil || section != nil || value == "overview" ? nil : value
             })
     }
 
     @ViewBuilder private var detail: some View {
-        if workspace == "compose" {
+        if workspace == "kubernetes" {
+            KubernetesBrowser()
+        } else if workspace == "compose" {
             ComposeBrowser(fleet: fleet) { route.wrappedValue = $0 }
         } else if let section {
             ResourceBrowser(kind: section, fleet: fleet).id(section)

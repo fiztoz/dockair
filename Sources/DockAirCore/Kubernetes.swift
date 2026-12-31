@@ -535,8 +535,11 @@ public struct Kubernetes: Sendable {
         return "Created \(name) (\(record.id))\nKubeconfig: \(path)"
     }
 
-    private func recover(_ name: String) async throws -> (Record, Bool) {
-        let (record, booted) = try await exclusive { try await start(name) }
+    func recover(_ name: String, expected: DashboardCluster? = nil) async throws -> (Record, Bool) {
+        let (record, booted) = try await exclusive {
+            if let expected { try expected.verify(self.record(name)) }
+            return try await start(name)
+        }
         // Outside the lock and cancellable: an interrupted wait leaves the node starting.
         if record.recoveryAddresses != nil { try await resumeWorker(name, record) }
         try await waitUntilReady(name, record)
@@ -546,7 +549,7 @@ public struct Kubernetes: Sendable {
     }
 
     /// One snapshot, not the mutating readiness loop used by start.
-    private func diagnose(_ name: String, _ expected: Record) async throws -> String {
+    func diagnose(_ name: String, _ expected: Record) async throws -> String {
         let current = try record(name)
         let live = try await runtime.inventory()
         let state = current.state(live)
