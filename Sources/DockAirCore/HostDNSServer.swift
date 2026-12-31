@@ -28,6 +28,13 @@ public final class HostDNSServer: Sendable {
     }
 
     public static func start(zone: String, port: Int, lookup: @escaping Lookup) async throws -> HostDNSServer {
+        try await start(zone: zone, port: port, lookup: lookup, beforeUDPBind: nil)
+    }
+
+    static func start(
+        zone: String, port: Int, lookup: @escaping Lookup,
+        beforeUDPBind: (@Sendable (any Channel, Int) async throws -> Void)?
+    ) async throws -> HostDNSServer {
         let zone = try hostDNSZone(zone)
         guard (0...65535).contains(port) else { throw invalid("invalid host DNS port") }
         try Task.checkCancellation()
@@ -52,6 +59,7 @@ public final class HostDNSServer: Sendable {
                 }.bind(host: "127.0.0.1", port: port).get()
             tcp = listener
             guard let sharedPort = listener.localAddress?.port else { throw invalid("missing host DNS listener port") }
+            try await beforeUDPBind?(listener, sharedPort)
             let datagrams = try await DatagramBootstrap(group: group)
                 .channelOption(
                     ChannelOptions.recvAllocator,
