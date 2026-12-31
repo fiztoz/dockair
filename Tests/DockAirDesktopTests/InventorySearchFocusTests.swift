@@ -1,4 +1,5 @@
 import AppKit
+import Foundation
 import SwiftUI
 import Testing
 
@@ -50,4 +51,38 @@ func desktopFindFocusesSearchOnlyWhenAvailable(available: Bool) async throws {
     }
     #expect(editing() is NSSearchField == available)
     #expect(field.stringValue == "web")
+}
+
+/// ResourceBrowser is not hosted here: it builds its own Docker client, which would read the real gateway.
+@MainActor @Test(arguments: [true, false])
+func desktopFindWaitsForContainerFailureAlert(compose: Bool) async throws {
+    let id = String(repeating: "a", count: 64)
+    let row = #"{"ID":"\#(id)","Names":"web","Image":"local:dev","State":"running","Status":"Up"}"#
+    let fleet = Fleet { arguments in arguments.contains("--filter") ? Data() : Data(row.utf8) }
+    await fleet.refresh()
+    try #require(fleet.machines.count == 1)
+    let request = InventorySearchRequest()
+    let view = NavigationSplitView {
+        Text("Sidebar")
+    } detail: {
+        if compose { ComposeBrowser(fleet: fleet) { _ in } } else { InventoryDashboard(fleet: fleet) }
+    }
+    let window = NSWindow(contentViewController: NSHostingController(rootView: view.environment(request)))
+    window.isReleasedWhenClosed = false
+    defer { window.close() }
+    window.setContentSize(NSSize(width: 900, height: 600))
+    window.layoutIfNeeded()
+    func searching() -> Bool { (window.firstResponder as? NSTextView)?.delegate is NSSearchField }
+
+    fleet.actionError = "Container action failed"
+    try await Task.sleep(for: .milliseconds(100))
+    request.send()
+    for _ in 0..<20 where !searching() { try await Task.sleep(for: .milliseconds(20)) }
+    #expect(!searching())
+
+    fleet.actionError = nil
+    try await Task.sleep(for: .milliseconds(100))
+    request.send()
+    for _ in 0..<100 where !searching() { try await Task.sleep(for: .milliseconds(20)) }
+    #expect(searching())
 }
