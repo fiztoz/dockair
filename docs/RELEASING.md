@@ -158,10 +158,16 @@ ditto -c -k --keepParent DockAir.app DockAir-notarized.zip
 
 ### Tagged CLI and installer signing
 
-Under **Settings → Secrets and variables → Actions**, set the following for
-tagged builds. The unconfigured default is `unsigned`. Selecting
-`developer-id` makes a missing credential or rejected notarization fail the
-build.
+Review tag protections and who can modify the release workflow before authorizing hosted signing. Anyone who can run arbitrary code with signing secrets could use the private keys. Never commit exports, passwords or credentials. Configure the signing switch last.
+
+Before enabling hosted signing:
+
+1. Protect release tags matching `v*` against unauthorized creation, updates and deletion. Require review of changes to the workflows, release scripts and build inputs. Verify the tagged revision is a reviewed commit on main.
+2. Create **Settings → Environments → production-signing** before storing credentials. Restrict deployments to release tags, require an authorized reviewer and disable bypass where available. If no trusted approval path is available, keep signing local. A workflow environment name alone does not establish protection.
+3. Store **all APPLE_ settings below on that environment only**, not as repository-wide or organization-wide secrets. Verify the selected team and local signing first. Do not export or upload any credential without explicit authorization.
+4. Set **only** `RELEASE_SIGNING` as a repository Actions variable, last. Unset means `unsigned`. In `developer-id` mode an unprotected tag, skipped or failed signing, missing credentials or rejected notarization must not produce a draft. Manual previews remain unsigned.
+
+Reviewers must check the tag and commit, changes to the signing code, the build run and its inputs before approving. The digest binds the handoff to that build; it does not establish the build itself is trustworthy.
 
 | Setting | Type | Value |
 | --- | --- | --- |
@@ -174,12 +180,14 @@ build.
 | `APPLE_ID` | Secret | Apple ID authorized to submit for this team |
 | `APPLE_APP_PASSWORD` | Secret | App-specific password for notarization |
 
-The tagged build imports the identities into a temporary runner keychain,
+For Developer ID tags the build job stages a short-lived signing-input ZIP containing the CLI, pod bundle and notices, with no keys. This intermediate artifact is not a distribution. The separate signing job checks out the tested commit, downloads the exact input artifact by ID, checks the ZIP checksum, version, revision and file set, and uses the staged licenses rather than fetching dependencies. The signing job must not run the downloaded programs. Signing and package assembly still depend on trusted code from the reviewed commit.
+
+The signing step imports the identities into a temporary runner keychain,
 signs the CLI and pod supervisor with the hardened runtime, preserves the
 supervisor's virtualization entitlement, and regenerates the pod checksums.
 It submits the binaries and signed installer to Apple. The installer is
 stapled and checked before the release checksums are written. Only the
-draft-release job has write access to repository contents.
+draft-release job has write access to repository contents. The independent macOS 26 job checks the expected signing mode and, for signed builds, the stapled installer and matching Developer ID application signatures before running the CLI. The workflow does not use the local notarization profile. These hosted changes are unverified until run on GitHub.
 [Apple Developer ID distribution](https://developer.apple.com/developer-id/)
 
 ## Build and check the unsigned downloads locally

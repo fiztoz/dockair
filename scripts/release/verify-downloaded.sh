@@ -16,6 +16,10 @@ for candidate in "$directory/$name.pkg" "$directory/$name-unsigned.pkg"; do
   fi
 done
 [ -n "$package" ] && [ -f "$archive" ] && [ -f "$directory/SHA256SUMS" ] || { echo 'Missing installer, archive, or SHA256SUMS' >&2; exit 1; }
+case "${EXPECTED_SIGNING:-auto}:$(basename "$package")" in
+  auto:*|unsigned:"$name-unsigned.pkg"|developer-id:"$name.pkg") ;;
+  *) echo 'Unexpected installer signing mode' >&2; exit 1 ;;
+esac
 # Require exactly these two assets in the recorded manifest and verify before extraction.
 python3 - "$directory" "$(basename "$package")" "$(basename "$archive")" <<'PY'
 import hashlib, pathlib, re, sys
@@ -53,8 +57,18 @@ builds = [b for b in blocks if re.search(r'^\s*cmd LC_BUILD_VERSION\s*$', b, re.
 if len(builds) != 1 or not re.search(r'^\s*platform MACOS\s*$', builds[0], re.M) or not re.search(r'^\s*minos 26\.0(?:\.0)?\s*$', builds[0], re.M):
     raise SystemExit('Expected Mach-O macOS minimum deployment target 26.0')
 PY
-[ "$("$cli" --version)" = "$version" ] || { echo 'Archive version mismatch' >&2; exit 1; }
+if [[ "$package" == "$directory/$name.pkg" ]]; then
+  /usr/sbin/pkgutil --check-signature "$package" > "$temp/installer-signature"
+  team=$(awk '/1[.] Developer ID Installer: / { print $NF }' "$temp/installer-signature" | tr -d '()')
+  [[ "$team" =~ ^[A-Z0-9]{10}$ ]] || { echo 'Expected a Developer ID Installer leaf' >&2; exit 1; }
+  /usr/bin/xcrun stapler validate "$package"
+  /usr/sbin/spctl --assess --type install "$package"
+  for binary in "$cli" "$temp/archive/$name/dockair-pod/PodSupervisor"; do
+    /usr/bin/codesign --verify --strict -R="anchor apple generic and certificate leaf[field.1.2.840.113635.100.6.1.13] exists and certificate leaf[subject.OU] = \"$team\"" "$binary"
+  done
+fi
 /usr/sbin/pkgutil --expand-full "$package" "$temp/expanded"
+[ "$("$cli" --version)" = "$version" ] || { echo 'Archive version mismatch' >&2; exit 1; }
 payload="$temp/expanded/component.pkg/Payload/usr/local"
 cmp "$payload/bin/dockair" "$cli"
 [ "$("$payload/bin/dockair" --version)" = "$version" ] || { echo 'Package version mismatch' >&2; exit 1; }
@@ -68,9 +82,5 @@ if distribution.find('options').get('hostArchitectures') != 'arm64':
 if distribution.find('.//os-version').get('min') != '26.0':
     raise SystemExit('Missing macOS 26 installer requirement')
 PY
-case "$package" in
-  *-unsigned.pkg) ;;
-  *) /usr/sbin/pkgutil --check-signature "$package"; /usr/bin/xcrun stapler validate "$package" ;;
-esac
 "$root/scripts/release/smoke.sh" "$archive"
 printf 'Downloaded release assets verified.\n'

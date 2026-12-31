@@ -37,7 +37,8 @@ function unsignedUpload(pkg: any) {
     requireMatch(matches.length === 1 && matches[0].conclusion === conclusion, `Unexpected step: ${name}`);
     return matches[0];
   }
-  step('Sign and notarize tagged build', 'skipped');
+  step('Stage signing input', 'skipped');
+  step('Transfer signing input', 'skipped');
   step('Build unsigned installer', 'success');
   step('Verify installer and per-user archive', 'success');
   return step(uploadName, 'success');
@@ -64,7 +65,10 @@ export function retryPreview(id: string, sha: string, apply: boolean, api: API, 
   }
   function installerJobs(n: number, skipped = false) {
     const jobs = jobsFor(n);
-    requireMatch(jobs.length === 3 && new Set(jobs.map(j => j.id)).size === 3 &&
+    const sign = jobs.find(j => j.name === 'sign');
+    requireMatch(jobs.length === 4 && new Set(jobs.map(j => j.id)).size === 4 &&
+      sign?.conclusion === 'skipped' && sign.runner_id === 0 && !sign.runner_name &&
+      Array.isArray(sign.steps) && sign.steps.length === 0 &&
       jobs.every(j => j.run_id === run.id && j.run_attempt === n && j.head_sha === sha && j.status === 'completed') &&
       jobs.some(j => j.name === 'draft' && j.conclusion === 'skipped'), 'Unexpected preview jobs');
     const pkg = jobs.find(j => j.name === 'package');

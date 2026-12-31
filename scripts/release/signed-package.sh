@@ -1,6 +1,6 @@
 #!/bin/bash
 # Opt-in release signing for an ephemeral macOS runner. Never enable shell tracing.
-set -eu
+set -euo pipefail
 umask 077
 usage() { echo 'Usage: signed-package.sh VERSION OUTPUT_DIR' >&2; }
 die() { printf 'signed-package.sh: %s\n' "$*" >&2; exit 1; }
@@ -13,8 +13,9 @@ output_dir=$(cd "$output_dir" && pwd -P)
 for name in APPLE_CERTIFICATES_P12_BASE64 APPLE_CERTIFICATES_PASSWORD APPLE_APPLICATION_IDENTITY APPLE_INSTALLER_IDENTITY APPLE_ID APPLE_TEAM_ID APPLE_APP_PASSWORD; do
   [ -n "${!name:-}" ] || die "missing required environment variable: $name"
 done
-case "$APPLE_APPLICATION_IDENTITY" in "Developer ID Application: "*) ;; *) die 'expected a Developer ID Application identity' ;; esac
-case "$APPLE_INSTALLER_IDENTITY" in "Developer ID Installer: "*) ;; *) die 'expected a Developer ID Installer identity' ;; esac
+[[ "$APPLE_TEAM_ID" =~ ^[A-Z0-9]{10}$ ]] || die 'invalid developer team'
+[[ "$APPLE_APPLICATION_IDENTITY" == "Developer ID Application: "*" ($APPLE_TEAM_ID)" ]] || die 'expected a matching Developer ID Application identity'
+[[ "$APPLE_INSTALLER_IDENTITY" == "Developer ID Installer: "*" ($APPLE_TEAM_ID)" ]] || die 'expected a matching Developer ID Installer identity'
 script_dir=$(cd "$(dirname "$0")" && pwd -P)
 repo=$(cd "$script_dir/../.." && pwd -P)
 cli="$repo/bin/dockair"
@@ -34,9 +35,11 @@ keychain_password=$(/usr/bin/openssl rand -hex 32)
 import base64, os, pathlib, sys
 pathlib.Path(sys.argv[1]).write_bytes(base64.b64decode(os.environ['APPLE_CERTIFICATES_P12_BASE64'], validate=True))
 PY
+unset APPLE_CERTIFICATES_P12_BASE64
 /usr/bin/security create-keychain -p "$keychain_password" "$keychain"
 /usr/bin/security unlock-keychain -p "$keychain_password" "$keychain"
 /usr/bin/security import "$stage/certificates.p12" -k "$keychain" -P "$APPLE_CERTIFICATES_PASSWORD" -T /usr/bin/codesign -T /usr/bin/productbuild -T /usr/bin/productsign
+unset APPLE_CERTIFICATES_PASSWORD
 rm -f "$stage/certificates.p12"
 /usr/bin/security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$keychain_password" "$keychain" >/dev/null
 # Keep the existing, validated virtualization entitlement instead of replacing it.
@@ -51,10 +54,11 @@ if entitlements != {'com.apple.security.virtualization': True}:
 PY
 /usr/bin/codesign --force --sign "$APPLE_APPLICATION_IDENTITY" --keychain "$keychain" --options runtime --timestamp "$cli"
 /usr/bin/codesign --force --sign "$APPLE_APPLICATION_IDENTITY" --keychain "$keychain" --options runtime --timestamp --entitlements "$stage/entitlements.plist" "$supervisor"
-/usr/bin/codesign --verify --strict "$cli"
-/usr/bin/codesign --verify --strict "$supervisor"
+for binary in "$cli" "$supervisor"; do
+  /usr/bin/codesign --verify --strict -R="anchor apple generic and certificate leaf[field.1.2.840.113635.100.6.1.13] exists and certificate leaf[subject.OU] = \"$APPLE_TEAM_ID\"" "$binary"
+done
 # Keep the package checksum manifest in sync with the newly signed supervisor.
-/usr/bin/python3 - "$repo" <<'PY'
+/usr/bin/python3 -IB - "$repo" <<'PY'
 import pathlib, sys
 repo = pathlib.Path(sys.argv[1])
 sys.path.insert(0, str(repo / 'runtime/pod'))
@@ -86,7 +90,8 @@ package="$stage/DockAir-$version-macos-arm64.pkg"
 notarize "$package"
 /usr/bin/xcrun stapler staple "$package"
 /usr/bin/xcrun stapler validate "$package"
-/usr/sbin/pkgutil --check-signature "$package"
+/usr/sbin/pkgutil --check-signature "$package" > "$stage/installer-signature"
+/usr/bin/grep -Fq "1. $APPLE_INSTALLER_IDENTITY" "$stage/installer-signature" || die 'unexpected installer signing identity'
 /usr/sbin/spctl --assess --type install --verbose "$package"
 mv -f "$package" "$output_dir/DockAir-$version-macos-arm64.pkg"
 printf 'Created notarized package: %s\n' "$output_dir/DockAir-$version-macos-arm64.pkg"

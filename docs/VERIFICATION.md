@@ -18,6 +18,10 @@ The first bounded run passed the three earlier failures but reported EADDRINUSE 
 
 The final bounded offline check passed (36 Desktop, 1,243 Core, 12 Cloud Swift tests reported including skipped opt-ins, 183 Node and 70 Bun); Python passed separately (59). This is evidence for the bounded configuration, not a diagnosis of each previous timing failure or a claim of reliability at unrestricted width.
 
+## Signing job isolation (unreleased)
+
+Offline release tests check the protected-tag gate, separate runner, credential scope, verifier and draft dependencies, preview retry constraints and malformed input rejection. A local handoff using existing 0.26.0 binaries returned byte-identical CLI and pod files. In a new staging directory without Swift checkouts, the staged notices produced an unsigned installer and archive, both verified against the CLI. This did not test GitHub environment approvals, hosted jobs, actual credential import, Developer ID signing, notarization or Desktop distribution.
+
 ## Desktop Kubernetes (unreleased)
 
 The first native dashboard probe failed parsing a Pod after 45.693 s. Validation incorrectly imposed the 63-byte container label limit on each Pod name component. A 72-byte controller-manager mirror Pod fixture reproduced the failure. The corrected parser validates the subdomain syntax and 253-byte total length while retaining the 63-byte namespace and container checks. The fresh native probe passed in 35.751 s, including a real long mirror Pod name, all seven resource lists, read-only doctor and a bounded CoreDNS log snapshot. PV and PVC lists were empty. No matching native clusters or nodes remained.
