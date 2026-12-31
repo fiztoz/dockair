@@ -511,7 +511,16 @@ private func execJob(_ client: Kubernetes, pod: String = "sample", command: [Str
         try client.save(changed)
         if let fd = try? connected(port) { close(fd) }
         await #expect(throws: APIError.self) { try await forward.value }
-        #expect(refuses(port))
+        if let probe = try? connected(port) {
+            defer { close(probe) }
+            var local = sockaddr_in()
+            var size = socklen_t(MemoryLayout<sockaddr_in>.size)
+            let result = withUnsafeMutablePointer(to: &local) {
+                $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { getsockname(probe, $0, &size) }
+            }
+            let source = result == 0 ? Int(UInt16(bigEndian: local.sin_port)) : -1
+            Issue.record("Unexpected connection after isolated forward closed: 127.0.0.1:\(source) → 127.0.0.1:\(port)")
+        }
         #expect(await fixture.execCreates == 0)
         try client.save(saved)
         task.cancel()

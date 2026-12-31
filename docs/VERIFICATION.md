@@ -56,7 +56,7 @@ Offline request fixtures exercise restart and non-force removal, allowlisted con
 
 The first selection regression reproduced automatic log reads on launch and after a same-name replacement. Offline model tests now cover explicit selection, replacement, empty versus failed inventory, stale refresh ordering, mixed states and search. The window and menu have compiled but have not been exercised interactively. The earlier native result predates this change.
 
-One earlier parallel check failed at the post-close refusal assertion in `kubernetesIsolatedForwardPinsOriginalJob`. It passed independently and under temporary instrumentation in the full suite (close returned zero and the probe was refused). Cause unresolved; no forwarding change or relaxed assertion.
+Two parallel checks failed at the post-close connection probe in `kubernetesIsolatedForwardPinsOriginalJob`, after 4.332 s and 12.879 s. The earlier independent and instrumented passes observed no failure. A separate loopback control demonstrated that either a duplicate descriptor or a new listener bound to the same port can accept a connection after the original descriptor closes. Neither explains the historical failures conclusively. The test still fails on any successful connection and still requires zero guest execs; it now records both loopback ports on unexpected success. The instrumented full check passed (forwarding test 23.609 s). No production forwarding behavior or deadline changed.
 
 ## Desktop app packaging (unreleased)
 
