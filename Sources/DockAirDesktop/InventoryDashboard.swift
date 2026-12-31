@@ -90,7 +90,7 @@ struct InventoryDashboard: View {
                 if matches.isEmpty { ContentUnavailableView.search(text: query) }
             }
         }
-        .searchable(text: $query, prompt: "Name, image, or ID")
+        .inventorySearch(text: $query, prompt: "Name, image, or ID")
     }
 
     private func count(_ title: LocalizedStringKey, _ value: Int) -> some View {

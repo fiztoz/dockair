@@ -22,7 +22,7 @@ struct ComposeBrowser: View {
             content
         }
         .navigationTitle("Compose")
-        .searchable(text: $query, prompt: "Project name")
+        .inventorySearch(text: $query, prompt: "Project name", available: pending == nil)
         .toolbar {
             if fleet.busy { ProgressView().controlSize(.small) }
             Button("Refresh", systemImage: "arrow.clockwise") { Task { await refresh() } }

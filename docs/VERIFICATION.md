@@ -6,6 +6,39 @@ Offline fixtures reproduced three gaps: an invalid digest collection compared eq
 
 Rebuilt the ad-hoc app, assembled a local unsigned development installer with the existing CLI and helper binaries, and verified its expanded payload and archive smoke test without a system installation. The installer checks are not atomic with subsequent filesystem changes. No Apple signing credentials were used.
 
+## Desktop keyboard checklist (unreleased)
+
+**Typed filtering.** In the isolated release build, the driver sent keyboard events directly to the search fields, not Accessibility value writes. Typing `redis` in Overview left only the cache result in the detail list and both containers in the sidebar. Typing `absent` produced “No Results” in Compose, Networks, Images and Volumes. After Escape, the respective listings were visible again. The temporary fixture recorded only inventory reads and never used a real Docker socket. The Bun tests below cover the equivalent read-only fixture, not SwiftUI keyboard delivery.
+
+**⌘F focus fix.** The first version of Edit → Find… published the search field through `focusedSceneValue` and disabled itself when that value was missing. On Volumes, ⌘F followed by a letter typed into New volume name. A temporary in-app probe reproduced this in a visible, active, key window while that field was being edited: AppKit matched ⌘F twice, but the menu item was disabled and its action never ran. Why SwiftUI withheld the value was not established. Find now signals the visible search field through an object shared by the one main window. With the same probe, two ⌘F lookups and one direct menu action each ran the command and moved focus from the name field to Search. In a clean build without the probe, foreground Tab, ⌘F, `z` put `z` in Search and left the name empty; with `q` already typed in the name field, ⌘F, `y` put `y` in Search and left `q` unchanged. Only inventory reads reached the fixture. These GUI runs covered Volumes only. `desktopFindFocusesSearchOnlyWhenAvailable` hosts the search modifier in a window that is never shown and checks that a Find request focuses the search field, and does not while a confirmation is pending. It failed with the focus change removed and with the availability check removed. It does not cover the menu item or ⌘F delivery. ⌘F on Overview, Compose, Images and Networks still needs the pass below.
+
+For a manual pass on an available Mac, use an interactive shell in the checkout with Bun on PATH. This launches a development executable, not the installed app. Quit other development copies first. The private directory must be new and empty. Do not point this at a real profile or gateway.
+
+```sh
+(
+  set -eu
+  umask 077
+  export DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer
+  command -v bun >/dev/null
+  xcrun swift build -c release --disable-automatic-resolution --product dockair-desktop
+  tmp=$(mktemp -d)
+  tmp=$(cd "$tmp" && pwd -P)
+  printf 'Private fixture directory: %s\n' "$tmp"
+  mkdir "$tmp/data"
+  /usr/bin/install -m 700 scripts/tests/fixtures/desktop-inventory.ts "$tmp/fixture.ts"
+  export DOCKAIR_HOME="$tmp/data" DOCKAIR_DOCKER="$tmp/fixture.ts" DOCKAIR_CONTAINER=/usr/bin/false
+  "$DOCKAIR_DOCKER" --host "unix://$DOCKAIR_HOME/docker.sock" ps --all --no-trunc --format json
+  test -x "$DOCKAIR_DOCKER" && test -d "$DOCKAIR_HOME" || exit 1
+  test ! -e "$DOCKAIR_HOME/docker.sock" || exit 1
+  .build/release/dockair-desktop
+)
+```
+
+1. Verify only `store-web-1` and `store-cache-1` appear. Click Overview in the sidebar. Press ⌘F and **type** `redis` without clicking the field. Expect only the cache result in the detail list; the sidebar and total count should still show both. Clear the field and check both results return. Repeat with Edit → Find…. Do not substitute an Accessibility value write for typing.
+2. Open Compose and search for `store`, then a nonexistent project. Clear the filter. On Networks search for `store-network`, then check ⌘R without changing workspaces. In Images and Volumes, distinguish search from the create/pull field: typing after ⌘F must not edit a resource name.
+3. Open the running web detail. Check its log marker and that ⌘F does nothing there. Open the shell confirmation and press Escape. Verify the same detail is visible with no active session. On Compose, dismiss a confirmation with Escape without applying changes. The fixture never runs a command or connects to a socket.
+4. Close the window, not the app. Verify the menu-bar snapshot says one of two running with a check time. Refresh from the menu, reopen the window, check there is just one main window, and quit the test copy. Remove only the temporary fixture directory from this run after quitting. This exercise cannot verify live mutation or populated Kubernetes views.
+
 ## Desktop sidebar and Accessibility (unreleased)
 
 A temporary ad-hoc test app ran the Desktop executable with a private data directory and a read-only Docker CLI fixture. macOS Accessibility exposed the running and exited rows, the selected container's log marker, an Open Shell confirmation sheet and the Networks inventory. The Cancel action reported an Accessibility error; the sheet disappeared but the navigation sequence was ambiguous. No shell or mutation request reached the fixture. This was not a visual layout check or a live gateway test.

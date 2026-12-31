@@ -7,9 +7,11 @@ import SwiftUI
 @MainActor
 struct DockAirDesktopApp: App {
     @State private var fleet = Fleet()
+    @State private var search = InventorySearchRequest()
     var body: some Scene {
-        Window("DockAir", id: "main") { ContentView(fleet: fleet) }
+        Window("DockAir", id: "main") { ContentView(fleet: fleet).environment(search) }
             .defaultSize(width: 1120, height: 760)
+            .commands { InventorySearchCommands(request: search) }
         MenuBarExtra("DockAir", systemImage: "shippingbox") {
             InventoryMenu(fleet: fleet)
         }

@@ -15,6 +15,8 @@ By default this opens the local gateway at ~/.dockair/docker.sock. To select ano
 
 ## Overview and menu bar (unreleased)
 
+Use **Edit → Find… (⌘F)** or click the toolbar search field to filter Overview, Compose, Images, Volumes or Networks. Press Escape to clear the filter. On screens without inventory search, such as container details and Kubernetes, Find… does nothing. See the [keyboard verification checklist](VERIFICATION.md#desktop-keyboard-checklist-unreleased) for the remaining interactive checks.
+
 The window opens on **Overview**. Across all workspaces, the Containers sidebar distinguishes a pending check, unavailable inventory and a successful empty result. For error details and a manual retry, choose Overview. Search by name, image or any part of the container ID. The counts cover the whole inventory, not just search results. Stopped counts created and exited containers; paused, restarting and unrecognized states appear under Other. An unavailable inventory is not an empty one.
 
 Select a row for details. Returning to Overview stops detail polling. Changing the selected container invalidates pending validation, even if you immediately return. An action already sent can still complete. A Compose batch stops before sending the next action if the container selection changed. If the selected container disappears, DockAir returns to Overview rather than following a same-name replacement. Use **⌘R** to refresh. The menu bar shows the last successful inventory count and check time, not a continuous health signal. Use **Refresh** for a new snapshot or **Open DockAir** to show the window. Quitting the app does not stop the gateway.

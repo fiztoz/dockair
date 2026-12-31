@@ -83,7 +83,7 @@ struct ResourceBrowser: View {
         }
         .disabled(busy)
         .navigationTitle(kind.title)
-        .searchable(text: $query, prompt: "Name or ID")
+        .inventorySearch(text: $query, prompt: "Name or ID", available: pending == nil)
         .toolbar {
             Button("Refresh", systemImage: "arrow.clockwise") { Task { await load() } }
                 .keyboardShortcut("r").disabled(busy)
