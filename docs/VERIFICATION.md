@@ -39,7 +39,7 @@ For a manual pass on an available Mac, use an interactive shell in the checkout 
 1. Verify only `store-web-1` and `store-cache-1` appear. Click Overview in the sidebar. Press ⌘F and **type** `redis` without clicking the field. Expect only the cache result in the detail list; the sidebar and total count should still show both. Clear the field and check both results return. Repeat with Edit → Find…. Do not substitute an Accessibility value write for typing.
 2. Open Compose and search for `store`, then a nonexistent project. Clear the filter. On Networks search for `store-network`, then check ⌘R without changing workspaces. In Images and Volumes, distinguish search from the create/pull field: typing after ⌘F must not edit a resource name.
 3. Open the running web detail. Check its log marker and that ⌘F does nothing there. Open the shell confirmation and press Escape. Verify the same detail is visible with no active session. On Compose, dismiss a confirmation with Escape without applying changes. The fixture never runs a command or connects to a socket.
-4. Close the window with ⌘W, not the app. Verify the menu-bar snapshot says one of two running with a check time. Refresh from the menu, reopen the window, check there is just one main window, and quit the test copy. Remove only the temporary fixture directory from this run after quitting. This exercise cannot verify live mutation or populated Kubernetes views.
+4. Close the window with ⌘W, not the app. Verify the menu-bar snapshot says one of two running with a check time. Refresh from the menu, reopen the window, check there is just one main window, and quit the test copy. Remove only the temporary fixture directory from this run after quitting. This exercise cannot verify live mutation or populated Kubernetes views; see the Kubernetes GUI pass below.
 
 ## Desktop sidebar and Accessibility (unreleased)
 
@@ -73,7 +73,16 @@ Offline release tests check the protected-tag gate, separate runner, credential 
 
 The first native dashboard probe failed parsing a Pod after 45.693 s. Validation incorrectly imposed the 63-byte container label limit on each Pod name component. A 72-byte controller-manager mirror Pod fixture reproduced the failure. The corrected parser validates the subdomain syntax and 253-byte total length while retaining the 63-byte namespace and container checks. The fresh native probe passed in 35.751 s, including a real long mirror Pod name, all seven resource lists, read-only doctor and a bounded CoreDNS log snapshot. PV and PVC lists were empty. No matching native clusters or nodes remained.
 
-Run only `FILTER=nativeKubernetesDashboard` with the existing native Kubernetes settings and `DOCKAIR_TEST_K8S_DASHBOARD=1`. This uses one disposable control plane. Fixtures exercise namespace and UID validation, a replacement Pod during log collection and same-name cluster replacement before repair. The native run did not test live repair or interactive SwiftUI controls.
+Run only `FILTER=nativeKubernetesDashboard` with the existing native Kubernetes settings and `DOCKAIR_TEST_K8S_DASHBOARD=1`. This uses one disposable control plane. Fixtures exercise namespace and UID validation, a replacement Pod during log collection and same-name cluster replacement before repair. The native run did not test live repair or interactive SwiftUI controls. The GUI pass below did.
+
+A manual GUI pass then drove a release build of the Kubernetes screen at `fa91244` against one disposable single-node cluster with a private data directory. Docker inventory came from the read-only fixture. Controls were pressed through Accessibility, not a physical mouse or keyboard.
+
+- The screen required an explicit cluster choice, then showed the Ready node. Diagnose reported the API server and DNS ready.
+- Pods showed “No resources found” in `default` and all eight Running Pods in `kube-system`. The CoreDNS log sheet had the right Pod in its title and closed with Done.
+- After the selected namespace was deleted with `kubectl`, Refresh asked for an existing namespace instead of picking another.
+- After a forced guest power-off, Refresh showed the control plane as not running. Cancelling Repair left the cluster stopped. Confirming it restarted the same cluster, and the screen then reported the API server and DNS ready.
+
+Cancel and Repair in the confirmation both returned Accessibility error -25205. The cluster state above, checked separately with the CLI, is the evidence for each result. The pass did not cover a worker node, isolated jobs, named disks, other resource kinds or Repair on a damaged but running cluster. The cluster was deleted afterward.
 
 ## Desktop Compose (unreleased)
 
