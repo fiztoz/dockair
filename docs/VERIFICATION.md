@@ -8,6 +8,10 @@ The first bounded run passed the three earlier failures but reported EADDRINUSE 
 
 The final bounded offline check passed (36 Desktop, 1,243 Core, 12 Cloud Swift tests reported including skipped opt-ins, 183 Node and 70 Bun); Python passed separately (59). This is evidence for the bounded configuration, not a diagnosis of each previous timing failure or a claim of reliability at unrestricted width.
 
+## Desktop app packaging (unreleased)
+
+The positive bundle test failed before the builder existed. Four macOS Bun tests then passed: packaging and strict signature validation, invalid version, missing Developer ID configuration and existing output. The actual SwiftUI release build produced an ARM64 `bin/DockAir.app` with identifier `io.dockair.desktop`, version 0.26.0, Hardened Runtime and an ad-hoc signature. No GUI launch, Developer ID signature, notarization or Gatekeeper acceptance was tested.
+
 ## Isolated VM identity at startup
 
 The pre-start check inspected the VM before reading the Pod. A replacement during that GET could reach name-based bootstrap and the Running status patch before cleanup detected the ownership change. Earlier fixtures replaced the Pod or the VM at other stages. In `kubernetesIsolatedRechecksVMBeforeBootstrap`, changing the native owner during that GET reproduced both an unexpected start and a status update. The runner now rechecks the stopped VM, cluster, command and mounts after the Pod read and runner lock, and verifies creation date and label again after bootstrap before starting init. The regression passed with no start, patch or removal. All 21 isolated fixtures passed; `nativeKubernetesIsolatedPod` passed in 55.2 seconds. External changes can still race name-based Apple operations. Never race another native client or delete a VM or disk whose creation time could not be confirmed.

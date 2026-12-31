@@ -133,6 +133,31 @@ Confirm private vulnerability reporting is available as described in
 
 ## Configure Apple signing
 
+Start locally with an active Apple Developer Program membership. For locally managed certificates, the Account Holder can [create Developer ID certificates](https://developer.apple.com/help/account/certificates/create-developer-id-certificates). Check Keychain Access → My Certificates first. Reuse a valid identity with its private key if available; a downloaded certificate alone cannot replace a missing key. Otherwise create a certificate signing request on the signing Mac, request **Developer ID Application** (app, CLI and supervisor) and **Developer ID Installer** (distribution package), then install the issued certificates on that Mac. Check for a private key under both identities. Do not use Apple Development or Mac App Distribution certificates.
+
+### Desktop signing from a checkout
+
+For a trusted checkout, set `APPLE_TEAM_ID` and the full `APPLE_APPLICATION_IDENTITY` locally as described below. Run `make desktop-app-developer-id`. It signs with Hardened Runtime and an Apple timestamp, checks the team and certificate type and writes `bin/developer-id/DockAir.app`. It does not notarize, publish or replace existing output. The default `make desktop-app` produces an ad-hoc test bundle instead.
+
+For local [notarization](https://developer.apple.com/documentation/security/notarizing-macos-software-before-distribution), use `xcrun notarytool store-credentials DockAir` interactively on your Mac with an app-specific password, not your primary password. Keep credentials in Keychain. Only when you intend to send the signed app to Apple, run these commands in a fresh output location:
+
+```sh
+cd bin/developer-id
+ditto -c -k --keepParent DockAir.app DockAir-submit.zip
+xcrun notarytool submit DockAir-submit.zip --keychain-profile DockAir --wait
+```
+
+Check for **Accepted** in the result. Stop on any other status. Only after acceptance:
+
+```sh
+xcrun stapler staple DockAir.app
+xcrun stapler validate DockAir.app
+spctl --assess --type execute --verbose DockAir.app
+ditto -c -k --keepParent DockAir.app DockAir-notarized.zip
+```
+
+### Tagged CLI and installer signing
+
 Under **Settings → Secrets and variables → Actions**, set the following for
 tagged builds. The unconfigured default is `unsigned`. Selecting
 `developer-id` makes a missing credential or rejected notarization fail the

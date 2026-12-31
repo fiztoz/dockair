@@ -5,8 +5,11 @@ DockAir Desktop is a SwiftUI companion built from this checkout, not an Orchard 
 ```sh
 export DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer
 dockair status
-xcrun swift run dockair-desktop
+make desktop-app
+open bin/DockAir.app
 ```
+
+The local build uses an ad-hoc signature with Hardened Runtime, not a Developer ID signature. Move an existing output aside before rebuilding. For development without a bundle, run `xcrun swift run dockair-desktop`. For a separate distribution build see [Developer ID setup](RELEASING.md#configure-apple-signing). Neither target installs the app, starts the gateway, or requires Orchard.
 
 By default this opens the local gateway at ~/.dockair/docker.sock. To select another gateway, set DOCKAIR_HOME to its absolute data directory. Set DOCKAIR_DOCKER to the absolute Docker CLI path if it is not in /opt/homebrew/bin or /usr/local/bin. The client supplies an explicit Unix host; changing Docker contexts or DOCKER_HOST does not retarget the app.
 

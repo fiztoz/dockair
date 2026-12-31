@@ -1,4 +1,4 @@
-.PHONY: build pod-bundle test check-syntax test-scripts test-native test-phase2 test-k8s check format clean
+.PHONY: build desktop-app desktop-app-developer-id pod-bundle test check-syntax test-scripts test-native test-phase2 test-k8s check format clean
 
 # Full Xcode includes Swift Testing; do not change the user's global xcode-select.
 DEVELOPER_DIR ?= $(shell if test -d /Applications/Xcode.app/Contents/Developer; then echo /Applications/Xcode.app/Contents/Developer; else xcode-select -p; fi)
@@ -13,6 +13,15 @@ build:
 	mkdir -p bin
 	cp .build/release/dockair bin/.dockair.new
 	mv -f bin/.dockair.new bin/dockair
+
+desktop-app-developer-id: DESKTOP_DIR = bin/developer-id
+desktop-app: DESKTOP_DIR = bin
+desktop-app desktop-app-developer-id:
+	$(SWIFT) build -c release -j $(JOBS) --disable-automatic-resolution --product dockair-desktop
+	mkdir -p "$(DESKTOP_DIR)"
+	/bin/bash scripts/release/build-desktop-app.sh .build/release/dockair-desktop \
+		"$$(awk '/^public let dockAirVersion = / {gsub(/"/, "", $$5); print $$5}' Sources/DockAirCore/Version.swift)" \
+		"$(DESKTOP_DIR)/DockAir.app" $(if $(filter desktop-app-developer-id,$@),--developer-id)
 
 pod-bundle: build
 	/usr/bin/python3 -B runtime/pod/build_bundle.py
