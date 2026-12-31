@@ -14,7 +14,7 @@ import zipfile
 ROOT = Path(__file__).resolve().parents[2]
 POD = runpy.run_path(str(ROOT / 'runtime/pod/packaged_assets.py'))
 POD_FILES = {'dockair-pod/' + name for name in (*POD['FILES'], POD['MANIFEST'])}
-PROGRAMS = {'dockair'}
+PROGRAMS = {'dockair', 'dockair-desktop'}
 EXECUTABLES = PROGRAMS | {'dockair-pod/' + name for name in POD['EXECUTABLES']}
 REQUIRED = POD_FILES | PROGRAMS | {'licenses/LICENSE', 'licenses/NOTICE'}
 

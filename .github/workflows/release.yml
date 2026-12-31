@@ -80,6 +80,7 @@ jobs:
         run: |
           set -euo pipefail
           make pod-bundle JOBS=2
+          install -m 755 .build/release/dockair-desktop bin/dockair-desktop
           test "$(bin/dockair --version)" = "$VERSION"
           mkdir -p dist
       - name: Stage signing input
@@ -106,7 +107,10 @@ jobs:
         if: steps.version.outputs.signing == 'unsigned'
         env:
           VERSION: ${{ steps.version.outputs.version }}
-        run: scripts/release/build-pkg.sh --binary bin/dockair --version "$VERSION" --output "dist/DockAir-$VERSION-macos-arm64-unsigned.pkg"
+        run: |
+          set -euo pipefail
+          /bin/bash scripts/release/build-desktop-app.sh bin/dockair-desktop "$VERSION" bin/DockAir.app
+          scripts/release/build-pkg.sh --binary bin/dockair --app bin/DockAir.app --pod bin/dockair-pod --version "$VERSION" --output "dist/DockAir-$VERSION-macos-arm64-unsigned.pkg"
       - name: Verify installer and per-user archive
         if: steps.version.outputs.signing == 'unsigned'
         env:

@@ -68,6 +68,57 @@ if [[ "$package" == "$directory/$name.pkg" ]]; then
   done
 fi
 /usr/sbin/pkgutil --expand-full "$package" "$temp/expanded"
+app="$temp/expanded/component.pkg/Payload/Applications/DockAir.app"
+helpers="$temp/expanded/helpers.pkg/Payload/usr/local/libexec/dockair-pod"
+if [[ "$package" == "$directory/$name.pkg" ]]; then
+  /bin/bash "$root/scripts/release/verify-desktop.sh" "$app" "$version" "$team"
+else
+  /bin/bash "$root/scripts/release/verify-desktop.sh" "$app" "$version"
+fi
+/usr/bin/diff -qr "$helpers" "$temp/archive/$name/dockair-pod"
+/usr/sbin/installer -showChoicesXML -pkg "$package" -target / > "$temp/choices.plist"
+/usr/bin/python3 -IB - "$temp" "$version" "$root" <<'PY'
+from pathlib import Path
+import plistlib, runpy, sys, xml.etree.ElementTree as ET
+work, version, repo = Path(sys.argv[1]), sys.argv[2], Path(sys.argv[3])
+expanded = work / 'expanded'
+if {p.name for p in expanded.glob('*.pkg')} != {'component.pkg', 'helpers.pkg'}:
+    raise SystemExit('Unexpected installer components')
+base = 'io.github.fiztoz.dockair'
+choices = {}
+def visit(items):
+    for item in items:
+        choices[item['choiceIdentifier']] = item
+        visit(item.get('childItems', []))
+visit(plistlib.loads((work / 'choices.plist').read_bytes()))
+assets = runpy.run_path(str(repo / 'runtime/pod/packaged_assets.py'))
+for name, receipt, optional in [('component.pkg', base, False), ('helpers.pkg', base + '.pod', True)]:
+    component = expanded / name
+    choice = choices[receipt]
+    if choice['choiceIsSelected'] != int(not optional) or choice['choiceIsEnabled'] != optional:
+        raise SystemExit('Unexpected installer choices')
+    info = ET.parse(component / 'PackageInfo').getroot()
+    if (info.get('identifier'), info.get('version'), info.get('install-location')) != (receipt, version, '/'):
+        raise SystemExit('Unexpected package receipt')
+    expected = (repo / 'scripts/release/preinstall').read_bytes()
+    if optional:
+        expected = expected.replace(b'component=main', b'component=helpers')
+    scripts = component / 'Scripts'
+    if set(scripts.iterdir()) != {scripts / 'preinstall'} or (scripts / 'preinstall').read_bytes() != expected:
+        raise SystemExit('Unexpected installer scripts')
+    payload = component / 'Payload'
+    if optional:
+        assets['verify_bundle'](payload / 'usr/local/libexec/dockair-pod')
+    for path in payload.rglob('*'):
+        if path.is_symlink() or not (path.is_file() or path.is_dir()):
+            raise SystemExit('Invalid installer file type')
+        if path.name.startswith('._'):
+            continue
+        executable = path.is_dir() or (path.name in (*assets['EXECUTABLES'], 'DockAir', 'dockair') and 'licenses' not in path.parts)
+        mode = path.stat().st_mode
+        if mode & 0o7022 or not mode & 0o004 or (executable and not mode & 0o001):
+            raise SystemExit('Invalid installer permissions: ' + str(path.relative_to(payload)))
+PY
 [ "$("$cli" --version)" = "$version" ] || { echo 'Archive version mismatch' >&2; exit 1; }
 payload="$temp/expanded/component.pkg/Payload/usr/local"
 cmp "$payload/bin/dockair" "$cli"

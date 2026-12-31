@@ -42,7 +42,7 @@ DockAir defaults to stock Apple Container. The Compose command builds and runs s
 - [Linux Cloud Hypervisor client](docs/CLOUD.md): build `dockair-cloud` to manage one VM over a private local socket.
 - [DockAir Desktop and Orchard](docs/DESKTOP.md): monitor CPU, memory and logs, confirm start/stop, or open the selected native container in Orchard.
 
-The Linux client and desktop companion are source builds only, not included in the macOS downloads.
+The published v0.26.0 downloads do not include Desktop or the Linux client. This checkout’s [unified Mac installer](docs/INSTALLATION.md#unified-mac-installer-unreleased) packages Desktop and the CLI with optional LinuxPod helpers. The Linux client remains separate. The [native desktop](docs/DESKTOP.md) includes a menu bar, searchable overview, [Compose projects](docs/DESKTOP.md#compose-projects-unreleased), a [Kubernetes dashboard](docs/DESKTOP.md#kubernetes-unreleased), live logs, an interactive guest shell and confirmed container, image, volume and network actions.
 
 ## Install for everyday use
 

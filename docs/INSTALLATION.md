@@ -12,7 +12,7 @@ release. With both assets present, run `shasum -a 256 -c SHA256SUMS` in the
 download directory. With one asset, compare its `shasum -a 256` output to
 that file's entry.
 
-- **Mac installer.** Open the `.pkg` in Installer. It installs the CLI at
+- **Mac installer.** Open the `.pkg` in Installer. The published 0.26.0 package does not contain Desktop. It installs the CLI at
   `/usr/local/bin/dockair` for all users and license notices at
   `/usr/local/share/doc/dockair/licenses`. Rerun Installer to upgrade.
   A release built with Apple signing configured ships a Developer ID signed,
@@ -341,6 +341,12 @@ Uninstall removes only the installer-owned command link, current pointer, receip
 
 Remove an added PATH line or saved Docker context yourself if no longer wanted. No native services are stopped by uninstall.
 
-For a system package, `pkgutil --files io.github.fiztoz.dockair` lists the installed files. To remove it, stop your gateway, remove the package-owned CLI and license directory, and forget its receipt with `sudo pkgutil --forget io.github.fiztoz.dockair`. Check the receipt and the CLI path first if another installation has replaced the command.
+### Unified Mac installer (unreleased)
+
+The package built by this checkout installs `/Applications/DockAir.app` and `/usr/local/bin/dockair` together. To use LinuxPod, select **Optional LinuxPod helpers** in Installer; these go in `/usr/local/libexec/dockair-pod`. Select the option again on upgrades to update existing helpers. Leaving it unchecked does not uninstall previously installed helpers. Check `type -a dockair` if you also have a per-user installation. The archive does not install Desktop.
+
+Quit Desktop before upgrading. The package does not configure the gateway, change Docker contexts, install Apple Container or Docker CLI, or start services. The preinstall scripts reject linked destinations and require matching receipt entries for existing app, command, license and helper locations. Existing app, license and helper directories must not contain symbolic links. They do not prove that an already receipted file hasn't been replaced. Check conflicts yourself before continuing; do not delete an unrelated installation.
+
+For a system package, `pkgutil --files io.github.fiztoz.dockair` lists the installed files. Check `pkgutil --files io.github.fiztoz.dockair.pod` separately if helpers were installed. Quit Desktop and remove only the verified package-owned app and helpers, then forget the optional receipt if removed. Do not remove user data or Apple resources. To remove it, stop your gateway, remove the package-owned CLI and license directory, and forget its receipt with `sudo pkgutil --forget io.github.fiztoz.dockair`. Check the receipt and the CLI path first if another installation has replaced the command.
 
 Maintainers can build preview installers and create draft GitHub releases using the [release workflow](RELEASING.md).

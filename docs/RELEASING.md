@@ -3,7 +3,7 @@
 The **Release DockAir** workflow builds the Apple Silicon CLI for macOS 26 or
 later, runs the offline test suites, and produces a macOS Installer package,
 a per-user archive and `SHA256SUMS`. The archive includes the opt-in pod bundle.
-The system package installs the stock CLI. [Installation guide](INSTALLATION.md#install-a-release-on-macos)
+The unified system package in this checkout installs Desktop and the CLI together, with LinuxPod helpers as a separate opt-in choice. The archive remains CLI-only with optional helpers. [Installation guide](INSTALLATION.md#install-a-release-on-macos)
 
 ## Run a preview
 
@@ -27,7 +27,7 @@ On that Mac the workflow also validates the installer requirements, installs
 the archive under a temporary home and prefix, runs the installed command,
 repeats the install, opts into the bundled pod, and uninstalls it.
 The disposable runner then installs the verified `.pkg` with macOS Installer
-and checks the installed CLI and package receipt against the release version.
+and checks the installed CLI, Desktop and package receipt against the release version. It then reinstalls with the helper choice enabled and verifies its receipt and checksums. This is not an upgrade from an older version.
 Native application and template runs are recorded
 separately. [Verification record](VERIFICATION.md)
 
@@ -137,7 +137,7 @@ Start locally with an active Apple Developer Program membership. For locally man
 
 ### Desktop signing from a checkout
 
-For a trusted checkout, set `APPLE_TEAM_ID` and the full `APPLE_APPLICATION_IDENTITY` locally as described below. Run `make desktop-app-developer-id`. It signs with Hardened Runtime and an Apple timestamp, checks the team and certificate type and writes `bin/developer-id/DockAir.app`. It does not notarize, publish or replace existing output. The default `make desktop-app` produces an ad-hoc test bundle instead.
+For a trusted checkout, set `APPLE_TEAM_ID` and the full `APPLE_APPLICATION_IDENTITY` locally as described below. Run `make desktop-app-developer-id`. It signs with Hardened Runtime and an Apple timestamp, checks the team and certificate type and writes `bin/developer-id/DockAir.app`. It does not notarize, publish or replace existing output. The default `make desktop-app` produces an ad-hoc test bundle instead. The release workflow builds its own bundle from the transferred executable; never substitute either local output.
 
 For local [notarization](https://developer.apple.com/documentation/security/notarizing-macos-software-before-distribution), use `xcrun notarytool store-credentials DockAir` interactively on your Mac with an app-specific password, not your primary password. Keep credentials in Keychain. Only when you intend to send the signed app to Apple, run these commands in a fresh output location:
 
@@ -156,7 +156,7 @@ spctl --assess --type execute --verbose DockAir.app
 ditto -c -k --keepParent DockAir.app DockAir-notarized.zip
 ```
 
-### Tagged CLI and installer signing
+### Tagged Desktop, CLI and installer signing
 
 Review tag protections and who can modify the release workflow before authorizing hosted signing. Anyone who can run arbitrary code with signing secrets could use the private keys. Never commit exports, passwords or credentials. Configure the signing switch last.
 
@@ -180,14 +180,14 @@ Reviewers must check the tag and commit, changes to the signing code, the build 
 | `APPLE_ID` | Secret | Apple ID authorized to submit for this team |
 | `APPLE_APP_PASSWORD` | Secret | App-specific password for notarization |
 
-For Developer ID tags the build job stages a short-lived signing-input ZIP containing the CLI, pod bundle and notices, with no keys. This intermediate artifact is not a distribution. The separate signing job checks out the tested commit, downloads the exact input artifact by ID, checks the ZIP checksum, version, revision and file set, and uses the staged licenses rather than fetching dependencies. The signing job must not run the downloaded programs. Signing and package assembly still depend on trusted code from the reviewed commit.
+For Developer ID tags the build job stages a short-lived signing-input ZIP containing the Desktop executable, CLI, pod bundle and notices, with no keys. This intermediate artifact is not a distribution. The separate signing job checks out the tested commit, downloads the exact input artifact by ID, checks the ZIP checksum, version, revision and file set, and uses the staged licenses rather than fetching dependencies. The signing job must not run the downloaded programs. Signing and package assembly still depend on trusted code from the reviewed commit.
 
 The signing step imports the identities into a temporary runner keychain,
 signs the CLI and pod supervisor with the hardened runtime, preserves the
 supervisor's virtualization entitlement, and regenerates the pod checksums.
-It submits the binaries and signed installer to Apple. The installer is
+It submits the CLI and supervisor, then signs, notarizes and staples Desktop before building and submitting the signed unified installer. The installer is
 stapled and checked before the release checksums are written. Only the
-draft-release job has write access to repository contents. The independent macOS 26 job checks the expected signing mode and, for signed builds, the stapled installer and matching Developer ID application signatures before running the CLI. The workflow does not use the local notarization profile. These hosted changes are unverified until run on GitHub.
+draft-release job has write access to repository contents. The independent macOS 26 job checks the expected signing mode and, for signed builds, the stapled installer and matching Developer ID application signatures before running the CLI. It checks Desktop stapling, team and Gatekeeper assessment before installation. The workflow does not use the local notarization profile. These hosted changes are unverified until run on GitHub.
 [Apple Developer ID distribution](https://developer.apple.com/developer-id/)
 
 ## Build and check the unsigned downloads locally
@@ -203,7 +203,8 @@ python3 -B -m unittest discover -s runtime/pod
 make pod-bundle
 version=$(bin/dockair --version)
 output=$(mktemp -d)
-scripts/release/build-pkg.sh --binary bin/dockair --version "$version" --output "$output/DockAir-$version-macos-arm64-unsigned.pkg"
+/bin/bash scripts/release/build-desktop-app.sh .build/release/dockair-desktop "$version" "$output/DockAir.app"
+scripts/release/build-pkg.sh --binary bin/dockair --app "$output/DockAir.app" --pod bin/dockair-pod --version "$version" --output "$output/DockAir-$version-macos-arm64-unsigned.pkg"
 scripts/release/package.sh "$version" bin/dockair "$output" bin/dockair-pod
 scripts/release/verify-assets.sh "$version" "$output"
 ```

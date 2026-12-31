@@ -1,6 +1,6 @@
 # DockAir Desktop and Orchard
 
-DockAir Desktop is a SwiftUI companion built from this checkout, not an Orchard fork or a bundled installer. On macOS 26+ with a running DockAir gateway and the Docker CLI:
+DockAir Desktop is an independent SwiftUI app. Build it from this checkout or use the [unreleased unified installer](INSTALLATION.md#unified-mac-installer-unreleased). Published v0.26.0 does not include it. On macOS 26+ with a running DockAir gateway and the Docker CLI:
 
 ```sh
 export DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer

@@ -1,0 +1,38 @@
+#!/bin/bash
+# Installer passes the target volume as $3. Never execute an installed program.
+set -euo pipefail
+export PATH=/usr/bin:/bin:/usr/sbin:/sbin
+volume=$3
+root=${volume%/}
+case "$3" in /*) ;; *) exit 1 ;; esac
+fail() { printf 'DockAir: refusing to replace unmanaged path: %s\n' "$1" >&2; exit 1; }
+check() {
+  local relative=$1 receipt=$2 file=$3 dir="$root/$3"
+  while [[ "$dir" != "$root" ]]; do
+    [[ ! -L "$dir" ]] || fail "$dir"
+    dir=${dir%/*}
+  done
+  [[ -e "$root/$relative" ]] || return 0
+  [[ -f "$root/$file" && ! -L "$root/$file" ]] || fail "$relative"
+  /usr/sbin/pkgutil --volume "$volume" --files "$receipt" 2>/dev/null | /usr/bin/grep -Fx "$file" >/dev/null || fail "$relative"
+  if [[ -d "$root/$relative" ]]; then
+    # Do not follow a link inside a receipted app, license tree or helper bundle.
+    link=$(/usr/bin/find -P "$root/$relative" -type l -print -quit) || fail "$relative"
+    [[ -z "$link" ]] || fail "$relative"
+  fi
+}
+# The builder sets the component in this script, not through the installer's environment.
+component=main
+if [[ "$component" == helpers ]]; then
+  check usr/local/libexec/dockair-pod io.github.fiztoz.dockair.pod usr/local/libexec/dockair-pod/host.py
+else
+  check usr/local/bin/dockair io.github.fiztoz.dockair usr/local/bin/dockair
+  licenses=usr/local/share/doc/dockair/licenses
+  check "$licenses" io.github.fiztoz.dockair "$licenses/LICENSE"
+  check Applications/DockAir.app io.github.fiztoz.dockair Applications/DockAir.app/Contents/MacOS/DockAir
+  if [[ -e "$root/Applications/DockAir.app" ]]; then
+    plist="$root/Applications/DockAir.app/Contents/Info.plist"
+    [[ ! -L "${plist%/*}" && ! -L "$plist" && -f "$plist" ]] || fail "$plist"
+    [[ $(/usr/bin/plutil -extract CFBundleIdentifier raw "$plist") == io.dockair.desktop ]] || fail "$plist"
+  fi
+fi

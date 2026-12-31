@@ -85,8 +85,13 @@ for binary in "$cli" "$supervisor"; do
   /usr/bin/ditto -c -k --keepParent "$binary" "$archive"
   notarize "$archive"
 done
+app="$stage/DockAir.app"
+DOCKAIR_SIGNING_KEYCHAIN="$keychain" /bin/bash "$script_dir/build-desktop-app.sh" "$repo/bin/dockair-desktop" "$version" "$app" --developer-id
+/usr/bin/ditto -c -k --keepParent "$app" "$stage/Desktop.zip"
+notarize "$stage/Desktop.zip"
+/usr/bin/xcrun stapler staple "$app"
 package="$stage/DockAir-$version-macos-arm64.pkg"
-"$script_dir/build-pkg.sh" --binary "$cli" --version "$version" --output "$package" --sign "$APPLE_INSTALLER_IDENTITY" --keychain "$keychain"
+"$script_dir/build-pkg.sh" --binary "$cli" --app "$app" --pod "$repo/bin/dockair-pod" --version "$version" --output "$package" --sign "$APPLE_INSTALLER_IDENTITY" --keychain "$keychain"
 notarize "$package"
 /usr/bin/xcrun stapler staple "$package"
 /usr/bin/xcrun stapler validate "$package"

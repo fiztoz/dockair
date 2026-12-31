@@ -1,5 +1,11 @@
 # Swift verification record
 
+## Desktop safety review (unreleased)
+
+Offline fixtures reproduced three gaps: an invalid digest collection compared equal to an empty one during removal, leaving and returning to a selection allowed a delayed stop, and preflight accepted a linked license destination. The updated tests require inspection without deletion, rejection of malformed network labels, invalidation of the delayed action, and refusal of the link. A paused Compose batch also verified that a manual refresh did not interleave and no second mutation followed a selection change. Kubernetes model tests cover namespace removal, reappearance without automatic selection, and the verified Pod namespace. These tests did not drive live mutations or the GUI.
+
+Rebuilt the ad-hoc app, assembled a local unsigned development installer with the existing CLI and helper binaries, and verified its expanded payload and archive smoke test without a system installation. The installer checks are not atomic with subsequent filesystem changes. No Apple signing credentials were used.
+
 ## Desktop sidebar and Accessibility (unreleased)
 
 A temporary ad-hoc test app ran the Desktop executable with a private data directory and a read-only Docker CLI fixture. macOS Accessibility exposed the running and exited rows, the selected container's log marker, an Open Shell confirmation sheet and the Networks inventory. The Cancel action reported an Accessibility error; the sheet disappeared but the navigation sequence was ambiguous. No shell or mutation request reached the fixture. This was not a visual layout check or a live gateway test.
@@ -17,6 +23,12 @@ A separate 24-test Swift 6.4.4 probe measured 24 overlapping bodies with `-j 8`,
 The first bounded run passed the three earlier failures but reported EADDRINUSE in `hostDNSUnwindsTCPWhenUDPPortIsOccupied`. An independent loopback probe demonstrated that reserving UDP first allowed another listener to own TCP on the same port. Both the initial TCP bind and the subsequent rebind could then fail without exercising UDP rollback. The saved run does not identify the owner. The revised test reserves UDP after the actual TCP listener has bound, checks EADDRINUSE and the original channels' states, and still requires a fresh TCP bind. Both focused loopback tests passed.
 
 The final bounded offline check passed (36 Desktop, 1,243 Core, 12 Cloud Swift tests reported including skipped opt-ins, 183 Node and 70 Bun); Python passed separately (59). This is evidence for the bounded configuration, not a diagnosis of each previous timing failure or a claim of reliability at unrestricted width.
+
+## Unified installer (unreleased)
+
+Built an unsigned local development package using the unchanged 0.26.0 source version, not the hosted release. Installer choice inspection showed mandatory Desktop and CLI, with LinuxPod helpers selectable and initially off. Full expansion verified the two receipt identifiers, scripts, versions, ARM64 app signature, helper manifest and byte equality with archive CLI and helpers. The signing handoff round-tripped the Desktop executable too. Temporary targets exercised clean and conflicting preinstall paths. No system installation, hosted upgrade, Developer ID signing, notarization or GUI launch was performed.
+
+**Permissions regression.** A private build umask and metadata-preserving copies put a root-owned 0700 app and 0600 metadata in the first bill of materials. Signature checks alone missed that ordinary users would lack access. The new verifier rejected a private dependency license in that package. Staging now normalizes modes without modifying the sources. The rebuilt package passed; the bill of materials showed 0755 for the app directory and executable and 0644 for Info.plist. The negative fixture uses a compiled arm64 stub because the local system true executable has arm64e instead of arm64.
 
 ## Signing job isolation (unreleased)
 
