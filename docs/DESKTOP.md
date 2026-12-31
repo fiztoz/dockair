@@ -21,6 +21,18 @@ Select a row for details. Returning to Overview stops detail polling. Changing t
 
 Select a DockAir container to see its state, full ID, CPU percentage (can exceed 100%), memory in MiB and the last 200 log lines, capped at 256 KiB of combined output. Standard output and error are collected separately, not chronologically merged. The app polls about two seconds after each refresh and keeps up to 90 samples for the current selection. It does not request unsupported log timestamps. Confirm Start or Stop only for the intended container. The app looks up its identity and state again before sending the action. It does not control Kubernetes nodes, isolated jobs, cloud VMs or unrelated Apple containers.
 
+## Manage resources (unreleased)
+
+Select a container and open **Actions** for **Inspect**, **Restart** (running) or **Remove** (created or exited). Inspect shows selected fields, including guest mount destinations, not raw environment, command arguments or host paths. Container removal drops the writable layer without requesting volume deletion.
+
+Use the sidebar for **Images**, **Volumes** and **Networks**. Select a row to inspect it, and use **⌘R** for a new snapshot. Changes require confirmation. Missing or malformed image reference arrays cannot authorize deletion. After any error, refresh before trying again: the gateway may have completed the operation even if the reply was lost.
+
+- **Images:** one row per full ID. Inspect lists aliases. Enter a repository and optional tag for **Pull** or **Tag Selected**. Either can replace a tag. Removal uses the ID and is restricted to a single matching tag and at most one digest. The Apple image store is shared; removal affects other clients too. Do not retag during removal: a reference added between inspection and removal by ID could also be removed.
+- **Volumes:** create local volumes by name. Removal permanently deletes data and is offered only for local volumes with a Desktop UUID label, no custom options and no Compose project label. The marker helps detect replacement, not prove ownership. Docker deletes by name; avoid concurrent changes from another client.
+- **Networks:** create ordinary bridge networks. Inspect a user network to connect a created, never-started container or remove an empty network. The default bridge and Compose project networks are read-only here. Disconnect is unsupported; recreate the container with the required networks instead.
+
+The client never requests force removal or pruning. Reinspection narrows races but cannot make separate Docker calls atomic. CLI requests are bounded; a timed-out pull may still complete.
+
 ## View in Orchard
 
 If you have a compatible [Orchard](https://github.com/andrew-waters/orchard) installed at /Applications/Orchard.app, select **View in Orchard**. The app looks for a single native container with the matching `io.dockair.id` label and opens [Orchard’s container URL](https://github.com/andrew-waters/orchard/blob/main/Orchard/Services/DeepLink.swift) in that specific application. A Docker rename does not necessarily change the native ID. Missing, ambiguous and unsafe identities are refused. The handoff sends only the native ID; it does not share the Docker socket, launch a service or configure Orchard. Use DockAir for changes so its ownership records stay consistent.

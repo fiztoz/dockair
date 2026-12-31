@@ -8,6 +8,10 @@ The first bounded run passed the three earlier failures but reported EADDRINUSE 
 
 The final bounded offline check passed (36 Desktop, 1,243 Core, 12 Cloud Swift tests reported including skipped opt-ins, 183 Node and 70 Bun); Python passed separately (59). This is evidence for the bounded configuration, not a diagnosis of each previous timing failure or a claim of reliability at unrestricted width.
 
+## Desktop management (unreleased)
+
+Offline request fixtures exercise restart and non-force removal, allowlisted container inspection, tag changes, volume markers and concurrent replacement, and network/created-container checks. A real Docker CLI against a temporary scripted Unix socket returned the expected list fields (71-character image ID, volume name, 64-character network ID). This is not evidence of live resource mutation or SwiftUI interaction.
+
 ## Desktop overview (unreleased)
 
 The first selection regression reproduced automatic log reads on launch and after a same-name replacement. Offline model tests now cover explicit selection, replacement, empty versus failed inventory, stale refresh ordering, mixed states and search. The window and menu have compiled but have not been exercised interactively. The earlier native result predates this change.

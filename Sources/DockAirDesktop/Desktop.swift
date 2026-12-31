@@ -19,6 +19,7 @@ struct DockAirDesktopApp: App {
 @MainActor
 struct ContentView: View {
     @Bindable var fleet: Fleet
+    @State private var section: ResourceKind?
     var body: some View {
         NavigationSplitView {
             sidebar
@@ -28,8 +29,10 @@ struct ContentView: View {
         .frame(minWidth: 880, minHeight: 600)
         .task(id: fleet.selected) { await fleet.watch() }
         .toolbar {
-            Button("Refresh", systemImage: "arrow.clockwise") { Task { await fleet.refresh() } }
-                .keyboardShortcut("r").disabled(fleet.busy)
+            if section == nil {
+                Button("Refresh", systemImage: "arrow.clockwise") { Task { await fleet.refresh() } }
+                    .keyboardShortcut("r").disabled(fleet.busy)
+            }
         }
         .alert(
             "Container action failed",
@@ -43,6 +46,9 @@ struct ContentView: View {
     private var sidebar: some View {
         List(selection: route) {
             Label("Overview", systemImage: "square.grid.2x2").tag("overview")
+            ForEach(ResourceKind.allCases) { kind in
+                Label(kind.title, systemImage: kind.symbol).tag(kind.rawValue)
+            }
             Section("Containers") {
                 if let status = fleet.sidebarStatus {
                     Label(status, systemImage: fleet.problem == nil ? "shippingbox" : "exclamationmark.triangle")
@@ -72,15 +78,18 @@ struct ContentView: View {
     // Container IDs are full hex strings; the overview route cannot alias one.
     private var route: Binding<String?> {
         Binding(
-            get: { fleet.selected ?? "overview" },
+            get: { section?.rawValue ?? fleet.selected ?? "overview" },
             set: { value in
                 guard !fleet.busy else { return }
-                fleet.selected = value == "overview" ? nil : value
+                section = value.flatMap(ResourceKind.init(rawValue:))
+                fleet.selected = section != nil || value == "overview" ? nil : value
             })
     }
 
     @ViewBuilder private var detail: some View {
-        if let machine = fleet.current {
+        if let section {
+            ResourceBrowser(kind: section, fleet: fleet).id(section)
+        } else if let machine = fleet.current {
             MachineDetail(fleet: fleet, machine: machine).id(machine.id)
         } else {
             InventoryDashboard(fleet: fleet)
@@ -93,6 +102,7 @@ struct MachineDetail: View {
     let fleet: Fleet
     let machine: Machine
     @State private var pendingAction: PendingAction?
+    @State private var inspecting = false
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
             header
@@ -112,25 +122,27 @@ struct MachineDetail: View {
         .padding(20)
         .navigationTitle(machine.name)
         .alert(
-            pendingAction.map { "\($0.verb) Machine?" } ?? "Confirm", isPresented: confirmationPresented,
+            pendingAction.map { "\($0.action.verb) container?" } ?? "Confirm", isPresented: confirmationPresented,
             presenting: pendingAction
-        ) { action in
-            Button(action.verb, role: action == .stop ? .destructive : nil) {
+        ) { pending in
+            Button(pending.action.verb, role: pending.action == .start ? nil : .destructive) {
                 pendingAction = nil
-                guard machine.running == (action == .stop) else { return }
-                Task { await fleet.change(machine) }
+                Task { await fleet.change(pending.machine, action: pending.action) }
             }
             Button("Cancel", role: .cancel) { pendingAction = nil }
-        } message: { action in
-            Text("\(action.verb) \(machine.name) (\(machine.id))?")
+        } message: { pending in
+            Text(
+                "\(pending.action.verb) \(pending.machine.name) (\(pending.machine.id))?\(pending.action == .remove ? " This deletes its writable layer, not its volumes." : "")"
+            )
         }
+        .sheet(isPresented: $inspecting) { ContainerInspection(fleet: fleet, machine: machine) }
     }
     private var header: some View {
         HStack(alignment: .top, spacing: 12) {
             VStack(alignment: .leading, spacing: 4) {
                 Text(machine.name).font(.title2.weight(.semibold)).accessibilityAddTraits(.isHeader)
                 Text(machine.image).font(.callout).foregroundStyle(.secondary).lineLimit(1)
-                Text("\(machine.running ? "Running" : "Stopped") · \(machine.status)")
+                Text("\(machine.state.capitalized) · \(machine.status)")
                     .font(.caption.weight(.medium))
                     .foregroundStyle(machine.running ? Color.green : Color.secondary)
                 Text(machine.id).font(.caption.monospaced()).foregroundStyle(.secondary).textSelection(.enabled)
@@ -138,6 +150,16 @@ struct MachineDetail: View {
             Spacer(minLength: 12)
             if fleet.busy { ProgressView().controlSize(.small).accessibilityLabel("Updating") }
             startStopButton
+            Menu("Actions", systemImage: "ellipsis.circle") {
+                Button("Inspect…") { inspecting = true }
+                if machine.running {
+                    Button("Restart…") { pendingAction = PendingAction(machine: machine, action: .restart) }
+                } else if machine.controllable {
+                    Button("Remove…", role: .destructive) {
+                        pendingAction = PendingAction(machine: machine, action: .remove)
+                    }
+                }
+            }.labelStyle(.iconOnly).disabled(fleet.busy)
             if orchardInstalled {
                 Button("View in Orchard", systemImage: "arrow.up.forward.app") {
                     Task {
@@ -155,10 +177,12 @@ struct MachineDetail: View {
         }
     }
     private var startStopButton: some View {
-        let action: PendingAction = machine.running ? .stop : .start
-        return Button(action.verb, systemImage: action.symbol) { pendingAction = action }
-            .buttonStyle(.borderedProminent).tint(machine.running ? Color.red : Color.accentColor)
-            .disabled(fleet.busy || !machine.controllable).accessibilityLabel("\(action.verb) \(machine.name)")
+        let action: Fleet.Action = machine.running ? .stop : .start
+        return Button(action.verb, systemImage: machine.running ? "stop.fill" : "play.fill") {
+            pendingAction = PendingAction(machine: machine, action: action)
+        }
+        .buttonStyle(.borderedProminent).tint(machine.running ? Color.red : Color.accentColor)
+        .disabled(fleet.busy || !machine.controllable).accessibilityLabel("\(action.verb) \(machine.name)")
     }
     private var orchardURL: URL { URL(fileURLWithPath: "/Applications/Orchard.app", isDirectory: true) }
     private var orchardInstalled: Bool { FileManager.default.fileExists(atPath: orchardURL.path) }
@@ -182,10 +206,9 @@ struct MachineDetail: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
     }
 }
-private enum PendingAction: Equatable {
-    case start, stop
-    var verb: String { self == .start ? "Start" : "Stop" }
-    var symbol: String { self == .start ? "play.fill" : "stop.fill" }
+private struct PendingAction {
+    let machine: Machine
+    let action: Fleet.Action
 }
 private struct MetricChart: View {
     let title: String

@@ -183,9 +183,25 @@ struct DesktopClient: Sendable {
         }
     }
 
+    func inspect(_ machine: Machine) async throws -> ContainerFacts {
+        let data = try await request(["container", "inspect", machine.id])
+        guard current?.id == machine.id else { throw CancellationError() }
+        return try ContainerFacts(data: data, expectedID: machine.id)
+    }
+
+    enum Action: String {
+        case start, stop, restart, remove
+        var command: String { self == .remove ? "rm" : rawValue }
+        var verb: String { rawValue.capitalized }
+        func allowed(_ machine: Machine) -> Bool {
+            machine.controllable && machine.running == (self == .stop || self == .restart)
+        }
+    }
+
     /// Re-read identity and state after the user confirms. Never reverse the requested action on stale state.
-    func change(_ machine: Machine) async {
-        guard !busy, machine.controllable, current?.id == machine.id else { return }
+    func change(_ machine: Machine, action requested: Action? = nil) async {
+        let action = requested ?? (machine.running ? Action.stop : .start)
+        guard !busy, action.allowed(machine), current?.id == machine.id else { return }
         actionError = nil
         busy = true
         generation += 1
@@ -199,7 +215,7 @@ struct DesktopClient: Sendable {
                 throw APIError(409, "The container changed. Refresh and confirm again.")
             }
             try Task.checkCancellation()
-            _ = try await request([machine.running ? "stop" : "start", machine.id])
+            _ = try await request([action.command, machine.id])
             await refreshInventory()
         } catch {
             actionError = error.localizedDescription
