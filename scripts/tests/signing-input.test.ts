@@ -15,32 +15,40 @@ function isolated(run: (cwd: string) => void) {
   try { run(cwd); } finally { rmSync(cwd, { recursive: true, force: true }); }
 }
 
-test('signing input rejects mismatched metadata, unsafe paths and missing assets before extraction', () => isolated(cwd => {
+// Each independent ZIP gets its own workspace and test. Starting Python for all five
+// fixtures and eight validator calls in one test exceeded Bun's deadline on hosted macOS.
+function signingFixture(cwd: string, entry: string) {
   const zip = join(cwd, 'signing.zip');
-  function fixture(entry: string) {
-    const python = `import sys, zipfile
+  const python = `import sys, zipfile
 with zipfile.ZipFile(sys.argv[1], 'w') as archive:
     archive.comment = sys.argv[2].encode('ascii')
     archive.writestr(sys.argv[3], b'fixture')`;
-    const build = Bun.spawnSync(['python3', '-IB', '-c', python, zip, revision + ':' + version, entry], { env, cwd });
-    expect(build.exitCode).toBe(0);
-    return createHash('sha256').update(readFileSync(zip)).digest('hex');
-  }
-  function reject(digest: string, message: string, commit = revision, tag = version) {
-    const check = Bun.spawnSync(['python3', '-IB', join(scripts, 'signing-input.py'), 'unpack', zip, commit, tag, digest], { cwd, env });
-    expect(check.exitCode).not.toBe(0);
+  const build = Bun.spawnSync(['python3', '-IB', '-c', python, zip, revision + ':' + version, entry], { env, cwd });
+  expect(build.exitCode).toBe(0);
+  const digest = createHash('sha256').update(readFileSync(zip)).digest('hex');
+  function reject(message: string, commit = revision, tag = version, expectedDigest = digest) {
+    const check = Bun.spawnSync(['python3', '-IB', join(scripts, 'signing-input.py'), 'unpack', zip, commit, tag, expectedDigest], { cwd, env });
+    expect(check.exitCode).toBe(1);
     expect(check.stderr.toString()).toContain(message);
     expect(existsSync(join(cwd, 'bin'))).toBe(false);
   }
-  const digest = fixture('dockair');
-  reject('b'.repeat(64), 'digest mismatch');
-  reject(digest, 'revision or version mismatch', 'b'.repeat(40));
-  reject(digest, 'revision or version mismatch', revision, '0.27.1');
-  reject(digest, 'Incomplete signing input');
-  for (const name of ['licenses/third-party/../../file', '/tmp/outside', 'unlisted', 'licenses/third-party/a\\b']) {
-    reject(fixture(name), 'Unexpected signing input entry');
-  }
+  return reject;
+}
+
+test('signing input rejects mismatched metadata and missing assets before extraction', () => isolated(cwd => {
+  const reject = signingFixture(cwd, 'dockair');
+  reject('digest mismatch', revision, version, 'b'.repeat(64));
+  reject('revision or version mismatch', 'b'.repeat(40));
+  reject('revision or version mismatch', revision, '0.27.1');
+  reject('Incomplete signing input');
 }));
+
+for (const entry of ['licenses/third-party/../../file', '/tmp/outside', 'unlisted', 'licenses/third-party/a\\b']) {
+  test(`signing input rejects entry before extraction: ${entry}`, () => isolated(cwd => {
+    const reject = signingFixture(cwd, entry);
+    reject('Unexpected signing input entry');
+  }));
+}
 
 test('developer-id verification rejects the unsigned filename before opening payloads', () => isolated(cwd => {
   for (const name of ['SHA256SUMS', `DockAir-${version}-macos-arm64.tar.gz`, `DockAir-${version}-macos-arm64-unsigned.pkg`]) {

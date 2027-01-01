@@ -1,5 +1,11 @@
 # Swift verification record
 
+## Signing-input test deadline (unreleased)
+
+The hosted macOS job in [run 53131517206](https://github.com/fiztoz/dockair/actions/runs/53131517206) reported empty stderr instead of “Unexpected signing input entry”. Bun also reported a 5,000 ms test timeout (5,018 ms elapsed). The same test had passed in 3,576 ms on the earlier hosted run. It started Python 13 times under one deadline: five ZIP fixtures and eight validator calls. The old nonzero-exit assertion did not distinguish a normal rejection from a terminated child.
+
+Locally, the old test passed in 1,140 ms. In a temporary copy with 380 ms added before each Python invocation, Bun timed out and a validator child returned `SIGTERM`, no exit code and empty stderr. The hosted log does not identify the child signal or explain the timing variation. Each ZIP now has its own test and temporary directory. With the same artificial delay, all eight rejection cases exited 1, reported the expected reason and left no `bin` directory. The production validator and test timeouts are unchanged.
+
 ## CLI-only installer preflight (unreleased)
 
 Building without `--app` and `--pod` skipped the branch that passed `--scripts` to `pkgbuild`. Tests ran the source preinstall script directly but did not check that the CLI package actually contained it. A regression in `scripts/tests/unified-installer.test.ts` built and expanded an unsigned CLI-only fixture and failed on the missing preinstall registration. Both package modes now attach a preinstall script. The CLI variant rejects an unmanaged command and a linked license destination without claiming Desktop or helper paths.
