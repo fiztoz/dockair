@@ -165,18 +165,18 @@ Review tag protections and who can modify the release workflow before authorizin
 Before enabling hosted signing:
 
 1. Protect release tags matching `v*` against unauthorized creation, updates and deletion. Require review of changes to the workflows, release scripts and build inputs. Verify the tagged revision is a reviewed commit on main.
-2. Create **Settings → Environments → production-signing** before storing credentials. Restrict deployments to release tags, require an authorized reviewer and disable bypass where available. If no trusted approval path is available, keep signing local. A workflow environment name alone does not establish protection.
-3. Store **all APPLE_ settings below on that environment only**, not as repository-wide or organization-wide secrets. Verify the selected team and local signing first. Do not export or upload any credential without explicit authorization.
+2. Create **Settings → Environments → production-signing** before storing credentials. Allow only tags matching `v*`, not branches, and disable administrator bypass. In the automated model the release owner alone may create those tags and nobody can move or delete them. There is no separate deployment approval: creating the tag authorizes use of the environment. Require a trusted independent reviewer if that model is not appropriate.
+3. Store **all seven `APPLE_` settings as environment secrets**, not variables or repository or organization secrets. Use secrets even for the certificate identities and team ID to avoid printing plain values in Actions step logs. Signing certificates in distributed products still identify the developer. Verify the selected team and local signing first. Do not export or upload any credential without explicit authorization.
 4. Set **only** `RELEASE_SIGNING` as a repository Actions variable, last. Unset means `unsigned`. In `developer-id` mode an unprotected tag, skipped or failed signing, missing credentials or rejected notarization must not produce a draft. Manual previews remain unsigned.
 
-Reviewers must check the tag and commit, changes to the signing code, the build run and its inputs before approving. The digest binds the handoff to that build; it does not establish the build itself is trustworthy.
+Before tagging, check the exact commit on `main`, changes to the signing code, the completed CI and unsigned preview runs and their inputs. A tag restriction alone does not verify commit ancestry. The digest binds the handoff to that build; it does not establish the build itself is trustworthy.
 
 | Setting | Type | Value |
 | --- | --- | --- |
 | `RELEASE_SIGNING` | Variable | `developer-id` |
-| `APPLE_APPLICATION_IDENTITY` | Variable | Full `Developer ID Application: … (TEAMID)` identity |
-| `APPLE_INSTALLER_IDENTITY` | Variable | Full `Developer ID Installer: … (TEAMID)` identity |
-| `APPLE_TEAM_ID` | Variable | Apple Developer team ID |
+| `APPLE_APPLICATION_IDENTITY` | Secret | Full `Developer ID Application: … (TEAMID)` identity |
+| `APPLE_INSTALLER_IDENTITY` | Secret | Full `Developer ID Installer: … (TEAMID)` identity |
+| `APPLE_TEAM_ID` | Secret | Apple Developer team ID |
 | `APPLE_CERTIFICATES_P12_BASE64` | Secret | Single-line Base64 of a password-protected PKCS#12 export containing both certificates and private keys |
 | `APPLE_CERTIFICATES_PASSWORD` | Secret | Password for the export |
 | `APPLE_ID` | Secret | Apple ID authorized to submit for this team |

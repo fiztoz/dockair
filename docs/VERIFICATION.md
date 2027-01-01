@@ -1,5 +1,9 @@
 # Swift verification record
 
+## Signing identity configuration (unreleased)
+
+The release workflow test failed when it found the Application identity in the plain variables context. It now checks all seven Apple settings against their matching secret names, rejects `vars.APPLE_` references and checks that only the signing step uses secrets. This is an offline YAML check. It does not confirm log masking, key import or notarization on a hosted runner.
+
 ## Signing-input test deadline (unreleased)
 
 The hosted macOS job in [run 53131517206](https://github.com/fiztoz/dockair/actions/runs/53131517206) reported empty stderr instead of “Unexpected signing input entry”. Bun also reported a 5,000 ms test timeout (5,018 ms elapsed). The same test had passed in 3,576 ms on the earlier hosted run. It started Python 13 times under one deadline: five ZIP fixtures and eight validator calls. The old nonzero-exit assertion did not distinguish a normal rejection from a terminated child.

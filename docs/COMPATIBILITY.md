@@ -28,6 +28,8 @@ Target: Apple Container **1.8.x** only (verified with signed release 1.8.0), Doc
 
 **Installer preflight (unreleased):** Both CLI-only and unified packages built from this checkout check the command and license destinations for links and unmanaged files before installation. Only the unified package checks the Desktop app, and only the optional helper component checks the LinuxPod bundle. Receipt checks do not prove file integrity.
 
+**Hosted signing (unreleased):** The protected release job reads all seven Apple settings from `production-signing` environment secrets, including the signing identities and team ID. Plain variables for those identities are not a fallback. `RELEASE_SIGNING` remains a separate repository variable. See [release setup](RELEASING.md#configure-apple-signing).
+
 ## Supported surface
 
 | Area | Implemented behavior |

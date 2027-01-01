@@ -41,6 +41,15 @@ test('only the isolated protected tag job receives signing credentials', () => {
   const privileged = sign.steps.filter((s: any) => JSON.stringify(s).includes('secrets.'));
   expect(privileged).toHaveLength(1);
   expect(privileged[0].run).toContain('signed-package.sh');
+  // Certificate names and team IDs must not appear as plain step variables in public logs.
+  const apple = [
+    'APPLE_APPLICATION_IDENTITY', 'APPLE_INSTALLER_IDENTITY', 'APPLE_TEAM_ID',
+    'APPLE_CERTIFICATES_P12_BASE64', 'APPLE_CERTIFICATES_PASSWORD', 'APPLE_ID', 'APPLE_APP_PASSWORD',
+  ];
+  for (const key of apple) {
+    expect(privileged[0].env[key]).toBe('${{ secrets.' + key + ' }}');
+  }
+  expect(JSON.stringify(jobs)).not.toContain('vars.APPLE_');
   expect(sign.steps[0].with['persist-credentials']).toBe(false);
   expect(sign.steps[0].with.ref).toBe('${{ needs.package.outputs.commit }}');
   expect(sign.steps[1].with['artifact-ids']).toBe('${{ needs.package.outputs.input_id }}');
