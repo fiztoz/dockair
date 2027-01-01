@@ -1,5 +1,18 @@
 # Swift verification record
 
+## Desktop live resource pass (unreleased)
+
+A release build of the app drove a private gateway with disposable containers, volumes and networks. Controls were pressed through Accessibility, not a physical mouse or keyboard. Cancel and confirm buttons often returned Accessibility error -25205, so each result below was checked separately with the Docker CLI.
+
+- **Containers:** Stop, Restart and Remove acted only on the chosen container. Cancelling Stop and Remove changed nothing. Restart kept the container ID and changed its start time.
+- **Volumes:** one created in the app was removed after confirmation. One created with the CLI had no Remove button.
+- **Networks:** one created in the app accepted a created container. A network with a running container had no Remove button. A network whose only member had never started showed 0 containers and did offer Remove; after confirmation the network was still there.
+- **Images:** see [Familiar image names](#familiar-image-names-unreleased). Tag Selected was not exercised.
+
+**Actions menu.** The container page's icon-only Actions menu was missing from the Accessibility tree, and background clicks at its position did not open it. SwiftPM stamps the app with SDK 26.0. A small probe app reproduced the problem on macOS 27.3.1 only with that stamp: icon-only menus were missing, while menus with a visible title were listed. Built with SDK 27.3, the same icon-only style was listed. The menu now shows its title. In the rebuilt app it was listed as a menu button, and Restart and Remove were run from it. There is no automated regression test: a hosted window that is never shown omitted even the Start button from its tree. VoiceOver itself was not tested.
+
+The test containers, networks and volumes were deleted afterward. Apple's image list matched the one saved before the pull.
+
 ## Container status text (unreleased)
 
 The live Desktop pass showed only “Up” and “Exited” because the gateway omitted the duration and exit code that Docker includes. `containerStatusReportsDurationAndExitCodeLikeMoby()` failed before the change. Companion tests cover the go-units duration boundaries, an unobserved exit and a saved exit from an earlier run. On a private gateway, the real Docker CLI then listed a container whose `sleep 3000` had finished as `Exited (0) 4 minutes ago`, and as `Up 4 seconds` after a restart. Restarting status, health suffixes and LinuxPod members were checked with fixtures only.

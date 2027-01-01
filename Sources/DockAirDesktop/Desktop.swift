@@ -164,6 +164,7 @@ struct MachineDetail: View {
             Spacer(minLength: 12)
             if fleet.busy { ProgressView().controlSize(.small).accessibilityLabel("Updating") }
             startStopButton
+            // Keep the title visible: SwiftPM stamps SDK 26.0, and macOS 27 then hides icon-only menus from Accessibility.
             Menu("Actions", systemImage: "ellipsis.circle") {
                 Button("Inspect…") { inspecting = true }
                 if machine.running {
@@ -173,7 +174,7 @@ struct MachineDetail: View {
                         pendingAction = PendingAction(machine: machine, action: .remove)
                     }
                 }
-            }.labelStyle(.iconOnly).disabled(fleet.busy)
+            }.fixedSize().disabled(fleet.busy)
             if orchardInstalled {
                 Button("View in Orchard", systemImage: "arrow.up.forward.app") {
                     Task {
