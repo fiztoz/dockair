@@ -1,7 +1,10 @@
 // Disposable GitHub-hosted Macs only. This is NOT an uninstaller for user machines.
 import { spawnSync } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
-import { lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, readlinkSync, writeFileSync } from 'node:fs';
+import {
+  closeSync, constants, fstatSync, lstatSync, mkdirSync, mkdtempSync, openSync, readFileSync,
+  readdirSync, readlinkSync, readSync, writeFileSync,
+} from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 
@@ -87,11 +90,53 @@ function inventory(root: string, payload: string, receipt: Set<string>, paths: s
   return { files, dirs };
 }
 
+// Installer's -dumplog stream need not contain the script service's output.
+// Pin the system log before each invocation. Never print its contents or scan old entries.
+function conflictEvidence(log: string, diagnostic: string, invoke: () => ReturnType<Command>) {
+  let fd: number | undefined;
+  try {
+    try { fd = openSync(log, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK); }
+    catch { /* A direct refusal still suffices if the system log isn't readable. */ }
+    const start = fd === undefined ? undefined : fstatSync(fd);
+    const result = invoke();
+    const matches = (text: string) => text.split('\n').some(line => line.trimEnd().endsWith(diagnostic));
+    const direct = matches(result.stdout) || matches(result.stderr);
+    let appended = '', state = 'unavailable';
+    if (!direct && fd !== undefined && start?.isFile()) {
+      const end = lstatSync(log, { throwIfNoEntry: false });
+      const count = (end?.size ?? 0) - start.size;
+      if (!end || end.dev !== start.dev || end.ino !== start.ino || count < 0) state = 'changed';
+      else if (count > 1024 * 1024) state = 'oversized';
+      else {
+        const bytes = Buffer.alloc(count);
+        if (readSync(fd, bytes, 0, count, start.size) !== count) state = 'short read';
+        else {
+          appended = bytes.toString('utf8');
+          state = `${count} new bytes`;
+        }
+      }
+    }
+    const source = direct ? 'installer output' : matches(appended) ? 'install.log' : undefined;
+    // Only report fixed categories and counts. Installer logs can contain private system data.
+    const summary = (text: string) => {
+      const signals = ['preinstall', 'refusing to replace unmanaged path', 'package_script_service',
+        'package scripts', 'permission denied', 'not permitted', 'not authorized', 'signature', 'failed', 'error'];
+      const lower = text.toLowerCase();
+      return signals.filter(signal => lower.includes(signal)).join(', ') || 'no known markers';
+    };
+    return { source, status: result.status, detail: `installer output: ${summary(result.stdout + result.stderr)}; ` +
+      `install.log: ${state}, ${summary(appended)}` };
+  } finally {
+    if (fd !== undefined) closeSync(fd);
+  }
+}
+
 // Tests supply a temporary filesystem and a command recorder, never a real installer.
 export function verifyLifecycle(root: string, home: string, work: string, candidate: Package, old: Package, run: Command) {
   function exec(args: string[], options?: { cwd?: string; input?: string }) {
     const result = run(args, options);
-    check(result.status === 0, `${args[0]} ${args[1]} failed (${result.status}): ${result.stderr.trim()}`);
+    const failure = args[0] === sudo[0] ? args[2] : result.stderr.trim();
+    check(result.status === 0, `${args[0]} ${args[1]} failed (${result.status}): ${failure}`);
     return result.stdout.trim();
   }
   const path = (relative: string) => join(root, relative);
@@ -134,10 +179,11 @@ export function verifyLifecycle(root: string, home: string, work: string, candid
     else exec([...sudo, '/bin/mkdir', target, sentinel]);
     const before = lstatSync(target);
     const child = linked ? undefined : lstatSync(sentinel);
-    const result = run([...sudo, installer, '-dumplog', '-pkg', file, '-target', root]);
     const diagnostic = `DockAir: refusing to replace unmanaged path: ${linked ? '/' : ''}${relative}`;
-    check(result.status === 1 && (result.stdout + result.stderr).includes(diagnostic),
-      `Missing preinstall refusal for ${relative} (status ${result.status})`);
+    const result = conflictEvidence(path('var/log/install.log'), diagnostic, () =>
+      run([...sudo, installer, '-dumplog', '-pkg', file, '-target', root]));
+    check(result.status === 1 && result.source,
+      `Missing preinstall refusal for ${relative} (status ${result.status}); ${result.detail}`);
     preserved();
     const after = lstatSync(target);
     check(before.ino === after.ino && before.dev === after.dev, `Installer replaced ${relative}`);
@@ -149,7 +195,7 @@ export function verifyLifecycle(root: string, home: string, work: string, candid
       exec([...sudo, '/bin/rmdir', sentinel, target]);
     }
     clean();
-    console.log(`Verified preinstall refusal: ${relative}`);
+    console.log(`Verified preinstall refusal: ${relative} (${result.source})`);
   }
   conflict(app, false);
   conflict(cli, true);

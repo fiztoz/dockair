@@ -1,7 +1,8 @@
 import { expect, test } from 'bun:test';
 import { createHash } from 'node:crypto';
 import {
-  chmodSync, existsSync, linkSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmdirSync, rmSync,
+  appendFileSync, chmodSync, existsSync, linkSync, lstatSync, mkdirSync, mkdtempSync, readFileSync,
+  renameSync, rmdirSync, rmSync,
   symlinkSync, unlinkSync, writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -36,6 +37,8 @@ function simulate(fault = '') {
   const root = join(work, 'volume'), home = join(work, 'home');
   const path = (relative: string) => join(root, relative);
   const events: string[] = [];
+  const log = path('var/log/install.log');
+  const refusal = 'DockAir: refusing to replace unmanaged path: ';
   function fixture(version: string) {
     const file = join(work, version + '.pkg');
     writeFileSync(file, version);
@@ -92,8 +95,18 @@ function simulate(fault = '') {
         const destination = existsSync(path(app)) ? app : '/' + cli;
         events.push(`refuse ${destination}`);
         if (fault === 'alter marker') writeFileSync(marker, 'changed');
-        return { status: fault === 'success' ? 0 : 1, stdout: '', stderr: fault === 'unrelated' ? 'disk error' :
-          `preinstall: DockAir: refusing to replace unmanaged path: ${destination}\n` };
+        const message = `installd[12]: ./preinstall: ${refusal}${destination}\n`;
+        if (fault === 'rotated') renameSync(log, log + '.old');
+        if (fault === 'truncated') writeFileSync(log, '');
+        if (fault === 'wrong path') appendFileSync(log, message.trimEnd() + '.other\n');
+        if (fault === 'oversized') appendFileSync(log, 'x'.repeat(1024 * 1024) + '\n');
+        const append = ['log only', 'rotated', 'truncated', 'oversized', 'linked log', 'log success', 'log signal'];
+        if (append.includes(fault)) appendFileSync(log, message);
+        if (append.includes(fault) || ['stale', 'wrong path', 'absent log'].includes(fault)) {
+          return { status: fault === 'log signal' ? null : fault === 'log success' ? 0 : 1,
+            stdout: '', stderr: 'installer: The install failed. private-fixture-value' };
+        }
+        return { status: fault === 'success' ? 0 : 1, stdout: '', stderr: fault === 'unrelated' ? 'disk error' : message };
       }
       const selected = args.includes('-applyChoiceChangesXML');
       if (selected) expect(readFileSync(args[args.indexOf('-applyChoiceChangesXML') + 1], 'utf8')).toContain(pod);
@@ -162,6 +175,13 @@ function simulate(fault = '') {
   };
   try {
     for (const dir of [home, path('usr/local/bin'), path('Applications')]) mkdirSync(dir, { recursive: true });
+    mkdirSync(dirname(log), { recursive: true });
+    writeFileSync(log, `old: ${refusal}${app}\nold: ${refusal}/${cli}\n`);
+    if (fault === 'linked log') {
+      renameSync(log, log + '.real');
+      symlinkSync(log + '.real', log);
+    }
+    if (fault === 'absent log' || fault === 'direct only') unlinkSync(log);
     if (fault === 'broken link') symlinkSync('missing', path(cli));
     if (fault === 'linked parent') symlinkSync('missing', path('usr/local/share'));
     if (fault === 'prior receipt') receipts.set(pod, new Set());
@@ -196,6 +216,25 @@ test('verify both package choices, removal and an in-place previous-version upgr
     `forget ${pod}`, `forget ${main}`, 'clean -> 0.26.0', '0.26.0 -> 0.27.0', `forget ${main}`,
   ]);
 });
+
+test('accept only a fresh matching Installer log refusal when -dumplog omits the script output', () => {
+  expect(simulate('log only')).toEqual(simulate('direct only'));
+});
+
+for (const fault of ['stale', 'rotated', 'truncated', 'wrong path', 'log success', 'log signal',
+  'absent log', 'linked log', 'oversized']) {
+  test(`reject ${fault} log evidence without printing private diagnostics`, () => {
+    let message = '';
+    try { simulate(fault); } catch (error) { message = String(error); }
+    expect(message).toContain('Missing preinstall refusal');
+    expect(message).toContain('installer output: failed');
+    if (fault === 'wrong path') expect(message).toContain('preinstall, refusing to replace unmanaged path');
+    if (fault === 'oversized') expect(message).toContain('install.log: oversized');
+    if (fault === 'linked log' || fault === 'absent log') expect(message).toContain('install.log: unavailable');
+    expect(message).not.toContain('private-fixture-value');
+    expect(message).not.toContain('old:');
+  });
+}
 
 for (const [fault, reason] of [
   ['prior receipt', 'Unexpected DockAir receipt'], ['broken link', 'Unexpected destination'],

@@ -31,7 +31,7 @@ repeats the install, opts into the bundled pod, and uninstalls it.
 
 The same disposable Mac runs `scripts/release/verify-installation.ts`. This is a release check, **not a general-purpose uninstaller**. Do not run it on a working Mac. It requires a GitHub-hosted Apple Silicon runner and performs these checks:
 
-1. Require both DockAir receipts and all four destinations to be absent. Test an unmanaged app and a linked CLI separately. Each must trigger the matching preinstall refusal without replacing the fixture or installing anything else.
+1. Require both DockAir receipts and all four destinations to be absent. Test an unmanaged app and a linked CLI separately. Each must trigger the matching preinstall refusal without replacing the fixture or installing anything else. Exit 1 alone is insufficient. The verifier checks the exact path in Installer output or up to 1 MiB of new entries in the disposable Mac's `/var/log/install.log` for that invocation. It reports the source or fixed diagnostic categories, not raw log text.
 2. Install the candidate with default choices. Verify Desktop and the CLI without helpers. Reinstall with helpers enabled and check the helper receipt, checksums and executable.
 3. Check installed paths against the receipts and expanded payloads before removing files and empty package directories, then forget the corresponding receipts. Confirm the destinations and receipts are absent.
 4. Install the pinned earlier CLI-only package, check its version and receipt, then install the candidate directly over it. Verify the upgraded CLI, licenses, Desktop and receipt, then repeat removal. A marker in the runner's `~/.dockair` must survive throughout.
