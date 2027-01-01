@@ -32,9 +32,10 @@ struct ResourceRow: Identifiable, Equatable, Sendable {
 struct ResourceSnapshot: Sendable, Equatable {
     static let marker = "io.dockair.desktop.volume"
     let row: ResourceRow
-    let fields: [String: String]
+    private(set) var fields: [String: String]
     private let identity: JSON
-    let removable: Bool
+    private var liveEndpoints: [String: JSON]?
+    private(set) var removable: Bool
     let connectable: Bool
 
     init(_ row: ResourceRow, data: Data) throws {
@@ -92,12 +93,30 @@ struct ResourceSnapshot: Sendable, Equatable {
             let configs = record["IPAM"]["Config"].array
             values["Subnets"] = configs.map { $0["Subnet"].string }.joined(separator: ", ")
             values["Internal"] = record["Internal"].bool ? "Yes" : "No"
-            values["Containers"] = String(record["Containers"].object.count)
-            identity = [record["Created"], record["Driver"], record["Labels"], record["IPAM"], record["Containers"]]
+            guard case .object(let endpoints) = record["Containers"] else { throw Self.changed }
+            values["Live endpoints"] = String(endpoints.count)
+            liveEndpoints = endpoints
+            identity = [record["Created"], record["Driver"], record["Labels"], record["IPAM"]]
             connectable = row.id != "dockair-default" && !project && record["Driver"].string == "bridge"
-            removable = connectable && record["Containers"] == [:]
+            removable = false
+            if connectable && !endpoints.isEmpty { values["Removal"] = "In use by a running container." }
         }
         fields = values.filter { !$0.value.isEmpty }
+    }
+
+    // Inspect lists live endpoints only. The gateway's unused filter also sees saved and native attachments.
+    fileprivate mutating func checkNetworkUsage(_ request: Fleet.Request) async throws {
+        guard connectable, liveEndpoints?.isEmpty == true else { return }
+        let result = try await request([
+            "network", "ls", "--no-trunc", "--filter", "id=" + row.id, "--filter", "dangling=true",
+            "--format", "{{.ID}}",
+        ])
+        if result.isEmpty {
+            fields["Removal"] = "Unavailable. Check for created or stopped containers using this network."
+        } else {
+            guard result == Data((row.id + "\n").utf8) || result == Data(row.id.utf8) else { throw Self.changed }
+            removable = true
+        }
     }
 
     static var changed: APIError { APIError(409, "The resource changed. Refresh and inspect it again.") }
@@ -127,7 +146,9 @@ struct ResourceCatalog: Sendable {
     func inspect(_ row: ResourceRow) async throws -> ResourceSnapshot {
         guard row.validID() else { throw ResourceSnapshot.changed }
         let data = try await request([row.kind.rawValue, "inspect", row.id])
-        return try ResourceSnapshot(row, data: data)
+        var snapshot = try ResourceSnapshot(row, data: data)
+        try await snapshot.checkNetworkUsage(request)
+        return snapshot
     }
 
     func create(_ kind: ResourceKind, name: String) async throws {

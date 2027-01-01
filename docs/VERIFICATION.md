@@ -1,5 +1,11 @@
 # Swift verification record
 
+## Desktop network removal (unreleased)
+
+The [live resource pass](#desktop-live-resource-pass-unreleased) exposed a mismatch: a never-started container reserved a network but had no live endpoint. Desktop used the empty `Containers` map from inspect as proof that removal was safe. The gateway correctly refused the request. The old Desktop test scripted an empty endpoint map even after connection and assumed removal would succeed.
+
+`desktopNetworkWithNoLiveEndpointsCanStillBeInUse` failed before the fix. Desktop now labels the count **Live endpoints** and requires an exact full ID from `network ls --no-trunc --filter id=ID --filter dangling=true --format '{{.ID}}'` before offering Remove. Reinspection after confirmation repeats the check. Scripted requests cover usage changes, malformed or missing replies, live endpoints and successful removal of an unused network. The real Docker CLI ran that query against a private gateway with a fixture runtime, not Apple Container. The check is not atomic with deletion; the gateway still makes the final decision. The corrected GUI was not retested live.
+
 ## Desktop live resource pass (unreleased)
 
 A release build of the app drove a private gateway with disposable containers, volumes and networks. Controls were pressed through Accessibility, not a physical mouse or keyboard. Cancel and confirm buttons often returned Accessibility error -25205, so each result below was checked separately with the Docker CLI.

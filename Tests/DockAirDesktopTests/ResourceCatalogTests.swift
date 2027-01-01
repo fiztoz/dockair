@@ -130,20 +130,76 @@ private func disk(_ token: String) -> String {
     #expect(await script.calls.last == ["image", "rm", imageID])
 }
 
+private let emptyEndpoints = #"[{"Id":"\#(full)","Name":"lab","Driver":"bridge","Containers":{}}]"#
+private let unusedQuery = [
+    "network", "ls", "--no-trunc", "--filter", "id=" + full, "--filter", "dangling=true", "--format", "{{.ID}}",
+]
+
+@Test func desktopNetworkWithNoLiveEndpointsCanStillBeInUse() async throws {
+    // A created container reserves the network but does not appear in inspect's Containers map.
+    let script = Script([emptyEndpoints, ""])
+    let catalog = ResourceCatalog(request: script.run)
+    let snapshot = try await catalog.inspect(network)
+    #expect(snapshot.connectable && !snapshot.removable)
+    #expect(snapshot.fields["Live endpoints"] == "0")
+    #expect(snapshot.fields["Removal"]?.contains("created") == true)
+    await #expect(throws: APIError.self) { try await catalog.remove(snapshot) }
+    #expect(await script.calls == [["network", "inspect", full], unusedQuery])
+}
+
+@Test func desktopNetworkWithLiveEndpointsNeverOffersRemoval() async throws {
+    let active = emptyEndpoints.replacingOccurrences(of: "{}", with: #"{"web":{}}"#)
+    let script = Script([active])
+    let snapshot = try await ResourceCatalog(request: script.run).inspect(network)
+    #expect(!snapshot.removable && snapshot.connectable)
+    #expect(snapshot.fields["Live endpoints"] == "1")
+    #expect(await script.calls == [["network", "inspect", full]])
+}
+
+@Test func desktopNetworkRemovalRechecksUnusedIDAfterConfirmation() async throws {
+    let inspect = ["network", "inspect", full]
+    for reply in ["", String(repeating: "b", count: 64), full + "\n" + full, String(full.prefix(12))] {
+        let script = Script([emptyEndpoints, full + "\n", emptyEndpoints, reply])
+        let catalog = ResourceCatalog(request: script.run)
+        let snapshot = try await catalog.inspect(network)
+        try #require(snapshot.removable)
+        await #expect(throws: APIError.self) { try await catalog.remove(snapshot) }
+        #expect(await script.calls == [inspect, unusedQuery, inspect, unusedQuery])
+    }
+}
+
+@Test func desktopNetworkRemovalRequiresPositiveUsageCheck() async throws {
+    let inspect = ["network", "inspect", full]
+    let failure = Script([emptyEndpoints])
+    await #expect(throws: APIError.self) { try await ResourceCatalog(request: failure.run).inspect(network) }
+    #expect(await failure.calls == [inspect, unusedQuery])
+
+    let script = Script([emptyEndpoints, full, emptyEndpoints, full + "\n", ""])
+    let catalog = ResourceCatalog(request: script.run)
+    let snapshot = try await catalog.inspect(network)
+    try await catalog.remove(snapshot)
+    #expect(await script.calls == [inspect, unusedQuery, inspect, unusedQuery, ["network", "rm", full]])
+}
+
 @Test func desktopNetworkConnectRequiresCreatedMachineAndStableNetwork() async throws {
     let row = #"{"ID":"\#(full)","Names":"web","State":"created"}"#
     let target = try #require(try Machine.list(Data(row.utf8)).first)
-    let net = #"[{"Id":"\#(full)","Name":"lab","Driver":"bridge","Containers":{}}]"#
-    let snapshot = try ResourceSnapshot(network, data: Data(net.utf8))
+    let ps = ["ps", "--all", "--no-trunc", "--format", "json"]
+    let net = emptyEndpoints
     let changed = net.replacingOccurrences(of: full, with: String(repeating: "b", count: 64))
-    let script = Script([row.replacingOccurrences(of: "created", with: "running"), row, changed, row, net, "", net, ""])
+    let script = Script([
+        net, full, row.replacingOccurrences(of: "created", with: "running"), row, changed, row, net, full, "",
+    ])
     let catalog = ResourceCatalog(request: script.run)
+    let snapshot = try await catalog.inspect(network)
     await #expect(throws: APIError.self) { try await catalog.connect(snapshot, to: target) }
     await #expect(throws: APIError.self) { try await catalog.connect(snapshot, to: target) }
     try await catalog.connect(snapshot, to: target)
-    try await catalog.remove(snapshot)
-    #expect(await script.calls[5] == ["network", "connect", full, full])
-    #expect(await script.calls.last == ["network", "rm", full])
+    #expect(
+        await script.calls == [
+            ["network", "inspect", full], unusedQuery, ps, ps, ["network", "inspect", full], ps,
+            ["network", "inspect", full], unusedQuery, ["network", "connect", full, full],
+        ])
     let builtIn = ResourceRow(kind: .network, id: "dockair-default", name: "lab", summary: "bridge")
     let bridge = try ResourceSnapshot(builtIn, data: Data(net.replacingOccurrences(of: full, with: builtIn.id).utf8))
     #expect(!bridge.removable && !bridge.connectable)
