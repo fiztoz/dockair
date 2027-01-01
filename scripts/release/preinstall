@@ -29,6 +29,7 @@ else
   check usr/local/bin/dockair io.github.fiztoz.dockair usr/local/bin/dockair
   licenses=usr/local/share/doc/dockair/licenses
   check "$licenses" io.github.fiztoz.dockair "$licenses/LICENSE"
+  if [[ "$component" == cli ]]; then exit 0; fi
   check Applications/DockAir.app io.github.fiztoz.dockair Applications/DockAir.app/Contents/MacOS/DockAir
   if [[ -e "$root/Applications/DockAir.app" ]]; then
     plist="$root/Applications/DockAir.app/Contents/Info.plist"

@@ -53,12 +53,19 @@ stage=$(mktemp -d "${TMPDIR:-/tmp}/dockair-pkg.XXXXXXXX") || die 'could not crea
 trap 'rm -rf "$stage"' EXIT HUP INT TERM
 script_dir=$(cd "$(dirname "$0")" && pwd -P)
 mkdir -p "$stage/root/usr/local/bin" "$stage/root/usr/local/share/doc/dockair/licenses"
-main=(--root "$stage/root" --identifier io.github.fiztoz.dockair --version "$version" --install-location /)
+stage_preinstall() {
+  local component=$1 dir=$2
+  mkdir "$dir"
+  /usr/bin/sed "s/^component=main$/component=$component/" "$script_dir/preinstall" > "$dir/preinstall"
+  /usr/bin/grep -qx "component=$component" "$dir/preinstall" || die 'invalid preinstall component'
+  chmod 755 "$dir/preinstall"
+}
+main=(--root "$stage/root" --identifier io.github.fiztoz.dockair --version "$version" --install-location / --scripts "$stage/main-scripts")
 components=(--package "$stage/component.pkg")
 notices=("$stage/root/usr/local/share/doc/dockair/licenses")
 if [[ -n "$app" || -n "$pod" ]]; then
   [[ -d "$app" && ! -L "$app" && -x "$app/Contents/MacOS/DockAir" ]] || die 'invalid desktop app'
-  mkdir "$stage/root/Applications" "$stage/main-scripts" "$stage/pod-scripts"
+  mkdir "$stage/root/Applications"
   desktop="$stage/root/Applications/DockAir.app"
   /usr/bin/ditto "$app" "$desktop"
   [[ -z $(/usr/bin/find "$desktop" ! -type d ! -type f -print -quit) ]] || die 'unexpected desktop link or special file'
@@ -72,14 +79,13 @@ if [[ -n "$app" || -n "$pod" ]]; then
     [[ ${APPLE_TEAM_ID:-} =~ ^[A-Z0-9]{10}$ ]] || die 'missing desktop team'
     /bin/bash "$script_dir/verify-desktop.sh" "$desktop" "$version" "$APPLE_TEAM_ID"
   fi
-  /usr/bin/install -m 755 "$script_dir/preinstall" "$stage/main-scripts/preinstall"
-  /usr/bin/sed 's/^component=main$/component=helpers/' "$script_dir/preinstall" > "$stage/pod-scripts/preinstall"
-  chmod 755 "$stage/pod-scripts/preinstall"
+  stage_preinstall main "$stage/main-scripts"
+  stage_preinstall helpers "$stage/pod-scripts"
   /usr/bin/pkgbuild --analyze --root "$stage/root" "$stage/bundles.plist"
   /usr/bin/plutil -replace 0.BundleIsRelocatable -bool NO "$stage/bundles.plist"
   /usr/bin/plutil -replace 0.BundleIsVersionChecked -bool YES "$stage/bundles.plist"
   /usr/bin/plutil -replace 0.BundleOverwriteAction -string upgrade "$stage/bundles.plist"
-  main+=(--component-plist "$stage/bundles.plist" --scripts "$stage/main-scripts")
+  main+=(--component-plist "$stage/bundles.plist")
   helpers="$stage/helpers/usr/local/libexec/dockair-pod"
   mkdir -p "$helpers"
   /usr/bin/ditto "$pod" "$helpers"
@@ -96,6 +102,8 @@ PY
   /usr/bin/pkgbuild --root "$stage/helpers" --identifier io.github.fiztoz.dockair.pod --version "$version" --install-location / --scripts "$stage/pod-scripts" "$stage/helpers.pkg"
   components+=(--package "$stage/helpers.pkg")
   notices+=(--with-pod)
+else
+  stage_preinstall cli "$stage/main-scripts"
 fi
 /usr/bin/python3 "$script_dir/collect-notices.py" "${notices[@]}"
 /usr/bin/find "$stage/root/usr/local/share/doc/dockair/licenses" -type d -exec chmod 755 {} +

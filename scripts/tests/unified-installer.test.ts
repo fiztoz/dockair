@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 
@@ -56,6 +56,49 @@ if (process.platform !== "darwin") {
   test.skip("unified installer packaging (macOS only)", () => {});
 } else {
   describe("unified installer packaging", () => {
+    test("CLI-only package guards command and licenses without claiming Desktop or helpers", () => {
+      withTempDir(dir => {
+        // Exercise the real builder before CI has resolved any Swift dependencies.
+        const scripts = join(dir, "scripts/release");
+        mkdirSync(scripts, { recursive: true });
+        for (const name of ["build-pkg.sh", "collect-notices.py", "preinstall"]) {
+          copyFileSync(join(repoRoot, "scripts/release", name), join(scripts, name));
+        }
+        mkdirSync(join(dir, ".build/checkouts"), { recursive: true });
+        mkdirSync(join(dir, "runtime/pod"), { recursive: true });
+        for (const name of ["Package.resolved", "runtime/pod/Package.resolved"]) {
+          writeFileSync(join(dir, name), JSON.stringify({ pins: [] }));
+        }
+        for (const name of ["LICENSE", "NOTICE"]) writeFileSync(join(dir, name), "fixture");
+        const output = join(dir, "cli.pkg");
+        const build = spawnSync(bashPath, [join(scripts, "build-pkg.sh"), "--binary", trueBinary,
+          "--version", "0.27.0", "--output", output], { env: restrictedEnv });
+        expect(build.status).toBe(0);
+        const expanded = join(dir, "expanded");
+        expect(spawnSync("/usr/sbin/pkgutil", ["--expand-full", output, expanded], { env: restrictedEnv }).status).toBe(0);
+        const component = join(expanded, "component.pkg");
+        expect(readFileSync(join(component, "PackageInfo"), "utf8")).toContain('<preinstall file="./preinstall"');
+        const target = join(dir, "target");
+        const preinstall = join(component, "Scripts/preinstall");
+        const run = () => spawnSync(preinstall, [output, "/", target], { env: restrictedEnv, encoding: "utf8" });
+        mkdirSync(join(target, "Applications/DockAir.app"), { recursive: true });
+        mkdirSync(join(target, "usr/local/libexec/dockair-pod"), { recursive: true });
+        expect(run().status).toBe(0);
+        const docs = join(target, "usr/local/share/doc/dockair");
+        mkdirSync(docs, { recursive: true });
+        symlinkSync(join(dir, "missing"), join(docs, "licenses"));
+        const linked = run();
+        expect(linked.status).toBe(1);
+        expect(linked.stderr).toContain("licenses");
+        rmSync(join(docs, "licenses"));
+        mkdirSync(join(target, "usr/local/bin"), { recursive: true });
+        writeFileSync(join(target, "usr/local/bin/dockair"), "unmanaged");
+        const conflict = run();
+        expect(conflict.status).toBe(1);
+        expect(conflict.stderr).toContain("usr/local/bin/dockair");
+      });
+    });
+
     test("preflight accepts a clean target and refuses existing or linked paths", () => {
       withTempDir(dir => {
         const run = () => spawnSync(bashPath, [join(repoRoot, "scripts/release/preinstall"), "fixture.pkg", "/", dir], { env: restrictedEnv });

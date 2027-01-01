@@ -26,6 +26,8 @@
 
 Target: Apple Container **1.8.x** only (verified with signed release 1.8.0), Docker Engine API **1.41–1.45**, macOS 26+ on Apple Silicon. The adapter links apple/container 1.8.0 and apple/containerization 0.60.1 and checks the running service through XPC. This is the contract of DockAir 0.25.0. DockAir 0.21.0 targets 1.7.x, 0.20.0 targets 1.6.x and 0.19.0 targets 1.3.x. [Migration checks](VERIFICATION.md#apple-container-180-migration) cover a subset of this contract; historical test results retain their original runtime versions.
 
+**Installer preflight (unreleased):** Both CLI-only and unified packages built from this checkout check the command and license destinations for links and unmanaged files before installation. Only the unified package checks the Desktop app, and only the optional helper component checks the LinuxPod bundle. Receipt checks do not prove file integrity.
+
 ## Supported surface
 
 | Area | Implemented behavior |

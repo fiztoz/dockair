@@ -1,5 +1,11 @@
 # Swift verification record
 
+## CLI-only installer preflight (unreleased)
+
+Building without `--app` and `--pod` skipped the branch that passed `--scripts` to `pkgbuild`. Tests ran the source preinstall script directly but did not check that the CLI package actually contained it. A regression in `scripts/tests/unified-installer.test.ts` built and expanded an unsigned CLI-only fixture and failed on the missing preinstall registration. Both package modes now attach a preinstall script. The CLI variant rejects an unmanaged command and a linked license destination without claiming Desktop or helper paths.
+
+With development binaries, both unsigned package variants were expanded locally. Each of the three component scripts was registered and executable. Against temporary targets, each accepted a clean target and rejected links at its own destinations only (command, licenses, app and helpers; 15 cases in total). This did not exercise a system installation or a receipted upgrade.
+
 ## Desktop network removal (unreleased)
 
 The [live resource pass](#desktop-live-resource-pass-unreleased) exposed a mismatch: a never-started container reserved a network but had no live endpoint. Desktop used the empty `Containers` map from inspect as proof that removal was safe. The gateway correctly refused the request. The old Desktop test scripted an empty endpoint map even after connection and assumed removal would succeed.

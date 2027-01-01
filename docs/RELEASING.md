@@ -5,6 +5,8 @@ later, runs the offline test suites, and produces a macOS Installer package,
 a per-user archive and `SHA256SUMS`. The archive includes the opt-in pod bundle.
 The unified system package in this checkout installs Desktop and the CLI together, with LinuxPod helpers as a separate opt-in choice. The archive remains CLI-only with optional helpers. [Installation guide](INSTALLATION.md#install-a-release-on-macos)
 
+For local CLI-only `.pkg` builds, omit both `--app` and `--pod`. The package still checks the CLI and license destinations before installation. It does not check or install the app or helper bundle. Both hosted release paths use the unified package.
+
 ## Run a preview
 
 Select `main` under **Actions → Release DockAir → Run workflow**, or start the
