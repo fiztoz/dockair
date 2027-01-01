@@ -1,5 +1,9 @@
 # Swift verification record
 
+## Container status text (unreleased)
+
+The live Desktop pass showed only “Up” and “Exited” because the gateway omitted the duration and exit code that Docker includes. `containerStatusReportsDurationAndExitCodeLikeMoby()` failed before the change. Companion tests cover the go-units duration boundaries, an unobserved exit and a saved exit from an earlier run. On a private gateway, the real Docker CLI then listed a container whose `sleep 3000` had finished as `Exited (0) 4 minutes ago`, and as `Up 4 seconds` after a restart. Restarting status, health suffixes and LinuxPod members were checked with fixtures only.
+
 ## Familiar image names (unreleased)
 
 In a live Desktop pass against a private gateway, `hello-world:latest` appeared in Images but would not open: “The resource changed.” Docker's image list shows the familiar name, while DockAir's inspect response said `docker.io/library/hello-world:latest`, so the Desktop identity check refused it. Direct gateway queries showed the same mismatch for `alpine:3.22` and `prom/prometheus:latest`, but not for an `mcr.microsoft.com` image. Every Docker Hub image was affected. The Desktop fixtures had used matching names and could not show it.

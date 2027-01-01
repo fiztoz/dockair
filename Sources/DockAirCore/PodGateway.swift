@@ -141,8 +141,10 @@ struct PodGatewayMember: Sendable {
     var summary: JSON {
         var result = containerSummary(record, nil, networks: [:])
         result["State"] = .string(state)
-        result["Status"] = .string(state == "running" ? "Up" : state.capitalized)
-        if state == "running", let health { result["Status"] = .string("Up (\(health["Status"].string))") }
+        // The pod inventory records no finish time, so a stopped member shows only its state.
+        result["Status"] = .string(
+            state == "running"
+                ? runningStatusText(started: row["startedAt"].optionalString, health: health) : state.capitalized)
         result["ImageID"] = .string(imageID)
         result["Command"] = .string(row["command"].strings.joined(separator: " "))
         result["NetworkSettings"] = dockerNetworkSettings

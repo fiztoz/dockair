@@ -519,15 +519,53 @@ func networkSettings(_ record: ContainerRecord, _ native: JSON?, networks: [Stri
     ]
 }
 
+/// go-units v0.5.0 `HumanDuration` (duration.go), which Moby uses for container status.
+func humanDuration(_ interval: TimeInterval) -> String {
+    let seconds = Int(interval)
+    let minutes = Int(interval / 60)
+    let hours = Int(interval / 3600 + 0.5)
+    if seconds < 1 { return "Less than a second" }
+    if seconds == 1 { return "1 second" }
+    if seconds < 60 { return "\(seconds) seconds" }
+    if minutes == 1 { return "About a minute" }
+    if minutes < 60 { return "\(minutes) minutes" }
+    if hours == 1 { return "About an hour" }
+    if hours < 48 { return "\(hours) hours" }
+    if hours < 24 * 7 * 2 { return "\(hours / 24) days" }
+    if hours < 24 * 30 * 2 { return "\(hours / 24 / 7) weeks" }
+    if hours < 24 * 365 * 2 { return "\(hours / 24 / 30) months" }
+    return "\(Int(interval / 3600) / 24 / 365) years"
+}
+
+func runningStatusText(started: String?, health: JSON?) -> String {
+    var status = "Up"
+    if let date = started.flatMap(parsedDate) { status += " " + humanDuration(Date().timeIntervalSince(date)) }
+    guard let health else { return status }
+    let value = health["Status"].string
+    return status + " (" + (value == "starting" ? "health: starting" : value) + ")"
+}
+
+/// Moby v26.1.0 `State.String` (container/state.go:76). An exit this daemon did not observe,
+/// or one saved from an earlier run, has no code or time to report.
+func containerStatusText(_ record: ContainerRecord, _ native: JSON?, state: String, health: JSON?) -> String {
+    let started = native?["status"]["startedDate"].optionalString
+    switch state {
+    case "running": return runningStatusText(started: started, health: health)
+    case "dead": return "Dead"
+    case "exited", "restarting":
+        let name = state == "exited" ? "Exited" : "Restarting"
+        guard record.observedStart == started, let code = record.exitCode else { return name }
+        guard let finished = record.finishedAt.flatMap(parsedDate) else { return "\(name) (\(code))" }
+        return "\(name) (\(code)) \(humanDuration(Date().timeIntervalSince(finished))) ago"
+    default: return "Created"
+    }
+}
+
 func containerSummary(_ record: ContainerRecord, _ native: JSON?, networks: [String: JSON], health: JSON? = nil) -> JSON
 {
     let state = dockerContainerState(record, native)
     let process = processFields(record, native)
-    var status =
-        state == "running"
-        ? "Up"
-        : state == "restarting" ? "Restarting" : state == "exited" ? "Exited" : state == "dead" ? "Dead" : "Created"
-    if state == "running", let health { status += " (\(health["Status"].string))" }
+    let status = containerStatusText(record, native, state: state, health: health)
     let mode = record.config["HostConfig"]["NetworkMode"].string
     return [
         "Id": .string(record.id), "Names": [.string("/" + record.name)], "Image": record.config["Image"],
