@@ -105,7 +105,7 @@ func imagePruneDefaultsToUnusedDanglingImages(prefix: String) async throws {
         #expect(
             result.entries == [
                 ["Untagged": .string(danglingDigest)], ["Deleted": .string(danglingDigest)],
-                ["Untagged": .string("docker.io/library/redis@" + pinnedDigest)], ["Deleted": .string(pinnedDigest)],
+                ["Untagged": .string("redis@" + pinnedDigest)], ["Deleted": .string(pinnedDigest)],
             ])
         #expect(result.reclaimed == 4096)
         #expect(await f.runtime.garbageCollections == 1)
@@ -149,8 +149,8 @@ func imagePruneAllKeepsImagesUsedByAnyContainerAndInfrastructure(dangling: JSON)
         let result = try imagesDeleted(try await f.prune(["dangling": dangling]))
         #expect(
             result.entries == [
-                ["Untagged": "docker.io/library/nginx:1.29"], ["Untagged": "docker.io/library/nginx:latest"],
-                ["Deleted": "sha256:nginx"], ["Untagged": "docker.io/library/postgres:18"],
+                ["Untagged": "nginx:1.29"], ["Untagged": "nginx:latest"],
+                ["Deleted": "sha256:nginx"], ["Untagged": "postgres:18"],
                 ["Deleted": "sha256:postgres"],
             ])
         #expect(

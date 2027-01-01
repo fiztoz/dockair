@@ -76,7 +76,7 @@ private func cliImageReclaimable(_ images: [JSON]) -> Int64 {
         #expect(images["sha256:redis"]?["Size"] == 130)
         #expect(images["sha256:redis"]?["SharedSize"] == 100)
         #expect(images["sha256:redis"]?["Containers"] == 0)
-        #expect(images["sha256:redis"]?["RepoTags"] == ["docker.io/library/redis:8", "docker.io/library/redis:latest"])
+        #expect(images["sha256:redis"]?["RepoTags"] == ["redis:8", "redis:latest"])
         #expect(images["sha256:solo"]?["SharedSize"] == 0)
         // Removing redis and solo frees their unique 30 + 20 bytes.
         #expect(cliImageReclaimable(usage["Images"].array) == 50)

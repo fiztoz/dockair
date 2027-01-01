@@ -120,7 +120,7 @@ func historyFixtureImage(name: String = historyFixtureName, id: String = history
         let rows = try JSON.decode(response.body).array
         #expect(rows.count == 4)
         #expect(rows.first?["Id"].string == historyFixtureID)
-        #expect(rows.first?["Tags"].strings == [historyFixtureName, "example/history:v1"])
+        #expect(rows.first?["Tags"].strings == ["example/history:v1", "history:latest"])
         #expect(rows.dropFirst().allSatisfy { $0["Id"] == "<missing>" && $0["Tags"] == .null })
         #expect(rows.map { $0["Size"].int } == [0, 222, 0, 111])
     }

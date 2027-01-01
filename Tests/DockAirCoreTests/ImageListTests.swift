@@ -58,6 +58,10 @@ private let imageListDigest = "sha256:" + String(repeating: "b", count: 64)
 private let imageListTag1 = "docker.io/library/alpine:one"
 private let imageListTag2 = "docker.io/library/alpine:two"
 private let imageListAlias = "docker.io/library/alpine@" + imageListDigest
+// Docker reports familiar names.
+private let imageListName1 = "alpine:one"
+private let imageListName2 = "alpine:two"
+private let imageListPinned = "alpine@" + imageListDigest
 
 private var sharedImageSnapshots: [JSON] {
     [imageListTag1, imageListTag2, imageListAlias].map { imageListSnapshot($0, id: imageListID) }
@@ -68,8 +72,8 @@ private var sharedImageSnapshots: [JSON] {
         let images = try await imageList(gateway)
         let image = try #require(images.count == 1 ? images.first : nil)
         #expect(image["Id"].string == imageListID)
-        #expect(image["RepoTags"].array.map(\.string) == [imageListTag1, imageListTag2])
-        #expect(image["RepoDigests"].array.map(\.string) == [imageListAlias])
+        #expect(image["RepoTags"].array.map(\.string) == [imageListName1, imageListName2])
+        #expect(image["RepoDigests"].array.map(\.string) == [imageListPinned])
     }
 }
 
@@ -96,8 +100,8 @@ private func imageListQuery(_ filters: JSON) throws -> String {
         let second = try await imageList(gateway)
         let image = try #require(second.count == 1 ? second.first : nil)
         let original = try #require(first.count == 1 ? first.first : nil)
-        #expect(image["RepoTags"].array.map(\.string) == [imageListTag1, imageListTag2])
-        #expect(image["RepoDigests"].array.map(\.string) == [imageListAlias])
+        #expect(image["RepoTags"].array.map(\.string) == [imageListName1, imageListName2])
+        #expect(image["RepoDigests"].array.map(\.string) == [imageListPinned])
         #expect(image == original)
     }
 }
@@ -108,7 +112,7 @@ private func imageListQuery(_ filters: JSON) throws -> String {
         let images = try await imageList(gateway, query: query)
         let image = try #require(images.count == 1 ? images.first : nil)
         #expect(image["RepoTags"].array.isEmpty)
-        #expect(image["RepoDigests"].array.map(\.string) == [imageListAlias])
+        #expect(image["RepoDigests"].array.map(\.string) == [imageListPinned])
         let named = try await imageList(
             gateway, query: imageListQuery(["reference": [.string(imageListAlias)], "dangling": ["false"]]))
         #expect(named.count == 1)
@@ -204,7 +208,7 @@ private func imageListQuery(_ filters: JSON) throws -> String {
     let other = "registry.example/build-test-platform:test"
     let rows = [imageListSnapshot(hub, id: imageListID), imageListSnapshot(other, id: imageListID)]
     for pattern in ["build-test-platform:test", "build-test-platform", "build-test-platform:t*", hub] {
-        #expect(imageGroupReferences(rows, matching: [pattern]).tags == [hub])
+        #expect(imageGroupReferences(rows, matching: [pattern]).tags == ["build-test-platform:test"])
     }
     #expect(imageGroupReferences(rows, matching: [other]).tags == [other])
 }
@@ -233,14 +237,14 @@ private func imageListQuery(_ filters: JSON) throws -> String {
         let images = try await imageList(gateway, query: imageListQuery(filters))
         let image = try #require(images.count == 1 ? images.first : nil)
         #expect(image["Id"].string == imageListID)
-        #expect(image["RepoTags"].array.map(\.string) == [imageListTag1, imageListTag2])
+        #expect(image["RepoTags"].array.map(\.string) == [imageListName1, imageListName2])
         let projected = try await imageList(
             gateway,
             query: imageListQuery([
                 "reference": [.string(imageListTag2), "does-not-match"], "label": ["team=core", "tier=prod"],
             ]))
         #expect(projected.count == 1)
-        #expect(projected.first?["RepoTags"].array.map(\.string) == [imageListTag2])
+        #expect(projected.first?["RepoTags"].array.map(\.string) == [imageListName2])
         #expect(projected.first?["RepoDigests"].array.isEmpty == true)
         #expect(
             try await imageList(gateway, query: imageListQuery(["reference": ["no-match*"], "label": ["team=core"]]))
@@ -278,7 +282,7 @@ private func imageListQuery(_ filters: JSON) throws -> String {
         let projected = try #require(first.first)
         #expect(projected["Created"] == unprojected["Created"])
         #expect(projected["Created"].int == 1_788_912_000)
-        #expect(projected["RepoTags"].array.map(\.string) == [imageListTag1])
+        #expect(projected["RepoTags"].array.map(\.string) == [imageListName1])
     }
     try await withImageListSnapshots([alias, representative]) { gateway in
         let second = try await imageList(gateway, query: query)

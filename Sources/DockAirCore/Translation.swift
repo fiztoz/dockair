@@ -633,13 +633,16 @@ func variantPlatform(_ variant: JSON) -> String {
 /// Docker's split of one store name: tagged names are RepoTags, digest
 /// references are RepoDigests. Docker CLI 29 drops images whose RepoTags hold
 /// a digest reference, so digest-only names must appear only in RepoDigests.
+/// Both use familiar names (`alpine:3.22`), as Moby v26.1.0 does with `FamiliarString`
+/// (api/server/router/image/image_routes.go:317-325, daemon/containerd/image_list.go:145).
 func imageRepoReferences(_ name: String) -> (tags: JSON, digests: JSON) {
     if name.isEmpty || name.contains("<none>") || name.hasPrefix("sha256:") { return ([], []) }
     let parts = name.split(separator: "@", maxSplits: 1, omittingEmptySubsequences: false).map(String.init)
-    guard parts.count == 2 else { return ([.string(name)], []) }
-    let repository = imageRepository(parts[0])
-    let tagged = repository != parts[0]
-    return (tagged ? [.string(parts[0])] : [], [.string(repository + "@" + parts[1])])
+    let named = familiarImageName(parts[0])
+    guard parts.count == 2 else { return ([.string(named)], []) }
+    let repository = imageRepository(named)
+    let tagged = repository != named
+    return (tagged ? [.string(named)] : [], [.string(repository + "@" + parts[1])])
 }
 func imageSummary(_ image: JSON) -> JSON {
     let variant = storedImageVariant(image) ?? .null

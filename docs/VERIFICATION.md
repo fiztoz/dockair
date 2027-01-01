@@ -1,5 +1,11 @@
 # Swift verification record
 
+## Familiar image names (unreleased)
+
+In a live Desktop pass against a private gateway, `hello-world:latest` appeared in Images but would not open: “The resource changed.” Docker's image list shows the familiar name, while DockAir's inspect response said `docker.io/library/hello-world:latest`, so the Desktop identity check refused it. Direct gateway queries showed the same mismatch for `alpine:3.22` and `prom/prometheus:latest`, but not for an `mcr.microsoft.com` image. Every Docker Hub image was affected. The Desktop fixtures had used matching names and could not show it.
+
+Moby 26.1.0 reports familiar names, so the gateway was corrected and the Desktop check left strict. `imageReferencesSplitTagsFromDigestsLikeDocker()` failed before the change. Tests that had expected full names, including the real Docker CLI fixtures for list, inspect and prune, now expect familiar ones. With the rebuilt gateway, the same screen opened the image, named its tag and full ID in the removal warning, and removed it. Apple's image list then matched the list saved before the pull. No other image was changed.
+
 ## Desktop safety review (unreleased)
 
 Offline fixtures reproduced three gaps: an invalid digest collection compared equal to an empty one during removal, leaving and returning to a selection allowed a delayed stop, and preflight accepted a linked license destination. The updated tests require inspection without deletion, rejection of malformed network labels, invalidation of the delayed action, and refusal of the link. A paused Compose batch also verified that a manual refresh did not interleave and no second mutation followed a selection change. Kubernetes model tests cover namespace removal, reappearance without automatic selection, and the verified Pod namespace. These tests did not drive live mutations or the GUI.

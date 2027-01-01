@@ -6,6 +6,8 @@ import { promisify } from "node:util";
 
 const [socket, docker, id, tag1, tag2, digest] = process.argv.slice(2);
 assert.ok(socket?.startsWith("/") && docker?.startsWith("/") && id && tag1 && tag2 && digest);
+// Docker shows Docker Hub names without the default registry and library prefix.
+const familiar = (name: string) => name.replace(/^docker\.io\/(library\/)?/, "");
 const cli = (...args: string[]) => promisify(execFile)(docker, ["--host", "unix://" + socket, ...args], {
   timeout: 5000, maxBuffer: 1024 * 1024,
 });
@@ -26,8 +28,8 @@ const response = await new Promise<{ status: number | undefined; body: any[] }>(
 assert.equal(response.status, 200);
 const matches = response.body.filter(image => image.Id === id);
 assert.equal(matches.length, 1);
-assert.deepEqual(matches[0].RepoTags, [tag1, tag2]);
-assert.deepEqual(matches[0].RepoDigests, [digest]);
+assert.deepEqual(matches[0].RepoTags, [tag1, tag2].map(familiar));
+assert.deepEqual(matches[0].RepoDigests, [familiar(digest)]);
 const lines = (stdout: string) => stdout.trim().split(/\r?\n/).filter(Boolean).sort();
 const format = "{{.Repository}}:{{.Tag}} {{.ID}}";
 const defaults = await cli("images", "--no-trunc", "--format", format);
