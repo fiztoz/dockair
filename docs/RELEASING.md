@@ -28,8 +28,16 @@ checksums, and runs both copies of the CLI before a draft can be created.
 On that Mac the workflow also validates the installer requirements, installs
 the archive under a temporary home and prefix, runs the installed command,
 repeats the install, opts into the bundled pod, and uninstalls it.
-The disposable runner then installs the verified `.pkg` with macOS Installer
-and checks the installed CLI, Desktop and package receipt against the release version. It then reinstalls with the helper choice enabled and verifies its receipt and checksums. This is not an upgrade from an older version.
+
+The same disposable Mac runs `scripts/release/verify-installation.ts`. This is a release check, **not a general-purpose uninstaller**. Do not run it on a working Mac. It requires a GitHub-hosted Apple Silicon runner and performs these checks:
+
+1. Require both DockAir receipts and all four destinations to be absent. Test an unmanaged app and a linked CLI separately. Each must trigger the matching preinstall refusal without replacing the fixture or installing anything else.
+2. Install the candidate with default choices. Verify Desktop and the CLI without helpers. Reinstall with helpers enabled and check the helper receipt, checksums and executable.
+3. Check installed paths against the receipts and expanded payloads before removing files and empty package directories, then forget the corresponding receipts. Confirm the destinations and receipts are absent.
+4. Install the pinned earlier CLI-only package, check its version and receipt, then install the candidate directly over it. Verify the upgraded CLI, licenses, Desktop and receipt, then repeat removal. A marker in the runner's `~/.dockair` must survive throughout.
+
+For each new candidate version, update `baseline()` and its tests with the previous published package version and independently verified SHA-256. The 0.26.0 development preview uses v0.25.0; 0.27.0 uses v0.26.0. Both baselines are unsigned CLI-only packages. Review the asset name and expected components when moving to a signed or unified baseline. A missing pin, failed download or mismatch stops verification; there is no fallback to a same-version reinstall.
+
 Native application and template runs are recorded
 separately. [Verification record](VERIFICATION.md)
 
@@ -103,8 +111,9 @@ files. The job logs identify the commit used to build those files.
 
 ## Create a release
 
-1. Set `dockAirVersion` in `Sources/DockAirCore/Version.swift` and update the
-   user-facing version and compatibility notes for the release. Merge the
+1. Set `dockAirVersion` in `Sources/DockAirCore/Version.swift`, check the
+   installer upgrade pin above and update the user-facing version and
+   compatibility notes for the release. Merge the
    intended changes to `main` and check the unsigned preview.
 2. To distribute a Developer ID signed and notarized installer, configure the
    signing settings below. With signing unset, version tags produce an

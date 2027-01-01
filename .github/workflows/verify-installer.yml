@@ -78,34 +78,11 @@ jobs:
           test "$(uname -m)" = arm64
           [[ "$(sw_vers -productVersion)" == 26.* ]]
           scripts/release/verify-downloaded.sh "$VERSION" dist
-      - name: Install the package and verify its receipt on macOS 26
+      - uses: oven-sh/setup-bun@735343b667d3e6f658f44d0eca948eb6282f2b76 # v2.0.2
+        with:
+          bun-version: '1.4.4'
+      - name: Check conflicts, clean install, helper choice, upgrade and package removal
         env:
           VERSION: ${{ steps.source.outputs.version }}
-        run: |
-          set -euo pipefail
-          sw_vers -productVersion
-          packages=(dist/*.pkg)
-          [[ ${#packages[@]} == 1 && -f "${packages[0]}" ]]
-          sudo -n /usr/sbin/installer -pkg "${packages[0]}" -target /
-          receipt_version=$(pkgutil --pkg-info-plist io.github.fiztoz.dockair | plutil -extract pkg-version raw -)
-          installed_version=$(/usr/local/bin/dockair --version)
-          [[ "$receipt_version" == "$VERSION" && "$installed_version" == "$VERSION" ]]
-          app=/Applications/DockAir.app
-          /bin/bash scripts/release/verify-desktop.sh "$app" "$VERSION"
-          pkgutil --files io.github.fiztoz.dockair | grep -Fx 'Applications/DockAir.app/Contents/MacOS/DockAir' >/dev/null
-          [[ ! -e /usr/local/libexec/dockair-pod ]]
-          echo "Installed Desktop, CLI and package receipt report $VERSION"
-          # Reinstall with the optional helpers; also exercise the existing-receipt path.
-          choices="$RUNNER_TEMP/helpers.plist"
-          plutil -create xml1 "$choices"
-          /usr/bin/python3 -IB - "$choices" <<'PY'
-          import plistlib, sys
-          with open(sys.argv[1], 'wb') as file:
-              plistlib.dump([dict(choiceIdentifier='io.github.fiztoz.dockair.pod',
-                                 choiceAttribute='selected', attributeSetting=1)], file)
-          PY
-          sudo -n /usr/sbin/installer -pkg "${packages[0]}" -applyChoiceChangesXML "$choices" -target /
-          [[ $(pkgutil --pkg-info-plist io.github.fiztoz.dockair.pod | plutil -extract pkg-version raw -) == "$VERSION" ]]
-          /bin/bash scripts/release/verify-desktop.sh "$app" "$VERSION"
-          (cd /usr/local/libexec/dockair-pod && shasum -a 256 -c SHA256SUMS)
-          test -x /usr/local/libexec/dockair-pod/PodSupervisor
+          HOST_KIND: ${{ runner.environment }}
+        run: bun scripts/release/verify-installation.ts

@@ -28,6 +28,26 @@ test('release still gates drafts on the separate macOS 26 installer test and a t
   expect(jobs.draft.if).toContain("needs.verify_macos_26.result == 'success'");
 });
 
+test('the disposable installer job checks its artifact before testing system changes', () => {
+  const installer = workflow('verify-installer');
+  expect(Object.keys(installer.jobs)).toEqual(['verify']);
+  expect(installer.permissions).toEqual({ actions: 'read', contents: 'read' });
+  const { steps, environment } = installer.jobs.verify;
+  expect(environment).toBeUndefined();
+  const lifecycle = steps.findIndex((s: any) => s.run?.includes('verify-installation.ts'));
+  const checked = steps.findIndex((s: any) => s.run?.includes('verify-downloaded.sh'));
+  expect(checked).toBeGreaterThanOrEqual(0);
+  expect(lifecycle).toBeGreaterThan(checked);
+  expect(steps[lifecycle].env.HOST_KIND).toBe('${{ runner.environment }}');
+  expect(steps[lifecycle].env.VERSION).toBe('${{ steps.source.outputs.version }}');
+  expect(steps[lifecycle]['continue-on-error']).toBeUndefined();
+  expect(steps[lifecycle].if).toBeUndefined();
+  const setup = steps.findIndex((s: any) => /^oven-sh\/setup-bun@[a-f0-9]{40}$/.test(s.uses));
+  expect(setup).toBeGreaterThanOrEqual(0);
+  expect(setup).toBeLessThan(lifecycle);
+  expect(JSON.stringify(installer)).not.toContain('secrets.');
+});
+
 test('only the isolated protected tag job receives signing credentials', () => {
   const jobs = workflow('release').jobs;
   const { sign, ...others } = jobs;
