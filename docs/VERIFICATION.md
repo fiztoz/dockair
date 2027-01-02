@@ -157,6 +157,12 @@ A manual GUI pass then drove a release build of the Kubernetes screen at `fa9124
 
 Cancel and Repair in the confirmation both returned Accessibility error -25205. The cluster state above, checked separately with the CLI, is the evidence for each result. The pass did not cover a worker node, isolated jobs, named disks, other resource kinds or Repair on a damaged but running cluster. The cluster was deleted afterward.
 
+**Two-node dashboard data.** At `a0ec6e6`, a disposable cluster with one worker was created in 43 seconds. A direct-launch test app reached the Kubernetes cluster picker, but the automation session expired before cluster selection. This pass did not verify the two-node SwiftUI lists or Repair.
+
+A temporary, individually filtered Swift test called the dashboard reader on that cluster and passed in 1.563 seconds. Both v1.35.5 nodes were Ready. Read-only Diagnose reported the API server ready. The reader returned five namespaces, no Pods in the test namespace and ten running system Pods, two on the worker. It also returned a bounded CoreDNS log snapshot, a zero-replica Deployment (0/0 ready), a ClusterIP Service (8088/TCP), a Bound 64Mi persistent volume and its Bound claim. The volume used a placeholder CSI driver; no Pod mounted it and no storage I/O was tested.
+
+Checks with an explicit private kubeconfig confirmed the nodes and fixture objects. After deletion through the private store, neither VM ID resolved, the cluster record and kubeconfig were gone, and the native container, image and volume inventories matched their baselines.
+
 ## Desktop Compose (unreleased)
 
 With a cached Python image and Docker Compose 5.8.1, `nativeDesktopCompose` passed in 57.791 s. The test used a private gateway, fresh CLI configuration, pulls disabled and two network-disabled services. After removal of its temporary YAML file it discovered both services, read replica logs, restarted one service, stopped, started and stopped both, then removed the exited containers. The store was empty and no matching native containers or temporary directories remained. Run separately with `DOCKAIR_DEFAULT_NETWORK_ANCHOR=0 DOCKAIR_TEST_DESKTOP_COMPOSE=1 DOCKAIR_TEST_RUNTIME=/usr/local/bin/container make test-native FILTER=nativeDesktopCompose`. Offline fixtures cover health, one-offs, stale labels, conflicting origins, replacement during a batch and lost replies. This verifies the model, not GUI interaction.
