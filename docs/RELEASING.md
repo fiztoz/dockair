@@ -118,12 +118,14 @@ files. The job logs identify the commit used to build those files.
 2. To distribute a Developer ID signed and notarized installer, configure the
    signing settings below. With signing unset, version tags produce an
    explicitly labelled unsigned draft.
-3. Tag the tested commit with `v` followed by its three-part version. For the
-   current source version, run these from the tested checkout.
+3. Only after release authorization, confirm that `HEAD` is the reviewed `main`
+   commit that passed CI and the unsigned preview. For 0.27.0, verify the
+   preview upgraded the published 0.26.0 package. Pushing the matching tag
+   authorizes the protected signing job; do not use a test tag.
 
    ```sh
-   git tag -a v0.26.0 HEAD -m 'DockAir 0.26.0'
-   git push origin refs/tags/v0.26.0
+   git tag -a v0.27.0 HEAD -m 'DockAir 0.27.0'
+   git push origin refs/tags/v0.27.0
    ```
 
 4. The tag workflow verifies the binary version and tag target, checks the

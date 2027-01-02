@@ -1,6 +1,6 @@
 # DockAir Desktop and Orchard
 
-DockAir Desktop is an independent SwiftUI app. Build it from this checkout or use the [unreleased unified installer](INSTALLATION.md#unified-mac-installer-unreleased). Published v0.26.0 does not include it. On macOS 26+ with a running DockAir gateway and the Docker CLI:
+DockAir Desktop is an independent SwiftUI app. Build it from this checkout or use the [unreleased 0.27.0 unified installer](INSTALLATION.md#unified-mac-installer-unreleased). Published v0.26.0 does not include it. On macOS 26+ with a running DockAir gateway and the Docker CLI:
 
 ```sh
 export DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer
@@ -53,7 +53,7 @@ Select a container and open **Actions** for **Inspect**, **Restart** (running) o
 
 Use the sidebar for **Images**, **Volumes** and **Networks**. Select a row to inspect it, and use **⌘R** for a new snapshot. Changes require confirmation. Missing or malformed image reference arrays cannot authorize deletion. After any error, refresh before trying again: the gateway may have completed the operation even if the reply was lost.
 
-- **Images:** one row per full ID. Inspect lists aliases. Docker Hub images need a gateway newer than 0.26.0; with an older one, inspecting them reports that the resource changed. Enter a repository and optional tag for **Pull** or **Tag Selected**. Either can replace a tag. Removal uses the ID and is restricted to a single matching tag and at most one digest. The Apple image store is shared; removal affects other clients too. Do not retag during removal: a reference added between inspection and removal by ID could also be removed.
+- **Images:** one row per full ID. Inspect lists aliases. Docker Hub images need a 0.27.0 or later gateway; with an older one, inspecting them reports that the resource changed. Enter a repository and optional tag for **Pull** or **Tag Selected**. Either can replace a tag. Removal uses the ID and is restricted to a single matching tag and at most one digest. The Apple image store is shared; removal affects other clients too. Do not retag during removal: a reference added between inspection and removal by ID could also be removed.
 - **Volumes:** create local volumes by name. Removal permanently deletes data and is offered only for local volumes with a Desktop UUID label, no custom options and no Compose project label. The marker helps detect replacement, not prove ownership. Docker deletes by name; avoid concurrent changes from another client.
 - **Networks:** create ordinary bridge networks. Inspect a user network to connect a created, never-started container. **Live endpoints** counts active connections only. Created and stopped containers can still reserve the network. Desktop offers **Remove** only when the gateway lists the network as unused, and checks again after confirmation. The default bridge and Compose project networks are read-only here. Disconnect is unsupported; recreate the container with the required networks instead.
 

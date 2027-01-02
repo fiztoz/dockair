@@ -4,7 +4,9 @@ A working Docker Engine API gateway for **Apple Container 1.8.x** on Apple Silic
 
 DockAir is an independent project. It is not affiliated with Apple or Docker, and it is not a complete Docker Engine. The [compatibility contract](docs/COMPATIBILITY.md) is the support boundary. See [Contributing](CONTRIBUTING.md), [Security](SECURITY.md) and the [Apache License 2.0](LICENSE).
 
-This repository started as [research](docs/README.md). DockAir 0.26.0 requires **Apple Container 1.8.x** (Swift packages pinned to apple/container 1.8.0 and apple/containerization 0.60.1). For **1.7.x**, use the [DockAir 0.21.0 release](https://github.com/fiztoz/dockair/releases/tag/v0.21.0).
+This repository started as [research](docs/README.md). DockAir 0.27.0 requires **Apple Container 1.8.x** (Swift packages pinned to apple/container 1.8.0 and apple/containerization 0.60.1). For **1.7.x**, use the [DockAir 0.21.0 release](https://github.com/fiztoz/dockair/releases/tag/v0.21.0).
+
+**0.27.0 candidate (unreleased):** The [unified Mac installer](docs/INSTALLATION.md#unified-mac-installer-unreleased) includes [DockAir Desktop](docs/DESKTOP.md) and the CLI. LinuxPod helpers are optional. The gateway now uses familiar Docker Hub image names and reports container uptime and observed exit codes. Restart the updated gateway before using Desktop to inspect Docker Hub images. The published v0.26.0 package remains CLI-only.
 
 **New in 0.26.0:** [Open a local LoadBalancer](docs/KUBERNETES.md#open-a-local-loadbalancer) on loopback. The Service keeps its existing NodePorts and status. The image-pull watchdog now checks for a stall and claims the timeout under one lock.
 
