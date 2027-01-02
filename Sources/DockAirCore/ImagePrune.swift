@@ -58,7 +58,7 @@ extension Gateway {
                     try forgetImageUpdate(reference: reference, digest: digest)
                     untagged += 1
                     emit("image", "untag", digest, labels: ["name": .string(reference)])
-                    deleted.append(["Untagged": .string(reference)])
+                    deleted.append(["Untagged": .string(familiarImageName(reference))])
                 }
                 emit("image", "delete", digest)
                 deleted.append(["Deleted": .string(digest)])

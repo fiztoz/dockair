@@ -4,7 +4,9 @@ A working Docker Engine API gateway for **Apple Container 1.8.x** on Apple Silic
 
 DockAir is an independent project. It is not affiliated with Apple or Docker, and it is not a complete Docker Engine. The [compatibility contract](docs/COMPATIBILITY.md) is the support boundary. See [Contributing](CONTRIBUTING.md), [Security](SECURITY.md) and the [Apache License 2.0](LICENSE).
 
-This repository started as [research](docs/README.md). DockAir 0.26.0 requires **Apple Container 1.8.x** (Swift packages pinned to apple/container 1.8.0 and apple/containerization 0.60.1). For **1.7.x**, use the [DockAir 0.21.0 release](https://github.com/fiztoz/dockair/releases/tag/v0.21.0).
+This repository started as [research](docs/README.md). DockAir 0.27.0 requires **Apple Container 1.8.x** (Swift packages pinned to apple/container 1.8.0 and apple/containerization 0.60.1). For **1.7.x**, use the [DockAir 0.21.0 release](https://github.com/fiztoz/dockair/releases/tag/v0.21.0).
+
+**0.27.0 candidate (unreleased):** The [unified Mac installer](docs/INSTALLATION.md#unified-mac-installer-unreleased) includes [DockAir Desktop](docs/DESKTOP.md) and the CLI. LinuxPod helpers are optional. The gateway now uses familiar Docker Hub image names and reports container uptime and observed exit codes. Restart the updated gateway before using Desktop to inspect Docker Hub images. The published v0.26.0 package remains CLI-only.
 
 **New in 0.26.0:** [Open a local LoadBalancer](docs/KUBERNETES.md#open-a-local-loadbalancer) on loopback. The Service keeps its existing NodePorts and status. The image-pull watchdog now checks for a stall and claims the timeout under one lock.
 
@@ -42,7 +44,7 @@ DockAir defaults to stock Apple Container. The Compose command builds and runs s
 - [Linux Cloud Hypervisor client](docs/CLOUD.md): build `dockair-cloud` to manage one VM over a private local socket.
 - [DockAir Desktop and Orchard](docs/DESKTOP.md): monitor CPU, memory and logs, confirm start/stop, or open the selected native container in Orchard.
 
-The Linux client and desktop companion are source builds only, not included in the macOS downloads.
+The published v0.26.0 downloads do not include Desktop or the Linux client. This checkout’s [unified Mac installer](docs/INSTALLATION.md#unified-mac-installer-unreleased) packages Desktop and the CLI with optional LinuxPod helpers. The Linux client remains separate. The [native desktop](docs/DESKTOP.md) includes a menu bar, searchable overview, [Compose projects](docs/DESKTOP.md#compose-projects-unreleased), a [Kubernetes dashboard](docs/DESKTOP.md#kubernetes-unreleased), live logs, an interactive guest shell and confirmed container, image, volume and network actions.
 
 ## Install for everyday use
 
@@ -547,6 +549,8 @@ Follow-up checks separated covered-window timer delays from a guest I/O deadlock
 ## Development and verification
 
 Existing scripts and regressions use **JavaScript on Node.js 26**, with Node's built-in `node:test` runner and the same Node executable for helper subprocesses. New verification scripts and tests use **TypeScript on Bun**; CI pins Bun **1.4.4**. `.nvmrc` selects Node 26 locally (`nvm use`) and in CI. Both runtimes are required for `make check`; no npm install, editor, native VM or running builder is required for the offline suite. `make test` invokes the Swift suite; its optional real-client checks use installed CLIs. `make check-syntax` validates tracked JavaScript with Node's parse-only `--check`, rejecting other runtimes before enumerating files. `make test-scripts` runs that preflight, the JavaScript tests, and `bun test scripts/tests/*.test.ts`. Override the executable with `BUN=/path/to/bun` if needed.
+
+`make test` and `make check` limit local Swift Testing parallelism to eight on toolchains advertising `--experimental-maximum-parallelization-width`, with a serial fallback. `JOBS` controls compilation only. Explicit scheduling in `SWIFT_TEST_FLAGS` takes precedence; CI uses `--no-parallel`. The tests still exercise their own concurrent clients.
 
 **Native-test scope matters:** the unfiltered native suite below is not a read-only check. It can pull missing images, and `nativeImagePrunePrimitivesUntagOneExactReference` performs garbage collection of unreferenced blobs in Apple's shared image store. Build-enabled tests also use the shared builder/cache. When existing resources must remain unchanged, use an explicitly selected, cached-image batch instead; see the [scoped native verification record](docs/VERIFICATION.md#scoped-native-continuation-after-guided-installation).
 

@@ -32,6 +32,8 @@ function http(method, path) {
     req.end();
   });
 }
+// Docker shows Docker Hub names without the default registry and library prefix.
+const familiar = name => name.replace(/^docker\.io\/(library\/)?/, "");
 const redisDigest = redis.slice(redis.indexOf("@") + 1);
 const all = [dangling, redis, target, protectedImage, recent, infrastructure, used, alpine];
 const present = async () => {
@@ -39,7 +41,7 @@ const present = async () => {
   assert.equal(status, 200);
   // Digest-only and ID-named images appear in RepoDigests or only as Id, as in Docker.
   const names = new Set(body.flatMap(image => [...image.RepoTags, ...image.RepoDigests, image.Id]));
-  return all.map(name => names.has(name));
+  return all.map(name => names.has(familiar(name)));
 };
 const prunePath = value => "/v1.45/images/prune?filters=" + encodeURIComponent(JSON.stringify(value));
 const scoped = {
@@ -67,7 +69,7 @@ assert.deepEqual(await present(), [true, true, true, true, true, true, true, tru
 
 // The CLI sends dangling=true by default.
 const pruned = await cli("image", "prune", "--force");
-for (const line of [`untagged: ${dangling}`, `deleted: ${dangling}`, `untagged: ${redis}`, `deleted: ${redisDigest}`])
+for (const line of [`untagged: ${dangling}`, `deleted: ${dangling}`, `untagged: ${familiar(redis)}`, `deleted: ${redisDigest}`])
   assert.ok(pruned.stdout.includes(line), line);
 assert.match(pruned.stdout, /Total reclaimed space: /);
 for (const name of [target, protectedImage, recent, infrastructure, used, alpine])

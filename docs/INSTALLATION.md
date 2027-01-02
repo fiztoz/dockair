@@ -12,7 +12,7 @@ release. With both assets present, run `shasum -a 256 -c SHA256SUMS` in the
 download directory. With one asset, compare its `shasum -a 256` output to
 that file's entry.
 
-- **Mac installer.** Open the `.pkg` in Installer. It installs the CLI at
+- **Mac installer.** Open the `.pkg` in Installer. The published 0.26.0 package does not contain Desktop. It installs the CLI at
   `/usr/local/bin/dockair` for all users and license notices at
   `/usr/local/share/doc/dockair/licenses`. Rerun Installer to upgrade.
   A release built with Apple signing configured ships a Developer ID signed,
@@ -85,17 +85,19 @@ Declining runtime/Docker prerequisites still permits installing the binary for l
 
 ## Upgrading DockAir on Apple Container 1.8.x
 
-DockAir 0.26.0 includes experimental [isolated jobs](KUBERNETES.md#run-an-offline-job-in-a-separate-vm). Finish them or run `dockair k8s isolated-clean NAME` before downgrading. DockAir 0.23.0 and earlier can discard job ownership records when rewriting the cluster store. The desktop and Linux clients are separate source builds.
+**0.27.0 candidate (unreleased):** Quit Desktop before upgrading. The [unified installer](#unified-mac-installer-unreleased) updates Desktop and the system CLI together. If you also have a per-user CLI, check `type -a dockair` and `dockair --version` before restarting the gateway. Using a 0.26.0 gateway with the new app can cause Docker Hub image inspection to report that the resource changed.
 
-**Before rolling back from 0.26.0:** Do not use 0.25.0 or older to change a cluster store containing [isolated volumes](KUBERNETES.md#keep-data-across-isolated-jobs). Older writers can discard their ownership records. Keep a compatible CLI and the original data directory until all jobs are cleaned up and any disk data you need is saved. Deleting a disk destroys its contents.
+DockAir includes experimental [isolated jobs](KUBERNETES.md#run-an-offline-job-in-a-separate-vm). Finish them or run `dockair k8s isolated-clean NAME` before downgrading. DockAir 0.23.0 and earlier can discard job ownership records when rewriting the cluster store. The Linux client remains a separate source build.
 
-Restart the DockAir gateway after replacing the CLI so `dockair resources` and the new readiness checks use the same version. `dockair start` does not wait for a stopped Apple service. For supervised foreground use, `dockair serve --wait-for-runtime` retries interrupted health connections without starting Apple Container. Finish isolated-job cleanup before rollback: 0.24.0 cannot preserve the new exit-code field.
+**Before rolling back from 0.26.0 or later:** Do not use 0.25.0 or older to change a cluster store containing [isolated volumes](KUBERNETES.md#keep-data-across-isolated-jobs). Older writers can discard their ownership records. Keep a compatible CLI and the original data directory until all jobs are cleaned up and any disk data you need is saved. Deleting a disk destroys its contents.
 
-DockAir 0.26.0 keeps existing single-node Kubernetes clusters. If you create a [two-node cluster](KUBERNETES.md#add-a-dedicated-worker), do not use DockAir 0.22.2 or older to manage clusters in the same data directory. Creating or deleting a cluster with the older CLI can erase the worker's ownership record and prevent the newer CLI from starting or deleting the two-node cluster.
+Restart the DockAir gateway after replacing the CLI so Desktop and the CLI use the updated gateway. `dockair start` does not wait for a stopped Apple service. For supervised foreground use, `dockair serve --wait-for-runtime` retries interrupted health connections without starting Apple Container. Finish isolated-job cleanup before rollback: 0.24.0 cannot preserve the new exit-code field.
+
+DockAir 0.27.0 keeps existing single-node Kubernetes clusters. If you create a [two-node cluster](KUBERNETES.md#add-a-dedicated-worker), do not use DockAir 0.22.2 or older to manage clusters in the same data directory. Creating or deleting a cluster with the older CLI can erase the worker's ownership record and prevent the newer CLI from starting or deleting the two-node cluster.
 
 ## Upgrading from Apple Container 1.7.x
 
-Get the new DockAir first: download the 0.26.0 installer or archive, or run `make build` in an updated checkout. Keep the old DockAir binary and signed 1.7.1 installer available for rollback. Schedule downtime: stopping Apple's service stops running workloads. After checking for active containers, clusters and builds, stop DockAir and then Apple Container. Install the signed 1.8.0 package using macOS Installer and authenticate there. Do not reset the runtime or replace the kernel. Then start the new service:
+Get a compatible DockAir first: download the published 0.26.0 installer or archive, or run `make build` in an updated checkout. Keep the old DockAir binary and signed 1.7.1 installer available for rollback. Schedule downtime: stopping Apple's service stops running workloads. After checking for active containers, clusters and builds, stop DockAir and then Apple Container. Install the signed 1.8.0 package using macOS Installer and authenticate there. Do not reset the runtime or replace the kernel. Then start the new service:
 
 ```sh
 container system start --disable-kernel-install --timeout 30
@@ -341,6 +343,12 @@ Uninstall removes only the installer-owned command link, current pointer, receip
 
 Remove an added PATH line or saved Docker context yourself if no longer wanted. No native services are stopped by uninstall.
 
-For a system package, `pkgutil --files io.github.fiztoz.dockair` lists the installed files. To remove it, stop your gateway, remove the package-owned CLI and license directory, and forget its receipt with `sudo pkgutil --forget io.github.fiztoz.dockair`. Check the receipt and the CLI path first if another installation has replaced the command.
+### Unified Mac installer (unreleased)
+
+The package built by this checkout installs `/Applications/DockAir.app` and `/usr/local/bin/dockair` together. To use LinuxPod, select **Optional LinuxPod helpers** in Installer; these go in `/usr/local/libexec/dockair-pod`. Select the option again on upgrades to update existing helpers. Leaving it unchecked does not uninstall previously installed helpers. Check `type -a dockair` if you also have a per-user installation. The archive does not install Desktop.
+
+Quit Desktop before upgrading. The package does not configure the gateway, change Docker contexts, install Apple Container or Docker CLI, or start services. The preinstall scripts reject linked destinations and require matching receipt entries for existing app, command, license and helper locations. Existing app, license and helper directories must not contain symbolic links. They do not prove that an already receipted file hasn't been replaced. Check conflicts yourself before continuing; do not delete an unrelated installation.
+
+For a system package, `pkgutil --files io.github.fiztoz.dockair` lists the installed files. Check `pkgutil --files io.github.fiztoz.dockair.pod` separately if helpers were installed. Quit Desktop and remove only the verified package-owned app and helpers, then forget the optional receipt if removed. Do not remove user data or Apple resources. To remove it, stop your gateway, remove the package-owned CLI and license directory, and forget its receipt with `sudo pkgutil --forget io.github.fiztoz.dockair`. Check the receipt and the CLI path first if another installation has replaced the command.
 
 Maintainers can build preview installers and create draft GitHub releases using the [release workflow](RELEASING.md).

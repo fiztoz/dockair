@@ -21,20 +21,43 @@ func nativeDesktopFleet() async throws {
         "DOCKAIR_DOCKER": try executablePath("docker"), "DOCKER_CONTEXT": "unused",
     ])
     let fleet = Fleet(request: client.run)
+    defer { fleet.console.reset() }
     do {
         let id = String(
             decoding: try await client.run([
-                "run", "-d", "--network", "none", "--memory", "256m", "--cpus", "1",
-                "docker.io/library/python:3.12-alpine", "/bin/sh", "-c", "echo desktop-probe; exec sleep 90",
+                "run", "-d", "--pull", "never", "--network", "none", "--memory", "256m", "--cpus", "1",
+                "docker.io/library/python:3.12-alpine", "/bin/sh", "-c",
+                "echo desktop-probe; while [ ! -f /tmp/emit ]; do sleep 0.1; done; echo desktop-live; exec sleep 90",
             ]), as: UTF8.self
         )
         .trimmingCharacters(in: .whitespacesAndNewlines)
+        await fleet.refresh()
+        #expect(fleet.current == nil && fleet.summary?.running == 1)
+        fleet.selected = id
         await fleet.refresh()
         let running = try #require(fleet.current)
         #expect(running.id == id && running.running)
         #expect(fleet.problem == nil)
         #expect(fleet.samples.count == 1)
         #expect(fleet.logs.contains("desktop-probe"))
+        fleet.open(.logs, for: running, stream: client.stream)
+        let console = fleet.console
+        try await waitForConsole(console) { console.text.contains("desktop-probe") || !console.active }
+        try #require(console.active && !console.text.contains("desktop-live"))
+        _ = try await client.run(["exec", id, "/bin/touch", "/tmp/emit"])
+        try await waitForConsole(console) { console.text.contains("desktop-live") }
+        console.stop()
+        #expect(!console.active && console.text.contains("desktop-live"))
+        fleet.open(.shell, for: running, stream: client.stream)
+        try await waitForConsole(console) { console.interactive || !console.active }
+        try #require(console.interactive)
+        try console.send(line: "test -t 0 && test -t 1 && echo guest-$((6 * 7))")
+        try await waitForConsole(console) { console.text.contains("guest-42") || !console.active }
+        try #require(console.active && console.text.contains("guest-42"))
+        try console.send(line: "exit 17")
+        try await waitForConsole(console) { !console.active }
+        #expect(console.status == "Exited 17")
+        console.reset()
         let link = try running.orchardLink(in: await runtime.containers())
         #expect(link.absoluteString == "orchard://container/" + running.name)
         _ = try await client.run(["rename", id, "renamed-desktop-probe"])

@@ -95,11 +95,13 @@ struct DesktopClient: Sendable {
 @MainActor @Observable final class Fleet {
     typealias Request = @Sendable ([String]) async throws -> Data
     private let request: Request
+    let console = Console()
     private var generation = 0
     private(set) var machines: [Machine] = []
     var selected: String? {
         didSet {
             if selected != oldValue {
+                console.reset()
                 generation += 1
                 samples.removeAll()
                 logs = ""
@@ -112,6 +114,14 @@ struct DesktopClient: Sendable {
     private(set) var logs = ""
     private(set) var problem: String?
     private(set) var busy = false
+    var actionError: String?
+    private(set) var checkedAt: Date?
+    var summary: InventorySummary? { checkedAt == nil ? nil : InventorySummary(machines) }
+    var sidebarStatus: String? {
+        guard machines.isEmpty else { return nil }
+        if checkedAt != nil { return "No containers" }
+        return problem == nil ? "Checking containers…" : "Inventory unavailable"
+    }
 
     init(request: @escaping Request = DesktopClient().run) { self.request = request }
 
@@ -123,18 +133,30 @@ struct DesktopClient: Sendable {
     }
 
     func refresh() async {
+        guard !busy else { return }
+        await refreshInventory()
+    }
+
+    private func refreshInventory() async {
+        // A manual refresh can overtake the background poll. Only the newest result may publish.
+        generation += 1
         let ticket = generation
         do {
             let list = try await inventory()
             guard generation == ticket, !Task.isCancelled else { return }
             machines = list
-            if current == nil { selected = machines.first?.id }
+            checkedAt = Date()
+            if current == nil { selected = nil }
+            if let target = console.target, current?.name != target.name || current?.running != true {
+                console.reset()
+            }
             problem = nil
             guard let machine = current else { return }
             await update(machine)
         } catch {
             guard generation == ticket, !Task.isCancelled else { return }
             machines = []
+            checkedAt = nil
             selected = nil
             problem = error.localizedDescription
         }
@@ -144,16 +166,24 @@ struct DesktopClient: Sendable {
         try Machine.list(await request(["ps", "--all", "--no-trunc", "--format", "json"]))
     }
 
+    func open(_ mode: Console.Mode, for machine: Machine, stream: @escaping Console.Stream) {
+        guard !busy, current?.id == machine.id, current?.name == machine.name, current?.running == true else { return }
+        console.start(
+            mode, machine: machine, inventory: { [weak self] in try await self?.inventory() ?? [] }, stream: stream)
+    }
+
     private func update(_ machine: Machine) async {
         let ticket = generation
-        do {
-            let tail = try await request(["logs", "--tail", "200", machine.id])
-            guard ticket == generation, !Task.isCancelled else { return }
-            logs = String(decoding: tail, as: UTF8.self)
-        } catch {
-            guard ticket == generation, !Task.isCancelled else { return }
-            logs = ""
-            problem = error.localizedDescription
+        if console.mode == nil {
+            do {
+                let tail = try await request(["logs", "--tail", "200", machine.id])
+                guard ticket == generation, !Task.isCancelled else { return }
+                logs = String(decoding: tail, as: UTF8.self)
+            } catch {
+                guard ticket == generation, !Task.isCancelled else { return }
+                logs = ""
+                problem = error.localizedDescription
+            }
         }
         guard machine.running else { return }
         do {
@@ -166,22 +196,73 @@ struct DesktopClient: Sendable {
         }
     }
 
-    /// Re-read identity and state after the user confirms. Never reverse the requested action on stale state.
-    func change(_ machine: Machine) async {
-        guard !busy, machine.controllable, current?.id == machine.id else { return }
+    func inspect(_ machine: Machine) async throws -> ContainerFacts {
+        let data = try await request(["container", "inspect", machine.id])
+        guard current?.id == machine.id else { throw CancellationError() }
+        return try ContainerFacts(data: data, expectedID: machine.id)
+    }
+
+    enum Action: String {
+        case start, stop, restart, remove
+        var command: String { self == .remove ? "rm" : rawValue }
+        var verb: String { rawValue.capitalized }
+        func allowed(_ machine: Machine) -> Bool {
+            machine.controllable && machine.running == (self == .stop || self == .restart)
+        }
+    }
+
+    func projects() async throws -> [ComposeProject] {
+        try ComposeProject.parse(await request(ComposeProject.arguments))
+    }
+
+    func apply(_ plan: ComposeProject.Plan) async throws {
+        guard !busy, selected == nil else { throw APIError(409, "Return to Compose and confirm again.") }
         busy = true
         generation += 1
+        let ticket = generation
+        defer { busy = false }
+        var completed = Set<String>()
+        for member in plan.targets {
+            do {
+                try Task.checkCancellation()
+                let current = try await projects()
+                try plan.verify(current, completed: completed)
+                guard generation == ticket, selected == nil else { throw CancellationError() }
+                try Task.checkCancellation()
+                _ = try await request([plan.action.command, member.id])
+                completed.insert(member.id)
+            } catch {
+                throw APIError(
+                    409,
+                    "\(completed.count) of \(plan.targets.count) confirmed. Stopped at \(member.name): \(error.localizedDescription) Check current state before trying again."
+                )
+            }
+        }
+    }
+
+    /// Re-read identity and state after the user confirms. Never reverse the requested action on stale state.
+    func change(_ machine: Machine, action requested: Action? = nil) async {
+        let action = requested ?? (machine.running ? Action.stop : .start)
+        guard !busy, action.allowed(machine), current?.id == machine.id else { return }
+        console.reset()
+        actionError = nil
+        busy = true
+        generation += 1
+        let ticket = generation
         defer { busy = false }
         do {
             let live = try await inventory()
-            guard selected == machine.id, let same = live.first(where: { $0.id == machine.id }),
+            guard generation == ticket, selected == machine.id, let same = live.first(where: { $0.id == machine.id }),
                 same.state == machine.state, same.name == machine.name
             else {
                 throw APIError(409, "The container changed. Refresh and confirm again.")
             }
             try Task.checkCancellation()
-            _ = try await request([machine.running ? "stop" : "start", machine.id])
-            await refresh()
-        } catch { problem = error.localizedDescription }
+            _ = try await request([action.command, machine.id])
+            await refreshInventory()
+        } catch {
+            actionError = error.localizedDescription
+            if generation == ticket && selected == machine.id { problem = actionError }
+        }
     }
 }

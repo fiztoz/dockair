@@ -9,6 +9,9 @@ on:
       version:
         required: true
         type: string
+      signing:
+        required: true
+        type: string
   workflow_dispatch:
     inputs:
       run_id:
@@ -69,21 +72,17 @@ jobs:
       - name: Run the downloaded package and archive on the minimum supported OS
         env:
           VERSION: ${{ steps.source.outputs.version }}
+          EXPECTED_SIGNING: ${{ inputs.signing || 'unsigned' }}
         run: |
           set -euo pipefail
           test "$(uname -m)" = arm64
           [[ "$(sw_vers -productVersion)" == 26.* ]]
           scripts/release/verify-downloaded.sh "$VERSION" dist
-      - name: Install the package and verify its receipt on macOS 26
+      - uses: oven-sh/setup-bun@735343b667d3e6f658f44d0eca948eb6282f2b76 # v2.0.2
+        with:
+          bun-version: '1.4.4'
+      - name: Check conflicts, clean install, helper choice, upgrade and package removal
         env:
           VERSION: ${{ steps.source.outputs.version }}
-        run: |
-          set -euo pipefail
-          sw_vers -productVersion
-          packages=(dist/*.pkg)
-          [[ ${#packages[@]} == 1 && -f "${packages[0]}" ]]
-          sudo -n /usr/sbin/installer -pkg "${packages[0]}" -target /
-          receipt_version=$(pkgutil --pkg-info-plist io.github.fiztoz.dockair | plutil -extract pkg-version raw -)
-          installed_version=$(/usr/local/bin/dockair --version)
-          [[ "$receipt_version" == "$VERSION" && "$installed_version" == "$VERSION" ]]
-          echo "Installed CLI and package receipt both report $VERSION"
+          HOST_KIND: ${{ runner.environment }}
+        run: bun scripts/release/verify-installation.ts

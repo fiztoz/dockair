@@ -137,6 +137,32 @@ func networkListDanglingDockerClient() async throws {
                 String(decoding: res.stdout, as: UTF8.self).split(separator: "\n").map(String.init).sorted() == expected
             )
         }
+        // Desktop needs an exact ID for unused networks, not the live endpoint count from inspect.
+        let reserved = String(repeating: "a", count: 64)
+        try f.store.update { snapshot in
+            snapshot.networks[reserved] = ["ID": .string(reserved), "Name": "reserved"]
+        }
+        await f.runtime.replaceNetwork(
+            "reserved", with: ["id": "reserved", "configuration": ["labels": ["io.dockair.id": .string(reserved)]]])
+        func unused(_ id: String) async throws -> Data {
+            let result = try await docker.run(
+                [
+                    "--host", "unix://" + server.socket, "network", "ls", "--no-trunc", "--filter", "id=" + id,
+                    "--filter", "dangling=true", "--format", "{{.ID}}",
+                ], timeout: .seconds(20))
+            try #require(result.code == 0)
+            return result.stdout
+        }
+        #expect(try await unused(reserved) == Data((reserved + "\n").utf8))
+        try f.store.update { snapshot in
+            snapshot.containers["new"] = ContainerRecord(
+                id: "new", name: "new", runtimeName: "new", created: "2026-01-01T00:00:00Z",
+                config: ["NetworkingConfig": ["EndpointsConfig": ["reserved": [:]]]],
+                platform: "linux/arm64", mounts: [])
+        }
+        for id in [reserved, "id-secondary", "id-configured"] {
+            #expect(try await unused(id).isEmpty)
+        }
         await server.stop()
     } catch {
         await server.stop()

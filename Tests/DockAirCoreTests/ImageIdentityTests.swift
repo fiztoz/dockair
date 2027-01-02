@@ -9,6 +9,11 @@ private let identityTag1 = "docker.io/library/alpine:one"
 private let identityTag2 = "docker.io/library/alpine:two"
 private let identityDigest = "docker.io/library/alpine@sha256:" + String(repeating: "b", count: 64)
 private let identityOtherTag = "docker.io/library/busybox:latest"
+// Docker reports familiar names.
+private let identityName1 = "alpine:one"
+private let identityName2 = "alpine:two"
+private let identityPinned = "alpine@sha256:" + String(repeating: "b", count: 64)
+private let identityOtherName = "busybox:latest"
 
 private func identitySnapshot(_ reference: String, id: String) -> JSON {
     [
@@ -110,8 +115,8 @@ private func identityHarness(_ inventory: [JSON], _ body: (Gateway, FixtureRunti
                 try #require(response.status == 200)
                 let image = try JSON.decode(response.body)
                 #expect(image["Id"].string == identityID)
-                #expect(image["RepoTags"].array.map(\.string) == [identityTag1, identityTag2])
-                #expect(image["RepoDigests"].array.map(\.string) == [identityDigest])
+                #expect(image["RepoTags"].array.map(\.string) == [identityName1, identityName2])
+                #expect(image["RepoDigests"].array.map(\.string) == [identityPinned])
                 let snapshots = await runtime.imagesCallCount
                 let lookups = await runtime.imageLookups
                 let accounting = await runtime.diskUsageCalls
@@ -149,7 +154,7 @@ private func identityHarness(_ inventory: [JSON], _ body: (Gateway, FixtureRunti
                 image["RepoTags"].array.map(\.string)
                     == (inventory.count == 1
                         && inventory[0]["configuration"]["descriptor"]["digest"].string == identityID
-                        ? [identityTag1] : []))
+                        ? [identityName1] : []))
             #expect(image["RepoDigests"].array.isEmpty)
             let snapshots = await runtime.imagesCallCount
             let lookups = await runtime.imageLookups
@@ -235,14 +240,14 @@ private func identityHarness(_ inventory: [JSON], _ body: (Gateway, FixtureRunti
             try #require(response.status == 200)
             let image = try JSON.decode(response.body)
             #expect(image["Id"].string == identityID)
-            #expect(Set(image["RepoTags"].array.map(\.string)) == Set([identityTag1, identityTag2]))
-            #expect(Set(image["RepoDigests"].array.map(\.string)) == Set([identityDigest]))
+            #expect(Set(image["RepoTags"].array.map(\.string)) == Set([identityName1, identityName2]))
+            #expect(Set(image["RepoDigests"].array.map(\.string)) == Set([identityPinned]))
         }
         let response = await gateway.handle(try Request(method: "GET", uri: "/images/\(identityOtherTag)/json"))
         try #require(response.status == 200)
         let other = try JSON.decode(response.body)
         #expect(other["Id"].string == identityOtherID)
-        #expect(Set(other["RepoTags"].array.map(\.string)) == Set([identityOtherTag]))
+        #expect(Set(other["RepoTags"].array.map(\.string)) == Set([identityOtherName]))
         #expect(other["RepoDigests"].array.isEmpty)
     }
 }

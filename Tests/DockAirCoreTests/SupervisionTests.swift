@@ -42,6 +42,20 @@ import Testing
     #expect(HealthOptions(config)?.command == ["true"])
 }
 
+@Test func healthStartupGraceEndsAtProbeStartBoundary() throws {
+    let start = Date(timeIntervalSince1970: 1_700_000_000)
+    let options = try #require(
+        HealthOptions(["Healthcheck": ["Test": ["CMD", "probe"], "StartPeriod": 10_000_000_000, "Retries": 2]]))
+    var state = HealthState(runID: "first", started: start)
+    let failed: JSON = ["ExitCode": 1]
+    state.record(failed, options: options, probeStarted: start.addingTimeInterval(9.999))
+    #expect(state.failures == 0 && state.status == "starting")
+    state.record(failed, options: options, probeStarted: start.addingTimeInterval(10))
+    #expect(state.failures == 1 && state.status == "starting")
+    state.record(failed, options: options, probeStarted: start.addingTimeInterval(10.001))
+    #expect(state.failures == 2 && state.status == "unhealthy")
+}
+
 @Test func healthStartupGraceRecoveryAndBoundedHistory() throws {
     let start = Date()
     let options = try #require(

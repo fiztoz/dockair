@@ -101,7 +101,14 @@ def main():
         print("Usage: collect-notices.py OUTPUT_DIRECTORY [--with-pod]", file=sys.stderr)
         return 2
     try:
-        collect(Path(sys.argv[1]), len(sys.argv) == 3)
+        staged = os.environ.get('DOCKAIR_RELEASE_NOTICES')
+        if staged:
+            source = Path(staged)
+            if source != ROOT / 'bin/licenses' or not (source / 'third-party/go-standard-library/LICENSE').is_file():
+                fail('Invalid staged release notices')
+            shutil.copytree(source, Path(sys.argv[1]), dirs_exist_ok=True)
+        else:
+            collect(Path(sys.argv[1]), len(sys.argv) == 3)
     except (OSError, ValueError, KeyError, RuntimeError, subprocess.CalledProcessError) as exc:
         print("collect-notices: " + str(exc), file=sys.stderr)
         return 1

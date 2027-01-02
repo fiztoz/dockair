@@ -3,7 +3,9 @@
 The **Release DockAir** workflow builds the Apple Silicon CLI for macOS 26 or
 later, runs the offline test suites, and produces a macOS Installer package,
 a per-user archive and `SHA256SUMS`. The archive includes the opt-in pod bundle.
-The system package installs the stock CLI. [Installation guide](INSTALLATION.md#install-a-release-on-macos)
+The unified system package in this checkout installs Desktop and the CLI together, with LinuxPod helpers as a separate opt-in choice. The archive remains CLI-only with optional helpers. [Installation guide](INSTALLATION.md#install-a-release-on-macos)
+
+For local CLI-only `.pkg` builds, omit both `--app` and `--pod`. The package still checks the CLI and license destinations before installation. It does not check or install the app or helper bundle. Both hosted release paths use the unified package.
 
 ## Run a preview
 
@@ -26,8 +28,16 @@ checksums, and runs both copies of the CLI before a draft can be created.
 On that Mac the workflow also validates the installer requirements, installs
 the archive under a temporary home and prefix, runs the installed command,
 repeats the install, opts into the bundled pod, and uninstalls it.
-The disposable runner then installs the verified `.pkg` with macOS Installer
-and checks the installed CLI and package receipt against the release version.
+
+The same disposable Mac runs `scripts/release/verify-installation.ts`. This is a release check, **not a general-purpose uninstaller**. Do not run it on a working Mac. It requires a GitHub-hosted Apple Silicon runner and performs these checks:
+
+1. Require both DockAir receipts and all four destinations to be absent. Test an unmanaged app and a linked CLI separately. Each must trigger the matching preinstall refusal without replacing the fixture or installing anything else. Exit 1 alone is insufficient. The verifier checks the exact path in Installer output or up to 1 MiB of new entries in the disposable Mac's `/var/log/install.log` for that invocation. It reports the source or fixed diagnostic categories, not raw log text.
+2. Install the candidate with default choices. Verify Desktop and the CLI without helpers. Reinstall with helpers enabled and check the helper receipt, checksums and executable.
+3. Check installed paths against the receipts and expanded payloads before removing files and empty package directories, then forget the corresponding receipts. Confirm the destinations and receipts are absent.
+4. Install the pinned earlier CLI-only package, check its version and receipt, then install the candidate directly over it. Verify the upgraded CLI, licenses, Desktop and receipt, then repeat removal. A marker in the runner's `~/.dockair` must survive throughout.
+
+For each new candidate version, update `baseline()` and its tests with the previous published package version and independently verified SHA-256. The 0.26.0 development preview uses v0.25.0; 0.27.0 uses v0.26.0. Both baselines are unsigned CLI-only packages. Review the asset name and expected components when moving to a signed or unified baseline. A missing pin, failed download or mismatch stops verification; there is no fallback to a same-version reinstall.
+
 Native application and template runs are recorded
 separately. [Verification record](VERIFICATION.md)
 
@@ -101,18 +111,21 @@ files. The job logs identify the commit used to build those files.
 
 ## Create a release
 
-1. Set `dockAirVersion` in `Sources/DockAirCore/Version.swift` and update the
-   user-facing version and compatibility notes for the release. Merge the
+1. Set `dockAirVersion` in `Sources/DockAirCore/Version.swift`, check the
+   installer upgrade pin above and update the user-facing version and
+   compatibility notes for the release. Merge the
    intended changes to `main` and check the unsigned preview.
 2. To distribute a Developer ID signed and notarized installer, configure the
    signing settings below. With signing unset, version tags produce an
    explicitly labelled unsigned draft.
-3. Tag the tested commit with `v` followed by its three-part version. For the
-   current source version, run these from the tested checkout.
+3. Only after release authorization, confirm that `HEAD` is the reviewed `main`
+   commit that passed CI and the unsigned preview. For 0.27.0, verify the
+   preview upgraded the published 0.26.0 package. Pushing the matching tag
+   authorizes the protected signing job; do not use a test tag.
 
    ```sh
-   git tag -a v0.26.0 HEAD -m 'DockAir 0.26.0'
-   git push origin refs/tags/v0.26.0
+   git tag -a v0.27.0 HEAD -m 'DockAir 0.27.0'
+   git push origin refs/tags/v0.27.0
    ```
 
 4. The tag workflow verifies the binary version and tag target, checks the
@@ -133,28 +146,61 @@ Confirm private vulnerability reporting is available as described in
 
 ## Configure Apple signing
 
-Under **Settings → Secrets and variables → Actions**, set the following for
-tagged builds. The unconfigured default is `unsigned`. Selecting
-`developer-id` makes a missing credential or rejected notarization fail the
-build.
+Start locally with an active Apple Developer Program membership. For locally managed certificates, the Account Holder can [create Developer ID certificates](https://developer.apple.com/help/account/certificates/create-developer-id-certificates). Check Keychain Access → My Certificates first. Reuse a valid identity with its private key if available; a downloaded certificate alone cannot replace a missing key. Otherwise create a certificate signing request on the signing Mac, request **Developer ID Application** (app, CLI and supervisor) and **Developer ID Installer** (distribution package), then install the issued certificates on that Mac. Check for a private key under both identities. Do not use Apple Development or Mac App Distribution certificates.
+
+### Desktop signing from a checkout
+
+For a trusted checkout, set `APPLE_TEAM_ID` and the full `APPLE_APPLICATION_IDENTITY` locally as described below. Run `make desktop-app-developer-id`. It signs with Hardened Runtime and an Apple timestamp, checks the team and certificate type and writes `bin/developer-id/DockAir.app`. It does not notarize, publish or replace existing output. The default `make desktop-app` produces an ad-hoc test bundle instead. The release workflow builds its own bundle from the transferred executable; never substitute either local output.
+
+For local [notarization](https://developer.apple.com/documentation/security/notarizing-macos-software-before-distribution), use `xcrun notarytool store-credentials DockAir` interactively on your Mac with an app-specific password, not your primary password. Keep credentials in Keychain. Only when you intend to send the signed app to Apple, run these commands in a fresh output location:
+
+```sh
+cd bin/developer-id
+ditto -c -k --keepParent DockAir.app DockAir-submit.zip
+xcrun notarytool submit DockAir-submit.zip --keychain-profile DockAir --wait
+```
+
+Check for **Accepted** in the result. Stop on any other status. Only after acceptance:
+
+```sh
+xcrun stapler staple DockAir.app
+xcrun stapler validate DockAir.app
+spctl --assess --type execute --verbose DockAir.app
+ditto -c -k --keepParent DockAir.app DockAir-notarized.zip
+```
+
+### Tagged Desktop, CLI and installer signing
+
+Review tag protections and who can modify the release workflow before authorizing hosted signing. Anyone who can run arbitrary code with signing secrets could use the private keys. Never commit exports, passwords or credentials. Configure the signing switch last.
+
+Before enabling hosted signing:
+
+1. Protect release tags matching `v*` against unauthorized creation, updates and deletion. Require review of changes to the workflows, release scripts and build inputs. Verify the tagged revision is a reviewed commit on main.
+2. Create **Settings → Environments → production-signing** before storing credentials. Allow only tags matching `v*`, not branches, and disable administrator bypass. In the automated model the release owner alone may create those tags and nobody can move or delete them. There is no separate deployment approval: creating the tag authorizes use of the environment. Require a trusted independent reviewer if that model is not appropriate.
+3. Store **all seven `APPLE_` settings as environment secrets**, not variables or repository or organization secrets. Use secrets even for the certificate identities and team ID to avoid printing plain values in Actions step logs. Signing certificates in distributed products still identify the developer. Verify the selected team and local signing first. Do not export or upload any credential without explicit authorization.
+4. Set **only** `RELEASE_SIGNING` as a repository Actions variable, last. Unset means `unsigned`. In `developer-id` mode an unprotected tag, skipped or failed signing, missing credentials or rejected notarization must not produce a draft. Manual previews remain unsigned.
+
+Before tagging, check the exact commit on `main`, changes to the signing code, the completed CI and unsigned preview runs and their inputs. A tag restriction alone does not verify commit ancestry. The digest binds the handoff to that build; it does not establish the build itself is trustworthy.
 
 | Setting | Type | Value |
 | --- | --- | --- |
 | `RELEASE_SIGNING` | Variable | `developer-id` |
-| `APPLE_APPLICATION_IDENTITY` | Variable | Full `Developer ID Application: … (TEAMID)` identity |
-| `APPLE_INSTALLER_IDENTITY` | Variable | Full `Developer ID Installer: … (TEAMID)` identity |
-| `APPLE_TEAM_ID` | Variable | Apple Developer team ID |
+| `APPLE_APPLICATION_IDENTITY` | Secret | Full `Developer ID Application: … (TEAMID)` identity |
+| `APPLE_INSTALLER_IDENTITY` | Secret | Full `Developer ID Installer: … (TEAMID)` identity |
+| `APPLE_TEAM_ID` | Secret | Apple Developer team ID |
 | `APPLE_CERTIFICATES_P12_BASE64` | Secret | Single-line Base64 of a password-protected PKCS#12 export containing both certificates and private keys |
 | `APPLE_CERTIFICATES_PASSWORD` | Secret | Password for the export |
 | `APPLE_ID` | Secret | Apple ID authorized to submit for this team |
 | `APPLE_APP_PASSWORD` | Secret | App-specific password for notarization |
 
-The tagged build imports the identities into a temporary runner keychain,
+For Developer ID tags the build job stages a short-lived signing-input ZIP containing the Desktop executable, CLI, pod bundle and notices, with no keys. This intermediate artifact is not a distribution. The separate signing job checks out the tested commit, downloads the exact input artifact by ID, checks the ZIP checksum, version, revision and file set, and uses the staged licenses rather than fetching dependencies. The signing job must not run the downloaded programs. Signing and package assembly still depend on trusted code from the reviewed commit.
+
+The signing step imports the identities into a temporary runner keychain,
 signs the CLI and pod supervisor with the hardened runtime, preserves the
 supervisor's virtualization entitlement, and regenerates the pod checksums.
-It submits the binaries and signed installer to Apple. The installer is
+It submits the CLI and supervisor, then signs, notarizes and staples Desktop before building and submitting the signed unified installer. The installer is
 stapled and checked before the release checksums are written. Only the
-draft-release job has write access to repository contents.
+draft-release job has write access to repository contents. The independent macOS 26 job checks the expected signing mode and, for signed builds, the stapled installer and matching Developer ID application signatures before running the CLI. It checks Desktop stapling, team and Gatekeeper assessment before installation. The workflow does not use the local notarization profile. These hosted changes are unverified until run on GitHub.
 [Apple Developer ID distribution](https://developer.apple.com/developer-id/)
 
 ## Build and check the unsigned downloads locally
@@ -170,7 +216,8 @@ python3 -B -m unittest discover -s runtime/pod
 make pod-bundle
 version=$(bin/dockair --version)
 output=$(mktemp -d)
-scripts/release/build-pkg.sh --binary bin/dockair --version "$version" --output "$output/DockAir-$version-macos-arm64-unsigned.pkg"
+/bin/bash scripts/release/build-desktop-app.sh .build/release/dockair-desktop "$version" "$output/DockAir.app"
+scripts/release/build-pkg.sh --binary bin/dockair --app "$output/DockAir.app" --pod bin/dockair-pod --version "$version" --output "$output/DockAir-$version-macos-arm64-unsigned.pkg"
 scripts/release/package.sh "$version" bin/dockair "$output" bin/dockair-pod
 scripts/release/verify-assets.sh "$version" "$output"
 ```

@@ -74,7 +74,8 @@ import Testing
         try await eventually { await gateway.healthStates[id]?.status == "healthy" }
         let entries = try await gateway.handle(
             Request(method: "GET", uri: "/containers/json?filters=%7B%22health%22%3A%5B%22healthy%22%5D%7D"))
-        #expect(try JSON.decode(entries.body).array.first?["Status"] == "Up (healthy)")
+        let status = try JSON.decode(entries.body).array.first?["Status"].string ?? ""
+        #expect(status.wholeMatch(of: /Up (Less than a second|1 second|\d+ seconds) \(healthy\)/) != nil)
         try Data("timeout".utf8).write(to: mode, options: .atomic)
         try await eventually { await gateway.healthStates[id]?.status == "unhealthy" }
         let failed = try await inspect()["State"]["Health"]

@@ -1,5 +1,190 @@
 # Swift verification record
 
+## Signing identity configuration (unreleased)
+
+The release workflow test failed when it found the Application identity in the plain variables context. It now checks all seven Apple settings against their matching secret names, rejects `vars.APPLE_` references and checks that only the signing step uses secrets. This is an offline YAML check. It does not confirm log masking, key import or notarization on a hosted runner.
+
+## Signing-input test deadline (unreleased)
+
+The hosted macOS job in [run 53131517206](https://github.com/fiztoz/dockair/actions/runs/53131517206) reported empty stderr instead of “Unexpected signing input entry”. Bun also reported a 5,000 ms test timeout (5,018 ms elapsed). The same test had passed in 3,576 ms on the earlier hosted run. It started Python 13 times under one deadline: five ZIP fixtures and eight validator calls. The old nonzero-exit assertion did not distinguish a normal rejection from a terminated child.
+
+Locally, the old test passed in 1,140 ms. In a temporary copy with 380 ms added before each Python invocation, Bun timed out and a validator child returned `SIGTERM`, no exit code and empty stderr. The hosted log does not identify the child signal or explain the timing variation. Each ZIP now has its own test and temporary directory. With the same artificial delay, all eight rejection cases exited 1, reported the expected reason and left no `bin` directory. The production validator and test timeouts are unchanged.
+
+## CLI-only installer preflight (unreleased)
+
+Building without `--app` and `--pod` skipped the branch that passed `--scripts` to `pkgbuild`. Tests ran the source preinstall script directly but did not check that the CLI package actually contained it. A regression in `scripts/tests/unified-installer.test.ts` built and expanded an unsigned CLI-only fixture and failed on the missing preinstall registration. Both package modes now attach a preinstall script. The CLI variant rejects an unmanaged command and a linked license destination without claiming Desktop or helper paths.
+
+With development binaries, both unsigned package variants were expanded locally. Each of the three component scripts was registered and executable. Against temporary targets, each accepted a clean target and rejected links at its own destinations only (command, licenses, app and helpers; 15 cases in total). This did not exercise a system installation or a receipted upgrade.
+
+## Desktop network removal (unreleased)
+
+The [live resource pass](#desktop-live-resource-pass-unreleased) exposed a mismatch: a never-started container reserved a network but had no live endpoint. Desktop used the empty `Containers` map from inspect as proof that removal was safe. The gateway correctly refused the request. The old Desktop test scripted an empty endpoint map even after connection and assumed removal would succeed.
+
+`desktopNetworkWithNoLiveEndpointsCanStillBeInUse` failed before the fix. Desktop now labels the count **Live endpoints** and requires an exact full ID from `network ls --no-trunc --filter id=ID --filter dangling=true --format '{{.ID}}'` before offering Remove. Reinspection after confirmation repeats the check. Scripted requests cover usage changes, malformed or missing replies, live endpoints and successful removal of an unused network. The real Docker CLI ran that query against a private gateway with a fixture runtime, not Apple Container. The check is not atomic with deletion; the gateway still makes the final decision.
+
+A release build at `407b075` then ran against a private gateway with Apple Container 1.8.0. A never-started container reserved a disposable network. The CLI reported zero endpoints but listed the network as used. Desktop showed **Live endpoints: 0**, explained that created or stopped containers can reserve a network and did not offer Remove. After the private CLI removed that container, the unused filter returned the same full network ID. Refresh and reinspection exposed Remove, and the confirmation named that network and its full ID. Accessibility returned -25205 on confirmation. Without repeating the action, we verified that the network was gone from Desktop, the gateway and Apple Container. This pass did not race a new reservation against confirmation.
+
+## Desktop live resource pass (unreleased)
+
+A release build of the app drove a private gateway with disposable containers, volumes and networks. Controls were pressed through Accessibility, not a physical mouse or keyboard. Cancel and confirm buttons often returned Accessibility error -25205, so each result below was checked separately with the Docker CLI.
+
+- **Containers:** Stop, Restart and Remove acted only on the chosen container. Cancelling Stop and Remove changed nothing. Restart kept the container ID and changed its start time.
+- **Volumes:** one created in the app was removed after confirmation. One created with the CLI had no Remove button.
+- **Networks:** one created in the app accepted a created container. A network with a running container had no Remove button. A network whose only member had never started showed 0 containers and did offer Remove; after confirmation the network was still there.
+- **Images:** see [Familiar image names](#familiar-image-names-unreleased) for inspection and removal. In a separate pass at `ac0d2b9`, **Tag Selected** targeted a new, unused alias for the cached `alpine:3.22` image. Cancel left the image unchanged. Continue sent one tag request. Desktop showed both names, Docker resolved them to the same full image ID, and Apple Container showed the same digest for both. Removing only the temporary alias by name, without force, restored the original list of names and digests. Replacing an existing tag was not tested.
+
+**Actions menu.** The container page's icon-only Actions menu was missing from the Accessibility tree, and background clicks at its position did not open it. SwiftPM stamps the app with SDK 26.0. A small probe app reproduced the problem on macOS 27.3.1 only with that stamp: icon-only menus were missing, while menus with a visible title were listed. Built with SDK 27.3, the same icon-only style was listed. The menu now shows its title. In the rebuilt app it was listed as a menu button, and Restart and Remove were run from it. There is no automated regression test: a hosted window that is never shown omitted even the Start button from its tree. VoiceOver itself was not tested.
+
+The test containers, networks and volumes were deleted afterward. Apple's image list matched the one saved before the pull.
+
+## Container status text (unreleased)
+
+The live Desktop pass showed only “Up” and “Exited” because the gateway omitted the duration and exit code that Docker includes. `containerStatusReportsDurationAndExitCodeLikeMoby()` failed before the change. Companion tests cover the go-units duration boundaries, an unobserved exit and a saved exit from an earlier run. On a private gateway, the real Docker CLI then listed a container whose `sleep 3000` had finished as `Exited (0) 4 minutes ago`, and as `Up 4 seconds` after a restart. Restarting status, health suffixes and LinuxPod members were checked with fixtures only.
+
+## Familiar image names (unreleased)
+
+In a live Desktop pass against a private gateway, `hello-world:latest` appeared in Images but would not open: “The resource changed.” Docker's image list shows the familiar name, while DockAir's inspect response said `docker.io/library/hello-world:latest`, so the Desktop identity check refused it. Direct gateway queries showed the same mismatch for `alpine:3.22` and `prom/prometheus:latest`, but not for an `mcr.microsoft.com` image. Every Docker Hub image was affected. The Desktop fixtures had used matching names and could not show it.
+
+Moby 26.1.0 reports familiar names, so the gateway was corrected and the Desktop check left strict. `imageReferencesSplitTagsFromDigestsLikeDocker()` failed before the change. Tests that had expected full names, including the real Docker CLI fixtures for list, inspect and prune, now expect familiar ones. With the rebuilt gateway, the same screen opened the image, named its tag and full ID in the removal warning, and removed it. Apple's image list then matched the list saved before the pull. No other image was changed.
+
+## Desktop safety review (unreleased)
+
+Offline fixtures reproduced three gaps: an invalid digest collection compared equal to an empty one during removal, leaving and returning to a selection allowed a delayed stop, and preflight accepted a linked license destination. The updated tests require inspection without deletion, rejection of malformed network labels, invalidation of the delayed action, and refusal of the link. A paused Compose batch also verified that a manual refresh did not interleave and no second mutation followed a selection change. Kubernetes model tests cover namespace removal, reappearance without automatic selection, and the verified Pod namespace. These tests did not drive live mutations or the GUI.
+
+Rebuilt the ad-hoc app, assembled a local unsigned development installer with the existing CLI and helper binaries, and verified its expanded payload and archive smoke test without a system installation. The installer checks are not atomic with subsequent filesystem changes. No Apple signing credentials were used.
+
+## Desktop keyboard checklist (unreleased)
+
+**Typed filtering.** In the isolated release build, the driver sent keyboard events directly to the search fields, not Accessibility value writes. Typing `redis` in Overview left only the cache result in the detail list and both containers in the sidebar. Typing `absent` produced “No Results” in Compose, Networks, Images and Volumes. After Escape, the respective listings were visible again. The temporary fixture recorded only inventory reads and never used a real Docker socket. The Bun tests below cover the equivalent read-only fixture, not SwiftUI keyboard delivery.
+
+**⌘F focus fix.** The first version of Edit → Find… published the search field through `focusedSceneValue` and disabled itself when that value was missing. On Volumes, ⌘F followed by a letter typed into New volume name. A temporary in-app probe reproduced this in a visible, active, key window while that field was being edited: AppKit matched ⌘F twice, but the menu item was disabled and its action never ran. Why SwiftUI withheld the value was not established. Find now signals the visible search field through an object shared by the one main window. With the same probe, two ⌘F lookups and one direct menu action each ran the command and moved focus from the name field to Search. In a clean build without the probe, foreground Tab, ⌘F, `z` put `z` in Search and left the name empty; with `q` already typed in the name field, ⌘F, `y` put `y` in Search and left `q` unchanged. Only inventory reads reached the fixture. A later run of the same build sent foreground ⌘F on the other four screens. On Overview, with the sidebar row selected, typing `red` left only the cache result. On Compose, `q` went into Search. On Images and Networks, `a` was typed into the pull or name field first; after ⌘F, `q` went into Search and `a` was unchanged. `desktopFindFocusesSearchOnlyWhenAvailable` hosts the search modifier in a window that is never shown and checks that a Find request focuses the search field, and does not while a confirmation is pending. It failed with the focus change removed and with the availability check removed. It does not cover the menu item or ⌘F delivery. `desktopFindWaitsForContainerFailureAlert` hosts Overview and Compose and checks that Find leaves focus alone while “Container action failed” is pending, then works once it is dismissed. Both cases failed before that check was added. Images, Volumes and Networks use the same condition but are not hosted by the test.
+
+**Window lifecycle.** The window's close button stopped inventory polling while the app kept running. Launching the running app again restored one main window in the same process, and polling resumed. **Open DockAir** in the menu-bar extra worked when chosen by hand. ⌘W closed the window when pressed by hand. One earlier synthetic ⌘W had not, which was a limit of that automated run.
+
+**Menu-bar registration.** In the `ac0d2b9` pass, the disposable app’s icon was missing. Its launcher set the test paths and replaced itself with DockAir using `exec`. In a sample from that run, `MenuBarAgent` reported 59 PID-version mismatches and AppKit logged 59 status-item activation failures. The main window still worked, so inventory polling alone did not reveal the failure.
+
+A release build at `79ff032` reproduced the failures on macOS 27.3.1. With the same test bundle ID, private read-only fixture and DockAir machine code, a launcher that did nothing but `exec` DockAir produced 52 mismatches and 52 activation failures in 53 seconds. Direct launches before and after that control each created one status-item scene with no activation failures. Only `CFBundleExecutable` differed between the control and direct plists. For disposable app bundles, launch DockAir directly and supply private paths through the test copy’s `LSEnvironment`, not a wrapper. The shipped bundle already launches DockAir directly. The packaging test checks the executable name and absence of `LSEnvironment`.
+
+**Menu-bar Refresh.** Successful registration does not prove the icon was visible. The menu-bar window capture was blank and Accessibility did not identify the item. Live Refresh remains unverified: polling stopped with the window closed, but requests after reopening could not be attributed to Refresh.
+
+`desktopMenuRefreshUpdatesIdleInventory` hosts the real `InventoryMenu` in `NSHostingMenu` with a fake inventory, no window and no polling. Invoking Refresh sent exactly one additional `ps` request, advanced the check time and changed the menu from “0 of 0 running” to “1 of 1 running”. This passed in 20 fresh test processes. It tests action dispatch and the updated snapshot, not whether macOS displays the icon.
+
+For a manual pass on an available Mac, use an interactive shell in the checkout with Bun on PATH. This launches a development executable, not the installed app. Quit other development copies first. The private directory must be new and empty. Do not point this at a real profile or gateway.
+
+```sh
+(
+  set -eu
+  umask 077
+  export DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer
+  command -v bun >/dev/null
+  xcrun swift build -c release --disable-automatic-resolution --product dockair-desktop
+  tmp=$(mktemp -d)
+  tmp=$(cd "$tmp" && pwd -P)
+  printf 'Private fixture directory: %s\n' "$tmp"
+  mkdir "$tmp/data"
+  /usr/bin/install -m 700 scripts/tests/fixtures/desktop-inventory.ts "$tmp/fixture.ts"
+  export DOCKAIR_HOME="$tmp/data" DOCKAIR_DOCKER="$tmp/fixture.ts" DOCKAIR_CONTAINER=/usr/bin/false
+  "$DOCKAIR_DOCKER" --host "unix://$DOCKAIR_HOME/docker.sock" ps --all --no-trunc --format json
+  test -x "$DOCKAIR_DOCKER" && test -d "$DOCKAIR_HOME" || exit 1
+  test ! -e "$DOCKAIR_HOME/docker.sock" || exit 1
+  .build/release/dockair-desktop
+)
+```
+
+1. Verify only `store-web-1` and `store-cache-1` appear. Click Overview in the sidebar. Press ⌘F and **type** `redis` without clicking the field. Expect only the cache result in the detail list; the sidebar and total count should still show both. Clear the field and check both results return. Repeat with Edit → Find…. Do not substitute an Accessibility value write for typing.
+2. Open Compose and search for `store`, then a nonexistent project. Clear the filter. On Networks search for `store-network`, then check ⌘R without changing workspaces. In Images and Volumes, distinguish search from the create/pull field: typing after ⌘F must not edit a resource name.
+3. Open the running web detail. Check its log marker and that ⌘F does nothing there. Open the shell confirmation and press Escape. Verify the same detail is visible with no active session. On Compose, dismiss a confirmation with Escape without applying changes. The fixture never runs a command or connects to a socket.
+4. Close the window with ⌘W, not the app. Verify the menu-bar snapshot says one of two running. Note the check time and wait several seconds with the window closed. Verify the time is unchanged, choose **Refresh**, then open the menu again and verify a later check time **before** reopening the window. Choose **Open DockAir**, check there is just one main window, and quit the test copy. Remove only the temporary fixture directory from this run after quitting. This exercise cannot verify live mutation or populated Kubernetes views; see the Kubernetes GUI pass below.
+
+## Desktop sidebar and Accessibility (unreleased)
+
+A temporary ad-hoc test app ran the Desktop executable with a private data directory and a read-only Docker CLI fixture. macOS Accessibility exposed the running and exited rows, the selected container's log marker, an Open Shell confirmation sheet and the Networks inventory. The Cancel action reported an Accessibility error; the sheet disappeared but the navigation sequence was ambiguous. No shell or mutation request reached the fixture. This was not a visual layout check or a live gateway test.
+
+During an inventory failure on Networks, the sidebar cleared its rows with no indication that the list was unavailable. The sidebar now distinguishes initial loading, failed refresh and empty success. The rebuilt app exposed “Inventory unavailable” and then “No containers” in both Overview and the sidebar, and restored both rows when the fixture recovered. See `desktopSidebarSeparatesOutagesFromEmptyInventoryAndRecovers()`. A subsequent window-only pass visually checked Overview, CPU and memory charts, logs, Compose grouping and health, and the Kubernetes empty state in a private directory. With short fixture hashes, Compose originally showed only a generic label warning. The rebuilt app showed “Read-only: Missing or invalid configuration hash” and opened the selected web replica's expected log marker. The same guard controls action planning and the displayed explanation. Tests cover malformed and conflicting hashes, duplicate replica numbers and path mismatches.
+
+Cancel again returned an Accessibility error; the sheet disappeared without a shell request. Setting the search field's Accessibility value changed the displayed text but did not filter the list. Neither result establishes normal keyboard behavior. Verify typed search, cancellation and menu-bar reopening separately. No managing actions or populated Kubernetes screens were exercised in this pass.
+
+**Earlier parallel run.** After correcting test formatting, the offline check passed Desktop (36 reported), Cloud (12), Node (183) and Bun (68), but failed Core at `ReadChunkTests.swift:68`, `EnginePodHealthTests.swift:72` and `BuildKitTests.swift:88–89`. The BuildKit fixture reported socket timeouts. The same three tests passed together in 0.869 s without changing deadlines. This does not explain or supersede the full-suite failure. Python passed separately (59).
+
+## Offline scheduling and DNS rollback (unreleased)
+
+A separate 24-test Swift 6.4.4 probe measured 24 overlapping bodies with `-j 8`, eight with maximum parallelization width eight, and one with `--no-parallel`. Start messages alone do not measure overlap: even the bounded probe printed 24 starts before the first completion. Local Make targets now request width eight where available and otherwise serialize tests, preserving explicit CI flags. A deterministic health test checks failure accounting just before, at and just after the ten-second startup boundary. No existing timeouts changed.
+
+The first bounded run passed the three earlier failures but reported EADDRINUSE in `hostDNSUnwindsTCPWhenUDPPortIsOccupied`. An independent loopback probe demonstrated that reserving UDP first allowed another listener to own TCP on the same port. Both the initial TCP bind and the subsequent rebind could then fail without exercising UDP rollback. The saved run does not identify the owner. The revised test reserves UDP after the actual TCP listener has bound, checks EADDRINUSE and the original channels' states, and still requires a fresh TCP bind. Both focused loopback tests passed.
+
+The final bounded offline check passed (36 Desktop, 1,243 Core, 12 Cloud Swift tests reported including skipped opt-ins, 183 Node and 70 Bun); Python passed separately (59). This is evidence for the bounded configuration, not a diagnosis of each previous timing failure or a claim of reliability at unrestricted width.
+
+## Unified installer (unreleased)
+
+**Hosted lifecycle verification.** [Unsigned preview 53212603292](https://github.com/fiztoz/dockair/actions/runs/53212603292) passed on attempt 1 at `f6e82e5`. The [macOS 26.7.3 job](https://github.com/fiztoz/dockair/actions/runs/53212603292/job/164800818322) downloaded artifact `18432327170` and verified the assets. Both DockAir receipts and all four destinations were initially absent. For the unmanaged app and linked CLI, Installer exited 1 and the verifier found each exact refusal in fresh `install.log` entries, not in the captured command output. The fixtures survived the refusals and no DockAir package was left installed.
+
+The default install verified Desktop and the CLI without helpers. Reinstalling with helpers verified both receipts, 13 distinct checksums including `PodSupervisor`, and supervisor executability. After verifying the installed files against the payloads and receipts, the job removed the files and forgot the receipts. It then installed the checksum-pinned published v0.25.0 CLI package and upgraded it in place to the branch's `0.26.0` Desktop and CLI build before removing that installation. Both removals left the checked destinations and receipts absent and preserved the test marker in `~/.dockair`. This was not the published v0.26.0 → v0.27.0 upgrade, a migration of real user data or an app launch. Signing and draft creation were skipped.
+
+The separate [PR checks](https://github.com/fiztoz/dockair/actions/runs/53212585880) at the same revision passed on Linux. GitHub could not assign the macOS job a runner on either attempt (runner ID 0, zero steps). The preview's successful macOS build and tests do not change the PR check result.
+
+**Conflict verification.** [Preview 53181919157](https://github.com/fiztoz/dockair/actions/runs/53181919157/job/164706284041) at `ab0c69c` passed packaging and download verification. On macOS 26.7.3, Installer exited 1 for the unmanaged app but neither captured stream contained the expected refusal. The verifier stopped before the linked CLI or installation tests. The job did not retain the script output, so its exact failure cause is unknown.
+
+The source preinstall script returned 1 and the expected messages for both conflicts on a temporary target. A simulated refusal recorded only in newly appended Installer log lines reproduced the hosted verifier error. The verifier now checks those lines when the direct output lacks the refusal. Offline tests require the correct path and exit code and reject prior messages, changed log identity, an observed size decrease, a linked or oversized log and unrelated failures. These checks do not establish what the failed runner logged.
+
+**Extended workflow fixtures.** The workflow regression failed against the old job because it lacked the lifecycle step. The new Bun tests simulate Installer, receipts and privileged commands in temporary directories. They check the order of conflict refusals, default install, helper reinstall, removal, older install and in-place upgrade. Negative cases include unrelated Installer failures, stale receipts, changed files and a modified user marker. No system commands are executed by the simulation.
+
+Compared saved v0.25.0 and v0.26.0 unsigned installers against their public GitHub asset SHA-256 values. Both expanded to CLI-only packages with 102 files each. In the earlier local unified package at `f8f519f`, all 109 main and 14 helper files were listed in their respective component bills of materials. This is package inspection, not receipt evidence.
+
+**Earlier hosted installation.** [Unsigned preview 53156982967](https://github.com/fiztoz/dockair/actions/runs/53156982967) passed on the first attempt at `097215f` on `feature/desktop-app`. It used the checkout's `0.26.0` version, not the published v0.26.0 package. The [macOS 26.7.3 job](https://github.com/fiztoz/dockair/actions/runs/53156982967/job/164626706084) verified the downloaded assets and exercised the per-user archive in a temporary prefix, including helper opt-in and uninstall.
+
+On the same disposable runner, macOS Installer installed Desktop and the CLI. The app, CLI and main receipt reported `0.26.0`, and the helper directory was absent. Reinstalling the same package with helpers selected passed the helper receipt and Desktop checks. All 13 helper checksums matched and `PodSupervisor` was executable. Installer described both operations as upgrades. The job did not check for a prior receipt before the first install or install an older version first, so it proves neither a clean baseline nor a cross-version upgrade. It did not uninstall the system package, launch Desktop or run the helpers. Signing and draft creation were skipped.
+
+**Local package inspection.** Built an unsigned local development package using the unchanged 0.26.0 source version, not the hosted release. Installer choice inspection showed mandatory Desktop and CLI, with LinuxPod helpers selectable and initially off. Full expansion verified the two receipt identifiers, scripts, versions, ARM64 app signature, helper manifest and byte equality with archive CLI and helpers. The signing handoff round-tripped the Desktop executable too. Temporary targets exercised clean and conflicting preinstall paths. No system installation, hosted upgrade, Developer ID signing, notarization or GUI launch was performed.
+
+**Permissions regression.** A private build umask and metadata-preserving copies put a root-owned 0700 app and 0600 metadata in the first bill of materials. Signature checks alone missed that ordinary users would lack access. The new verifier rejected a private dependency license in that package. Staging now normalizes modes without modifying the sources. The rebuilt package passed; the bill of materials showed 0755 for the app directory and executable and 0644 for Info.plist. The negative fixture uses a compiled arm64 stub because the local system true executable has arm64e instead of arm64.
+
+## Signing job isolation (unreleased)
+
+Offline release tests check the protected-tag gate, separate runner, credential scope, verifier and draft dependencies, preview retry constraints and malformed input rejection. A local handoff using existing 0.26.0 binaries returned byte-identical CLI and pod files. In a new staging directory without Swift checkouts, the staged notices produced an unsigned installer and archive, both verified against the CLI. This did not test GitHub environment approvals, hosted jobs, actual credential import, Developer ID signing, notarization or Desktop distribution.
+
+## Desktop Kubernetes (unreleased)
+
+The first native dashboard probe failed parsing a Pod after 45.693 s. Validation incorrectly imposed the 63-byte container label limit on each Pod name component. A 72-byte controller-manager mirror Pod fixture reproduced the failure. The corrected parser validates the subdomain syntax and 253-byte total length while retaining the 63-byte namespace and container checks. The fresh native probe passed in 35.751 s, including a real long mirror Pod name, all seven resource lists, read-only doctor and a bounded CoreDNS log snapshot. PV and PVC lists were empty. No matching native clusters or nodes remained.
+
+Run only `FILTER=nativeKubernetesDashboard` with the existing native Kubernetes settings and `DOCKAIR_TEST_K8S_DASHBOARD=1`. This uses one disposable control plane. Fixtures exercise namespace and UID validation, a replacement Pod during log collection and same-name cluster replacement before repair. The native run did not test live repair or interactive SwiftUI controls. The GUI pass below did.
+
+A manual GUI pass then drove a release build of the Kubernetes screen at `fa91244` against one disposable single-node cluster with a private data directory. Docker inventory came from the read-only fixture. Controls were pressed through Accessibility, not a physical mouse or keyboard.
+
+- The screen required an explicit cluster choice, then showed the Ready node. Diagnose reported the API server and DNS ready.
+- Pods showed “No resources found” in `default` and all eight Running Pods in `kube-system`. The CoreDNS log sheet had the right Pod in its title and closed with Done.
+- After the selected namespace was deleted with `kubectl`, Refresh asked for an existing namespace instead of picking another.
+- After a forced guest power-off, Refresh showed the control plane as not running. Cancelling Repair left the cluster stopped. Confirming it restarted the same cluster, and the screen then reported the API server and DNS ready.
+
+Cancel and Repair in the confirmation both returned Accessibility error -25205. The cluster state above, checked separately with the CLI, is the evidence for each result. The pass did not cover a worker node, isolated jobs, named disks, other resource kinds or Repair on a damaged but running cluster. The cluster was deleted afterward.
+
+**Two-node dashboard data.** At `a0ec6e6`, a disposable cluster with one worker was created in 43 seconds. A direct-launch test app reached the Kubernetes cluster picker, but the automation session expired before cluster selection. This pass did not verify the two-node SwiftUI lists or Repair.
+
+A temporary, individually filtered Swift test called the dashboard reader on that cluster and passed in 1.563 seconds. Both v1.35.5 nodes were Ready. Read-only Diagnose reported the API server ready. The reader returned five namespaces, no Pods in the test namespace and ten running system Pods, two on the worker. It also returned a bounded CoreDNS log snapshot, a zero-replica Deployment (0/0 ready), a ClusterIP Service (8088/TCP), a Bound 64Mi persistent volume and its Bound claim. The volume used a placeholder CSI driver; no Pod mounted it and no storage I/O was tested.
+
+Checks with an explicit private kubeconfig confirmed the nodes and fixture objects. After deletion through the private store, neither VM ID resolved, the cluster record and kubeconfig were gone, and the native container, image and volume inventories matched their baselines.
+
+## Desktop Compose (unreleased)
+
+With a cached Python image and Docker Compose 5.8.1, `nativeDesktopCompose` passed in 57.791 s. The test used a private gateway, fresh CLI configuration, pulls disabled and two network-disabled services. After removal of its temporary YAML file it discovered both services, read replica logs, restarted one service, stopped, started and stopped both, then removed the exited containers. The store was empty and no matching native containers or temporary directories remained. Run separately with `DOCKAIR_DEFAULT_NETWORK_ANCHOR=0 DOCKAIR_TEST_DESKTOP_COMPOSE=1 DOCKAIR_TEST_RUNTIME=/usr/local/bin/container make test-native FILTER=nativeDesktopCompose`. Offline fixtures cover health, one-offs, stale labels, conflicting origins, replacement during a batch and lost replies. This verifies the model, not GUI interaction.
+
+## Desktop console (unreleased)
+
+The isolated nativeDesktopFleet test passed in 16.979 s with a private gateway, cached Python image, pulls disabled and no guest networking. The follower saw the initial marker and a second line triggered after subscription. Guest shell arithmetic produced guest-42 only after both stdin and stdout tested as terminals. The CLI returned exit 17. The test also exercised rename, stop, start and removal. This covers the model, not interactive SwiftUI controls, terminal emulation or process-tree cleanup.
+
+## Desktop management (unreleased)
+
+Offline request fixtures exercise restart and non-force removal, allowlisted container inspection, tag changes, volume markers and concurrent replacement, and network/created-container checks. A real Docker CLI against a temporary scripted Unix socket returned the expected list fields (71-character image ID, volume name, 64-character network ID). This is not evidence of live resource mutation or SwiftUI interaction.
+
+## Desktop overview (unreleased)
+
+The first selection regression reproduced automatic log reads on launch and after a same-name replacement. Offline model tests now cover explicit selection, replacement, empty versus failed inventory, stale refresh ordering, mixed states and search. The window and menu have compiled but have not been exercised interactively. The earlier native result predates this change.
+
+Two parallel checks failed at the post-close connection probe in `kubernetesIsolatedForwardPinsOriginalJob`, after 4.332 s and 12.879 s. The earlier independent and instrumented passes observed no failure. A separate loopback control demonstrated that either a duplicate descriptor or a new listener bound to the same port can accept a connection after the original descriptor closes. Neither explains the historical failures conclusively. The test still fails on any successful connection and still requires zero guest execs; it now records both loopback ports on unexpected success. The instrumented full check passed (forwarding test 23.609 s). No production forwarding behavior or deadline changed.
+
+## Desktop app packaging (unreleased)
+
+The positive bundle test failed before the builder existed. Four macOS Bun tests then passed: packaging and strict signature validation, invalid version, missing Developer ID configuration and existing output. The actual SwiftUI release build produced an ARM64 `bin/DockAir.app` with identifier `io.dockair.desktop`, version 0.26.0, Hardened Runtime and an ad-hoc signature. No GUI launch, Developer ID signature, notarization or Gatekeeper acceptance was tested.
+
 ## Isolated VM identity at startup
 
 The pre-start check inspected the VM before reading the Pod. A replacement during that GET could reach name-based bootstrap and the Running status patch before cleanup detected the ownership change. Earlier fixtures replaced the Pod or the VM at other stages. In `kubernetesIsolatedRechecksVMBeforeBootstrap`, changing the native owner during that GET reproduced both an unexpected start and a status update. The runner now rechecks the stopped VM, cluster, command and mounts after the Pod read and runner lock, and verifies creation date and label again after bootstrap before starting init. The regression passed with no start, patch or removal. All 21 isolated fixtures passed; `nativeKubernetesIsolatedPod` passed in 55.2 seconds. External changes can still race name-based Apple operations. Never race another native client or delete a VM or disk whose creation time could not be confirmed.

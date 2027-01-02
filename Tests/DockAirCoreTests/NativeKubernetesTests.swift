@@ -242,6 +242,34 @@ func nativeKubernetesScheduling() async throws {
     }
 }
 
+@Test(.enabled(if: enabled && ProcessInfo.processInfo.environment["DOCKAIR_TEST_K8S_DASHBOARD"] == "1"))
+func nativeKubernetesDashboard() async throws {
+    try await withProbeCluster { _, _, directory, name, environment in
+        let api = Kubernetes(directory: directory, binary: environment["DOCKAIR_CONTAINER"])
+        let clusters = try await api.dashboardClusters()
+        let cluster = try #require(clusters.first)
+        try #require(cluster.name == name && cluster.verified && cluster.control == "running")
+        let report = try await api.dashboardDoctor(cluster)
+        #expect(report.contains("API server: ready"))
+        for kind in Kubernetes.DashboardKind.allCases {
+            let rows = try await api.dashboardRows(cluster, kind: kind, namespace: "kube-system")
+            switch kind {
+            case .nodes: #expect(rows.contains { $0.status == "Ready" })
+            case .namespaces: #expect(rows.contains { $0.name == "default" })
+            case .pods:
+                #expect(rows.contains { $0.name.hasPrefix("kube-controller-manager-") && $0.name.utf8.count > 63 })
+                let dns = try #require(rows.first { $0.containers.contains("coredns") && $0.status == "Running" })
+                let output = try await api.dashboardLogs(cluster, pod: dns, container: "coredns")
+                let size = output.utf8.count
+                #expect(size > 0 && size <= 256 * 1024)
+            case .deployments: #expect(rows.contains { $0.name == "coredns" })
+            case .services: #expect(rows.contains { $0.name == "kube-dns" })
+            case .persistentvolumes, .persistentvolumeclaims: #expect(rows.isEmpty)
+            }
+        }
+    }
+}
+
 private func withProbeCluster(
     dedicatedWorker: Bool = false,
     _ probe: (ProcessRunner, [String], String, String, [String: String]) async throws -> Void

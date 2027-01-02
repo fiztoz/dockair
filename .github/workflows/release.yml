@@ -24,6 +24,8 @@ jobs:
       commit: ${{ steps.version.outputs.commit }}
       signing: ${{ steps.version.outputs.signing }}
       artifact: ${{ steps.version.outputs.artifact }}
+      input_id: ${{ steps.transfer.outputs.artifact-id }}
+      input_digest: ${{ steps.stage.outputs.digest }}
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
@@ -47,6 +49,9 @@ jobs:
               unsigned|developer-id) signing=${SIGNING:-unsigned} ;;
               *) echo "::error::RELEASE_SIGNING must be unsigned or developer-id"; exit 1 ;;
             esac
+          fi
+          if [[ "$signing" == developer-id && "$GITHUB_REF_PROTECTED" != true ]]; then
+            echo '::error::Developer ID releases require a protected tag'; exit 1
           fi
           echo "version=$version" >> "$GITHUB_OUTPUT"
           echo "signing=$signing" >> "$GITHUB_OUTPUT"
@@ -75,26 +80,39 @@ jobs:
         run: |
           set -euo pipefail
           make pod-bundle JOBS=2
+          install -m 755 .build/release/dockair-desktop bin/dockair-desktop
           test "$(bin/dockair --version)" = "$VERSION"
           mkdir -p dist
-      - name: Sign and notarize tagged build
+      - name: Stage signing input
+        id: stage
         if: steps.version.outputs.signing == 'developer-id'
         env:
           VERSION: ${{ steps.version.outputs.version }}
-          APPLE_CERTIFICATES_P12_BASE64: ${{ secrets.APPLE_CERTIFICATES_P12_BASE64 }}
-          APPLE_CERTIFICATES_PASSWORD: ${{ secrets.APPLE_CERTIFICATES_PASSWORD }}
-          APPLE_APPLICATION_IDENTITY: ${{ vars.APPLE_APPLICATION_IDENTITY }}
-          APPLE_INSTALLER_IDENTITY: ${{ vars.APPLE_INSTALLER_IDENTITY }}
-          APPLE_ID: ${{ secrets.APPLE_ID }}
-          APPLE_TEAM_ID: ${{ vars.APPLE_TEAM_ID }}
-          APPLE_APP_PASSWORD: ${{ secrets.APPLE_APP_PASSWORD }}
-        run: scripts/release/signed-package.sh "$VERSION" dist
+        run: |
+          set -euo pipefail
+          digest=$(python3 -IB scripts/release/signing-input.py pack signing.zip "$(git rev-parse HEAD)" "$VERSION")
+          [[ "$digest" =~ ^[a-f0-9]{64}$ ]]
+          echo "digest=$digest" >> "$GITHUB_OUTPUT"
+      - name: Transfer signing input
+        id: transfer
+        if: steps.version.outputs.signing == 'developer-id'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: signing-input-${{ github.run_id }}-${{ github.run_attempt }}
+          path: signing.zip
+          retention-days: 3
+          compression-level: 0
+          if-no-files-found: error
       - name: Build unsigned installer
         if: steps.version.outputs.signing == 'unsigned'
         env:
           VERSION: ${{ steps.version.outputs.version }}
-        run: scripts/release/build-pkg.sh --binary bin/dockair --version "$VERSION" --output "dist/DockAir-$VERSION-macos-arm64-unsigned.pkg"
+        run: |
+          set -euo pipefail
+          /bin/bash scripts/release/build-desktop-app.sh bin/dockair-desktop "$VERSION" bin/DockAir.app
+          scripts/release/build-pkg.sh --binary bin/dockair --app bin/DockAir.app --pod bin/dockair-pod --version "$VERSION" --output "dist/DockAir-$VERSION-macos-arm64-unsigned.pkg"
       - name: Verify installer and per-user archive
+        if: steps.version.outputs.signing == 'unsigned'
         env:
           VERSION: ${{ steps.version.outputs.version }}
         run: |
@@ -102,15 +120,79 @@ jobs:
           scripts/release/package.sh "$VERSION" bin/dockair dist bin/dockair-pod
           scripts/release/verify-assets.sh "$VERSION" dist
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: steps.version.outputs.signing == 'unsigned'
         with:
           name: ${{ steps.version.outputs.artifact }}
           path: dist/
           if-no-files-found: error
           compression-level: 0
 
+  sign:
+    needs: package
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') && github.ref_protected && needs.package.outputs.signing == 'developer-id' && needs.package.outputs.input_id != '' && needs.package.outputs.input_digest != ''
+    environment: production-signing
+    runs-on: xcode-27
+    timeout-minutes: 60
+    permissions:
+      actions: read
+      contents: read
+    env:
+      VERSION: ${{ needs.package.outputs.version }}
+      COMMIT: ${{ needs.package.outputs.commit }}
+      DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
+      DOCKAIR_RELEASE_NOTICES: ${{ github.workspace }}/bin/licenses
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          ref: ${{ needs.package.outputs.commit }}
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          artifact-ids: ${{ needs.package.outputs.input_id }}
+          merge-multiple: true
+          path: transfer
+      - name: Verify tested inputs before importing keys
+        env:
+          DIGEST: ${{ needs.package.outputs.input_digest }}
+          INPUT_ID: ${{ needs.package.outputs.input_id }}
+        run: |
+          set -euo pipefail
+          [[ "$INPUT_ID" =~ ^[1-9][0-9]*$ && "$GITHUB_REF" == "refs/tags/v$VERSION" ]]
+          test "$(git rev-parse HEAD)" = "$COMMIT"
+          test "$GITHUB_SHA" = "$COMMIT"
+          python3 -IB scripts/release/signing-input.py unpack transfer/signing.zip "$COMMIT" "$VERSION" "$DIGEST"
+          mkdir dist
+      - name: Sign and notarize tagged build
+        env:
+          APPLE_CERTIFICATES_P12_BASE64: ${{ secrets.APPLE_CERTIFICATES_P12_BASE64 }}
+          APPLE_CERTIFICATES_PASSWORD: ${{ secrets.APPLE_CERTIFICATES_PASSWORD }}
+          APPLE_APPLICATION_IDENTITY: ${{ secrets.APPLE_APPLICATION_IDENTITY }}
+          APPLE_INSTALLER_IDENTITY: ${{ secrets.APPLE_INSTALLER_IDENTITY }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          APPLE_APP_PASSWORD: ${{ secrets.APPLE_APP_PASSWORD }}
+        run: scripts/release/signed-package.sh "$VERSION" dist
+      - name: Assemble signed downloads without executing them
+        run: |
+          set -euo pipefail
+          scripts/release/package.sh "$VERSION" bin/dockair dist bin/dockair-pod
+          cd dist
+          name="DockAir-$VERSION-macos-arm64"
+          shasum -a 256 "$name.pkg" "$name.tar.gz" > SHA256SUMS
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: ${{ needs.package.outputs.artifact }}
+          path: dist/
+          if-no-files-found: error
+          compression-level: 0
+
   verify_macos_26:
     name: Test release downloads on macOS 26
-    needs: package
+    needs: [package, sign]
+    if: >-
+      !cancelled() && needs.package.result == 'success' &&
+      ((needs.package.outputs.signing == 'unsigned' && needs.sign.result == 'skipped') ||
+       (needs.package.outputs.signing == 'developer-id' && needs.sign.result == 'success'))
     permissions:
       actions: read
       contents: read
@@ -118,9 +200,12 @@ jobs:
     with:
       artifact: ${{ needs.package.outputs.artifact }}
       version: ${{ needs.package.outputs.version }}
+      signing: ${{ needs.package.outputs.signing }}
 
   draft:
-    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    if: >-
+      !cancelled() && needs.package.result == 'success' && needs.verify_macos_26.result == 'success' &&
+      github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
     needs: [package, verify_macos_26]
     runs-on: ubuntu-latest
     timeout-minutes: 15

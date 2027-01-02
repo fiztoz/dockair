@@ -18,11 +18,65 @@ test('CI and release choose only a fixed hosted runner and matching Xcode', () =
 
 test('release still gates drafts on the separate macOS 26 installer test and a tag', () => {
   const jobs = workflow('release').jobs;
-  expect(jobs.verify_macos_26.needs).toBe('package');
+  expect(jobs.verify_macos_26.needs).toEqual(['package', 'sign']);
+  expect(jobs.verify_macos_26.if).toContain("needs.sign.result == 'success'");
+  expect(jobs.verify_macos_26.if).toContain("needs.sign.result == 'skipped'");
   expect(jobs.verify_macos_26.uses).toBe('./.github/workflows/verify-installer.yml');
   expect(workflow('verify-installer').jobs.verify['runs-on']).toBe('macos-26');
   expect(jobs.draft.needs).toEqual(['package', 'verify_macos_26']);
-  expect(jobs.draft.if).toBe("github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')");
+  expect(jobs.draft.if).toContain("github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')");
+  expect(jobs.draft.if).toContain("needs.verify_macos_26.result == 'success'");
+});
+
+test('the disposable installer job checks its artifact before testing system changes', () => {
+  const installer = workflow('verify-installer');
+  expect(Object.keys(installer.jobs)).toEqual(['verify']);
+  expect(installer.permissions).toEqual({ actions: 'read', contents: 'read' });
+  const { steps, environment } = installer.jobs.verify;
+  expect(environment).toBeUndefined();
+  const lifecycle = steps.findIndex((s: any) => s.run?.includes('verify-installation.ts'));
+  const checked = steps.findIndex((s: any) => s.run?.includes('verify-downloaded.sh'));
+  expect(checked).toBeGreaterThanOrEqual(0);
+  expect(lifecycle).toBeGreaterThan(checked);
+  expect(steps[lifecycle].env.HOST_KIND).toBe('${{ runner.environment }}');
+  expect(steps[lifecycle].env.VERSION).toBe('${{ steps.source.outputs.version }}');
+  expect(steps[lifecycle]['continue-on-error']).toBeUndefined();
+  expect(steps[lifecycle].if).toBeUndefined();
+  const setup = steps.findIndex((s: any) => /^oven-sh\/setup-bun@[a-f0-9]{40}$/.test(s.uses));
+  expect(setup).toBeGreaterThanOrEqual(0);
+  expect(setup).toBeLessThan(lifecycle);
+  expect(JSON.stringify(installer)).not.toContain('secrets.');
+});
+
+test('only the isolated protected tag job receives signing credentials', () => {
+  const jobs = workflow('release').jobs;
+  const { sign, ...others } = jobs;
+  expect(JSON.stringify(others)).not.toContain('secrets.');
+  expect(sign.environment).toBe('production-signing');
+  expect(sign.needs).toBe('package');
+  expect(sign.permissions).toEqual({ contents: 'read', actions: 'read' });
+  expect(sign.if).toContain("needs.package.outputs.signing == 'developer-id'");
+  expect(sign.if).toContain("github.event_name == 'push'");
+  expect(sign.if).toContain('github.ref_protected');
+  const privileged = sign.steps.filter((s: any) => JSON.stringify(s).includes('secrets.'));
+  expect(privileged).toHaveLength(1);
+  expect(privileged[0].run).toContain('signed-package.sh');
+  // Certificate names and team IDs must not appear as plain step variables in public logs.
+  const apple = [
+    'APPLE_APPLICATION_IDENTITY', 'APPLE_INSTALLER_IDENTITY', 'APPLE_TEAM_ID',
+    'APPLE_CERTIFICATES_P12_BASE64', 'APPLE_CERTIFICATES_PASSWORD', 'APPLE_ID', 'APPLE_APP_PASSWORD',
+  ];
+  for (const key of apple) {
+    expect(privileged[0].env[key]).toBe('${{ secrets.' + key + ' }}');
+  }
+  expect(JSON.stringify(jobs)).not.toContain('vars.APPLE_');
+  expect(sign.steps[0].with['persist-credentials']).toBe(false);
+  expect(sign.steps[0].with.ref).toBe('${{ needs.package.outputs.commit }}');
+  expect(sign.steps[1].with['artifact-ids']).toBe('${{ needs.package.outputs.input_id }}');
+  expect(sign.steps[2].env.DIGEST).toBe('${{ needs.package.outputs.input_digest }}');
+  expect(sign.steps[2].run).toContain('signing-input.py');
+  expect(JSON.stringify(sign)).not.toContain('verify-assets.sh');
+  expect(JSON.stringify(sign)).not.toContain('make ');
 });
 
 const sha = 'a'.repeat(40);
@@ -119,20 +173,22 @@ function installerPreview(attempt = 1, built = 1) {
   const pkg = {
     ...job, id: 24, name: 'package', conclusion: 'success', runner_id: 123, labels: ['xcode-27'],
     steps: [
-      { name: 'Sign and notarize tagged build', conclusion: 'skipped' },
+      { name: 'Stage signing input', conclusion: 'skipped' },
+      { name: 'Transfer signing input', conclusion: 'skipped' },
       { name: 'Build unsigned installer', conclusion: 'success' },
       { name: 'Verify installer and per-user archive', conclusion: 'success' }, upload,
     ],
   };
   const draft = { ...job, id: 25, name: 'draft', conclusion: 'skipped' };
-  const listing = { total_count: 3, jobs: [job, pkg, draft] };
+  const sign = { ...draft, id: 26, name: 'sign', runner_id: 0, runner_name: '', steps: [] };
+  const listing = { total_count: 4, jobs: [job, pkg, draft, sign] };
   const artifact = {
     id: 65, name: `DockAir-0.24.0-macos-arm64-42-${built}`, digest: 'sha256:' + 'c'.repeat(64),
     expired: false, size_in_bytes: 123, created_at: upload.completed_at, expires_at: '2099-01-01T00:00:00Z',
     workflow_run: { id: 42, head_sha: sha, head_branch: 'main', repository_id: 123, head_repository_id: 123 },
   };
   const artifacts = { total_count: 1, artifacts: [artifact] };
-  const original = structuredClone({ total_count: 3, jobs: listing.jobs.map(j => ({ ...j, id: j.id + 10, run_attempt: 1 })) });
+  const original = structuredClone({ total_count: 4, jobs: listing.jobs.map(j => ({ ...j, id: j.id + 10, run_attempt: 1 })) });
   if (built === 2) {
     // A skipped workflow call has no nested job suffix.
     Object.assign(original.jobs[0], { name: 'Test release downloads on macOS 26', conclusion: 'skipped', labels: [] });
@@ -173,7 +229,8 @@ test('installer retries reject stale, signed, ambiguous or already executed jobs
     f => { f.job.runner_name = 'assigned'; }, f => { f.job.steps.push({ conclusion: 'failure' }); },
     f => { f.annotation.message = 'installer failed'; }, f => { f.draft.conclusion = 'failure'; },
     f => { f.pkg.conclusion = 'failure'; }, f => { f.pkg.steps[0].conclusion = 'success'; },
-    f => { f.pkg.steps[1].conclusion = 'skipped'; }, f => { f.upload.conclusion = 'failure'; },
+    f => { f.pkg.steps[1].conclusion = 'success'; }, f => { f.pkg.steps[2].conclusion = 'skipped'; }, f => { f.upload.conclusion = 'failure'; },
+    f => { f.listing.jobs[3].conclusion = 'success'; }, f => { f.listing.jobs[3].runner_id = 123; },
     f => { f.listing.total_count++; }, f => { f.artifacts.total_count++; }, f => { f.artifacts.artifacts = []; },
     f => { f.artifact.expired = true; }, f => { f.artifact.expires_at = '2026-12-28T10:00:27Z'; },
     f => { f.artifact.name = 'DockAir-0.24.0-macos-arm64-42-3'; }, f => { f.artifact.size_in_bytes = 0; },

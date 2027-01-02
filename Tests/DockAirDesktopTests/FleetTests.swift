@@ -48,10 +48,14 @@ private func row(_ id: String = machineID, _ state: String = "running") -> Data 
 private actor Engine {
     var state = "running"
     var mutations: [[String]] = []
+    var requests: [String] = []
+    private var id = machineID
+    func replaceContainer() { id = String(repeating: "b", count: 64) }
     func replaceState() { state = "paused" }
     func run(_ args: [String]) throws -> Data {
+        requests.append(args.first ?? "")
         switch args.first {
-        case "ps": return row(machineID, state)
+        case "ps": return row(id, state)
         case "logs":
             #expect(args == ["logs", "--tail", "200", machineID])
             return Data("example".utf8)
@@ -65,9 +69,143 @@ private actor Engine {
     }
 }
 
+@MainActor @Test func desktopOverviewDiscardsSupersededPoll() async {
+    actor Inventory {
+        let started = AsyncStream<Void>.makeStream()
+        private var pending: CheckedContinuation<Data, Never>?
+        func poll() async -> Data {
+            if pending != nil { return Data() }
+            return await withCheckedContinuation { reply in
+                pending = reply
+                started.continuation.finish()
+            }
+        }
+        func complete() { pending?.resume(returning: row()) }
+    }
+    let inventory = Inventory()
+    let fleet = Fleet { _ in await inventory.poll() }
+    let old = Task { await fleet.refresh() }
+    for await _ in inventory.started.stream {}
+    await fleet.refresh()
+    await inventory.complete()
+    await old.value
+    #expect(fleet.summary?.total == 0)
+}
+
+@MainActor @Test func desktopOverviewDistinguishesUnavailableFromEmpty() async {
+    let unavailable = Fleet { _ in throw CocoaError(.fileReadUnknown) }
+    await unavailable.refresh()
+    #expect(unavailable.summary == nil && unavailable.problem != nil)
+    let empty = Fleet { _ in Data() }
+    #expect(empty.summary == nil && empty.problem == nil)
+    await empty.refresh()
+    #expect(empty.summary?.total == 0 && empty.problem == nil)
+}
+
+@MainActor @Test func desktopSidebarSeparatesOutagesFromEmptyInventoryAndRecovers() async {
+    actor Inventory {
+        var attempt = 0
+        func list() throws -> Data {
+            attempt += 1
+            switch attempt {
+            case 2: throw CocoaError(.fileReadUnknown)
+            case 3: return Data()
+            default: return row()
+            }
+        }
+    }
+    let inventory = Inventory()
+    let fleet = Fleet { _ in try await inventory.list() }
+    #expect(fleet.sidebarStatus == "Checking containers…")
+    await fleet.refresh()
+    #expect(fleet.sidebarStatus == nil && fleet.machines.count == 1)
+    await fleet.refresh()
+    #expect(fleet.sidebarStatus == "Inventory unavailable" && fleet.machines.isEmpty)
+    await fleet.refresh()
+    #expect(fleet.sidebarStatus == "No containers" && fleet.problem == nil)
+    await fleet.refresh()
+    #expect(fleet.sidebarStatus == nil && fleet.machines.count == 1)
+}
+
+@MainActor @Test func desktopConsoleStopsOnSelectionChangeAndSuppressesLogPolling() async throws {
+    let engine = Engine()
+    let fleet = Fleet { try await engine.run($0) }
+    fleet.selected = machineID
+    await fleet.refresh()
+    let target = try #require(fleet.current)
+    defer { fleet.console.reset() }
+    fleet.open(.logs, for: target) { _, _, output in
+        try await output(Data("stream".utf8))
+        try await Task.sleep(for: .seconds(10))
+        return 0
+    }
+    try await waitForConsole(fleet.console) { fleet.console.text == "stream" }
+    await fleet.refresh()
+    #expect(await engine.requests == ["ps", "logs", "stats", "ps", "ps", "stats"])
+    await engine.replaceContainer()
+    await fleet.refresh()
+    #expect(fleet.selected == nil && !fleet.console.active)
+    #expect(fleet.console.text.isEmpty && fleet.console.mode == nil)
+}
+
+@MainActor @Test func desktopOverviewNeverFollowsReplacementOrFetchesUnselectedLogs() async throws {
+    let engine = Engine()
+    let fleet = Fleet { try await engine.run($0) }
+    await fleet.refresh()
+    #expect(fleet.current == nil)
+    #expect(await engine.requests == ["ps"])
+    fleet.selected = machineID
+    await fleet.refresh()
+    #expect(fleet.logs == "example")
+    await engine.replaceContainer()
+    await fleet.refresh()
+    #expect(fleet.selected == nil)
+    #expect(fleet.logs.isEmpty && fleet.samples.isEmpty)
+    #expect(await engine.requests == ["ps", "ps", "logs", "stats", "ps"])
+}
+
+@MainActor @Test func desktopLeavingAndReturningInvalidatesPendingConfirmation() async throws {
+    actor DelayedCheck {
+        let started = AsyncStream<Void>.makeStream()
+        var pending: CheckedContinuation<Void, Never>?
+        var calls = 0
+        var mutations = 0
+        func run(_ args: [String]) async -> Data {
+            guard args.first == "ps" else {
+                if args.first == "stop" { mutations += 1 }
+                return Data()
+            }
+            calls += 1
+            if calls == 2 {
+                await withCheckedContinuation { reply in
+                    pending = reply
+                    started.continuation.finish()
+                }
+            }
+            return row()
+        }
+        func resume() { pending?.resume() }
+    }
+    let check = DelayedCheck()
+    let fleet = Fleet { await check.run($0) }
+    await fleet.refresh()
+    fleet.selected = machineID
+    let target = try #require(fleet.current)
+    let action = Task { await fleet.change(target) }
+    for await _ in check.started.stream {}
+    fleet.selected = nil
+    fleet.selected = machineID
+    await check.resume()
+    await action.value
+    #expect(await check.mutations == 0)
+    #expect(fleet.problem == nil && fleet.actionError != nil)
+}
+
 @MainActor @Test func desktopControlsUseFullIDAndRejectStaleConfirmation() async throws {
     let engine = Engine()
     let fleet = Fleet { try await engine.run($0) }
+    await fleet.refresh()
+    fleet.selected = machineID
     await fleet.refresh()
     #expect(fleet.logs == "example")
     #expect(fleet.samples.first?.cpu == 152.7)

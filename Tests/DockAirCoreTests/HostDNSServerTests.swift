@@ -152,21 +152,37 @@ private func hostQuery(_ name: String, type: Int = 1, additional: [UInt8] = []) 
 
 @Test func hostDNSUnwindsTCPWhenUDPPortIsOccupied() async throws {
     let group = MultiThreadedEventLoopGroup(numberOfThreads: 1)
-    let reservation = try await DatagramBootstrap(group: group).bind(host: "127.0.0.1", port: 0).get()
+    // A UDP ephemeral port does not reserve the same TCP port. Establish the
+    // listener first so a TCP collision cannot masquerade as the expected UDP error.
+    let bound = Mutex<(tcp: any Channel, udp: any Channel, port: Int)?>(nil)
     do {
-        let port = try #require(reservation.localAddress?.port)
-        await #expect(throws: (any Error).self) {
-            _ = try await HostDNSServer.start(zone: "dockair.test", port: port) { _, _ in [] }
+        do {
+            let server = try await HostDNSServer.start(
+                zone: "dockair.test", port: 0, lookup: { _, _ in [] },
+                beforeUDPBind: { listener, port in
+                    let udp = try await DatagramBootstrap(group: group).bind(host: "127.0.0.1", port: port).get()
+                    #expect(listener.isActive)
+                    bound.withLock { $0 = (listener, udp, port) }
+                })
+            await server.stop()
+            Issue.record("DNS startup succeeded despite a UDP reservation")
+        } catch let error as NIOCore.IOError {
+            #expect(error.errnoCode == EADDRINUSE)
         }
+        let channels = try #require(bound.withLock { $0 })
+        #expect(!channels.tcp.isActive)
+        #expect(channels.udp.isActive)
+        let port = channels.port
         let tcp = try await ServerBootstrap(group: group).childChannelInitializer {
             $0.eventLoop.makeSucceededVoidFuture()
         }
         .bind(host: "127.0.0.1", port: port).get()
         try await tcp.close()
-        try await reservation.close()
+        try await channels.udp.close()
         try await group.shutdownGracefully()
     } catch {
-        try? await reservation.close()
+        let reservation = bound.withLock { $0?.udp }
+        try? await reservation?.close()
         try? await group.shutdownGracefully()
         throw error
     }

@@ -16,6 +16,10 @@ for candidate in "$directory/$name.pkg" "$directory/$name-unsigned.pkg"; do
   fi
 done
 [ -n "$package" ] && [ -f "$archive" ] && [ -f "$directory/SHA256SUMS" ] || { echo 'Missing installer, archive, or SHA256SUMS' >&2; exit 1; }
+case "${EXPECTED_SIGNING:-auto}:$(basename "$package")" in
+  auto:*|unsigned:"$name-unsigned.pkg"|developer-id:"$name.pkg") ;;
+  *) echo 'Unexpected installer signing mode' >&2; exit 1 ;;
+esac
 # Require exactly these two assets in the recorded manifest and verify before extraction.
 python3 - "$directory" "$(basename "$package")" "$(basename "$archive")" <<'PY'
 import hashlib, pathlib, re, sys
@@ -53,8 +57,69 @@ builds = [b for b in blocks if re.search(r'^\s*cmd LC_BUILD_VERSION\s*$', b, re.
 if len(builds) != 1 or not re.search(r'^\s*platform MACOS\s*$', builds[0], re.M) or not re.search(r'^\s*minos 26\.0(?:\.0)?\s*$', builds[0], re.M):
     raise SystemExit('Expected Mach-O macOS minimum deployment target 26.0')
 PY
-[ "$("$cli" --version)" = "$version" ] || { echo 'Archive version mismatch' >&2; exit 1; }
+if [[ "$package" == "$directory/$name.pkg" ]]; then
+  /usr/sbin/pkgutil --check-signature "$package" > "$temp/installer-signature"
+  team=$(awk '/1[.] Developer ID Installer: / { print $NF }' "$temp/installer-signature" | tr -d '()')
+  [[ "$team" =~ ^[A-Z0-9]{10}$ ]] || { echo 'Expected a Developer ID Installer leaf' >&2; exit 1; }
+  /usr/bin/xcrun stapler validate "$package"
+  /usr/sbin/spctl --assess --type install "$package"
+  for binary in "$cli" "$temp/archive/$name/dockair-pod/PodSupervisor"; do
+    /usr/bin/codesign --verify --strict -R="anchor apple generic and certificate leaf[field.1.2.840.113635.100.6.1.13] exists and certificate leaf[subject.OU] = \"$team\"" "$binary"
+  done
+fi
 /usr/sbin/pkgutil --expand-full "$package" "$temp/expanded"
+app="$temp/expanded/component.pkg/Payload/Applications/DockAir.app"
+helpers="$temp/expanded/helpers.pkg/Payload/usr/local/libexec/dockair-pod"
+if [[ "$package" == "$directory/$name.pkg" ]]; then
+  /bin/bash "$root/scripts/release/verify-desktop.sh" "$app" "$version" "$team"
+else
+  /bin/bash "$root/scripts/release/verify-desktop.sh" "$app" "$version"
+fi
+/usr/bin/diff -qr "$helpers" "$temp/archive/$name/dockair-pod"
+/usr/sbin/installer -showChoicesXML -pkg "$package" -target / > "$temp/choices.plist"
+/usr/bin/python3 -IB - "$temp" "$version" "$root" <<'PY'
+from pathlib import Path
+import plistlib, runpy, sys, xml.etree.ElementTree as ET
+work, version, repo = Path(sys.argv[1]), sys.argv[2], Path(sys.argv[3])
+expanded = work / 'expanded'
+if {p.name for p in expanded.glob('*.pkg')} != {'component.pkg', 'helpers.pkg'}:
+    raise SystemExit('Unexpected installer components')
+base = 'io.github.fiztoz.dockair'
+choices = {}
+def visit(items):
+    for item in items:
+        choices[item['choiceIdentifier']] = item
+        visit(item.get('childItems', []))
+visit(plistlib.loads((work / 'choices.plist').read_bytes()))
+assets = runpy.run_path(str(repo / 'runtime/pod/packaged_assets.py'))
+for name, receipt, optional in [('component.pkg', base, False), ('helpers.pkg', base + '.pod', True)]:
+    component = expanded / name
+    choice = choices[receipt]
+    if choice['choiceIsSelected'] != int(not optional) or choice['choiceIsEnabled'] != optional:
+        raise SystemExit('Unexpected installer choices')
+    info = ET.parse(component / 'PackageInfo').getroot()
+    if (info.get('identifier'), info.get('version'), info.get('install-location')) != (receipt, version, '/'):
+        raise SystemExit('Unexpected package receipt')
+    expected = (repo / 'scripts/release/preinstall').read_bytes()
+    if optional:
+        expected = expected.replace(b'component=main', b'component=helpers')
+    scripts = component / 'Scripts'
+    if set(scripts.iterdir()) != {scripts / 'preinstall'} or (scripts / 'preinstall').read_bytes() != expected:
+        raise SystemExit('Unexpected installer scripts')
+    payload = component / 'Payload'
+    if optional:
+        assets['verify_bundle'](payload / 'usr/local/libexec/dockair-pod')
+    for path in payload.rglob('*'):
+        if path.is_symlink() or not (path.is_file() or path.is_dir()):
+            raise SystemExit('Invalid installer file type')
+        if path.name.startswith('._'):
+            continue
+        executable = path.is_dir() or (path.name in (*assets['EXECUTABLES'], 'DockAir', 'dockair') and 'licenses' not in path.parts)
+        mode = path.stat().st_mode
+        if mode & 0o7022 or not mode & 0o004 or (executable and not mode & 0o001):
+            raise SystemExit('Invalid installer permissions: ' + str(path.relative_to(payload)))
+PY
+[ "$("$cli" --version)" = "$version" ] || { echo 'Archive version mismatch' >&2; exit 1; }
 payload="$temp/expanded/component.pkg/Payload/usr/local"
 cmp "$payload/bin/dockair" "$cli"
 [ "$("$payload/bin/dockair" --version)" = "$version" ] || { echo 'Package version mismatch' >&2; exit 1; }
@@ -68,9 +133,5 @@ if distribution.find('options').get('hostArchitectures') != 'arm64':
 if distribution.find('.//os-version').get('min') != '26.0':
     raise SystemExit('Missing macOS 26 installer requirement')
 PY
-case "$package" in
-  *-unsigned.pkg) ;;
-  *) /usr/sbin/pkgutil --check-signature "$package"; /usr/bin/xcrun stapler validate "$package" ;;
-esac
 "$root/scripts/release/smoke.sh" "$archive"
 printf 'Downloaded release assets verified.\n'

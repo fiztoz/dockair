@@ -597,10 +597,13 @@ func tarEntry(name: String, content: String, type: UInt8 = 48, end: Bool = true)
 
 @Test func imageReferencesSplitTagsFromDigestsLikeDocker() {
     let digest = "sha256:" + String(repeating: "a", count: 64)
-    #expect(imageRepoReferences("docker.io/library/alpine:3.22") == (["docker.io/library/alpine:3.22"], []))
+    // Moby reports FamiliarString names, so inspect agrees with `docker image ls`.
+    #expect(imageRepoReferences("docker.io/library/alpine:3.22") == (["alpine:3.22"], []))
+    #expect(imageRepoReferences("docker.io/prom/prometheus:latest") == (["prom/prometheus:latest"], []))
+    #expect(imageRepoReferences("docker.io/library/redis@" + digest) == ([], [.string("redis@" + digest)]))
     #expect(
-        imageRepoReferences("docker.io/library/redis@" + digest) == ([], [.string("docker.io/library/redis@" + digest)])
-    )
+        imageRepoReferences("docker.io/library/redis:8@" + digest) == (["redis:8"], [.string("redis@" + digest)]))
+    #expect(imageRepoReferences("ghcr.io/library/app:1") == (["ghcr.io/library/app:1"], []))
     #expect(
         imageRepoReferences("localhost:5000/app:1@" + digest)
             == (["localhost:5000/app:1"], [.string("localhost:5000/app@" + digest)]))
