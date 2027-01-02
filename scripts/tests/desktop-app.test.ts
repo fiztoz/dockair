@@ -25,12 +25,6 @@ function withTempDir(fn: (dir: string) => void) {
   }
 }
 
-function plistValue(plist: string, key: string) {
-  const result = spawnSync("plutil", ["-extract", key, "raw", plist], { encoding: "utf8" });
-  expect(result.status).toBe(0);
-  return result.stdout.trim();
-}
-
 if (process.platform !== "darwin") {
   test.skip("desktop app packaging (macOS only)", () => {});
 } else {
@@ -43,8 +37,14 @@ if (process.platform !== "darwin") {
 
         expect(existsSync(join(out, "Contents/MacOS/DockAir"))).toBe(true);
         const plist = join(out, "Contents/Info.plist");
-        expect(plistValue(plist, "CFBundleIdentifier")).toBe("io.dockair.desktop");
-        expect(plistValue(plist, "CFBundleShortVersionString")).toBe("1.2.3");
+        const metadata = spawnSync("plutil", ["-convert", "json", "-o", "-", plist], { encoding: "utf8" });
+        expect(metadata.status).toBe(0);
+        const info = JSON.parse(metadata.stdout);
+        expect(info.CFBundleIdentifier).toBe("io.dockair.desktop");
+        expect(info.CFBundleShortVersionString).toBe("1.2.3");
+        // An exec launcher broke menu-bar registration on macOS 27.3.1. Fixture paths are test-only.
+        expect(info.CFBundleExecutable).toBe("DockAir");
+        expect(info).not.toHaveProperty("LSEnvironment");
 
         const verify = spawnSync("codesign", ["--verify", "--strict", out], { encoding: "utf8" });
         expect(verify.status).toBe(0);

@@ -61,7 +61,11 @@ Rebuilt the ad-hoc app, assembled a local unsigned development installer with th
 
 **Window lifecycle.** The window's close button stopped inventory polling while the app kept running. Launching the running app again restored one main window in the same process, and polling resumed. **Open DockAir** in the menu-bar extra worked when chosen by hand. ⌘W closed the window when pressed by hand. One earlier synthetic ⌘W had not, which was a limit of that automated run.
 
-**Menu-bar Refresh.** In the separate `ac0d2b9` pass the tester could not see the disposable app’s menu-bar icon. The cause is unknown. Polling stopped with the window closed, but requests after reopening could not be attributed to Refresh. Live verification remains open.
+**Menu-bar registration.** In the `ac0d2b9` pass, the disposable app’s icon was missing. Its launcher set the test paths and replaced itself with DockAir using `exec`. In a sample from that run, `MenuBarAgent` reported 59 PID-version mismatches and AppKit logged 59 status-item activation failures. The main window still worked, so inventory polling alone did not reveal the failure.
+
+A release build at `79ff032` reproduced the failures on macOS 27.3.1. With the same test bundle ID, private read-only fixture and DockAir machine code, a launcher that did nothing but `exec` DockAir produced 52 mismatches and 52 activation failures in 53 seconds. Direct launches before and after that control each created one status-item scene with no activation failures. Only `CFBundleExecutable` differed between the control and direct plists. For disposable app bundles, launch DockAir directly and supply private paths through the test copy’s `LSEnvironment`, not a wrapper. The shipped bundle already launches DockAir directly. The packaging test checks the executable name and absence of `LSEnvironment`.
+
+**Menu-bar Refresh.** Successful registration does not prove the icon was visible. The menu-bar window capture was blank and Accessibility did not identify the item. Live Refresh remains unverified: polling stopped with the window closed, but requests after reopening could not be attributed to Refresh.
 
 `desktopMenuRefreshUpdatesIdleInventory` hosts the real `InventoryMenu` in `NSHostingMenu` with a fake inventory, no window and no polling. Invoking Refresh sent exactly one additional `ps` request, advanced the check time and changed the menu from “0 of 0 running” to “1 of 1 running”. This passed in 20 fresh test processes. It tests action dispatch and the updated snapshot, not whether macOS displays the icon.
 
